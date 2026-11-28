@@ -34,6 +34,9 @@ data class EraseStats(
     val usedSurface: Boolean = false,
 )
 
+/** How many pixels of the fill edge are blended back into the page, so the patch has no step. */
+private const val FEATHER_DEPTH = 3
+
 /** How far from the fitted paper a pixel may sit and still be taken as paper on the rim. */
 private const val SEED_PAPER_TOLERANCE = 40f
 
@@ -87,7 +90,81 @@ class TextEraser(
             EraseMode.AUTO -> Unit
         }
 
+        featherRim(target, mask, surface)
         return EraseStats(mode, erased, usedSurface = surface != null && mode == EraseMode.SOLID)
+    }
+
+    /**
+     * The fill's rim is a step away from the page wherever the colour is not exact, and a step
+     * along a straight run of pixels reads as a patch. The outermost pixels of the mask are
+     * brought closer to the paper that lies just outside, so the patch has no visible edge
+     * however far off the fill is.
+     */
+    private fun featherRim(target: ArgbImage, mask: TextMask, surface: BackgroundSurface?) {
+        val width = mask.width
+        val height = mask.height
+        val depth = IntArray(width * height)
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (mask.data[index].toInt() == 0) continue
+                var edge = false
+                for (dir in 0 until 4) {
+                    val nx = x + STEP_X[dir]
+                    val ny = y + STEP_Y[dir]
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height || mask.data[ny * width + nx].toInt() == 0) {
+                        edge = true
+                        break
+                    }
+                }
+                if (!edge) continue
+                depth[index] = 1
+                queue[tail++] = index
+            }
+        }
+        while (head < tail) {
+            val index = queue[head++]
+            val next = depth[index] + 1
+            if (next > FEATHER_DEPTH) continue
+            val x = index % width
+            val y = index / width
+            for (dir in 0 until 4) {
+                val nx = x + STEP_X[dir]
+                val ny = y + STEP_Y[dir]
+                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+                val neighbour = ny * width + nx
+                if (mask.data[neighbour].toInt() == 0 || depth[neighbour] > 0) continue
+                depth[neighbour] = next
+                queue[tail++] = neighbour
+            }
+        }
+        val pageWidth = target.width
+        for (index in queue.copyOf(tail).indices) {
+            val position = queue[index]
+            val depthHere = depth[position]
+            if (depthHere <= 0 || depthHere > FEATHER_DEPTH) continue
+            val x = position % width
+            val y = position / width
+            val fallback = surface?.argbAt(x, y) ?: mask.backgroundArgb
+            val paper = localPaper(target, mask, surface, x, y, fallback)
+            val pageIndex = (mask.top + y) * pageWidth + mask.left + x
+            val filled = target.pixels[pageIndex]
+            val alpha = depthHere.toFloat() / (FEATHER_DEPTH + 1)
+            target.pixels[pageIndex] = Colors.pack(
+                Colors.alpha(filled),
+                blend(Colors.red(paper), Colors.red(filled), alpha),
+                blend(Colors.green(paper), Colors.green(filled), alpha),
+                blend(Colors.blue(paper), Colors.blue(filled), alpha),
+            )
+        }
+    }
+
+    private fun blend(paper: Int, filled: Int, alpha: Float): Int {
+        val value = (paper * (1f - alpha) + filled * alpha).toInt()
+        return value.coerceIn(0, 255)
     }
 
     private fun resolveMode(mask: TextMask): EraseMode = when (options.mode) {
@@ -276,7 +353,7 @@ class TextEraser(
     private fun localPaper(
         target: ArgbImage,
         mask: TextMask,
-        surface: BackgroundSurface,
+        surface: BackgroundSurface?,
         x: Int,
         y: Int,
         fallback: Int,
@@ -299,8 +376,9 @@ class TextEraser(
                     if (chebyshev != radius && chebyshev != band) continue
                     if (mask.data[ny * width + nx].toInt() != 0) continue
                     val pixel = target.pixels[(mask.top + ny) * pageWidth + mask.left + nx]
-                    if (Colors.distance(pixel, surface.argbAt(nx, ny)) > SEED_PAPER_TOLERANCE) continue
-                    if (InkAxis.isInkLike(pixel, surface.argbAt(nx, ny), mask.inkArgb, residualLimit = 40f)) continue
+                    val reference = surface?.argbAt(nx, ny) ?: fallback
+                    if (Colors.distance(pixel, reference) > SEED_PAPER_TOLERANCE) continue
+                    if (InkAxis.isInkLike(pixel, reference, mask.inkArgb, residualLimit = 40f)) continue
                     sumR += Colors.red(pixel)
                     sumG += Colors.green(pixel)
                     sumB += Colors.blue(pixel)
