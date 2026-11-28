@@ -2,8 +2,10 @@ package com.manhwatranslate.vision
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.TensorInfo
+import android.content.Context
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
@@ -15,29 +17,29 @@ import com.manhwatranslate.translate.TranslationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
-import java.io.File
 import java.nio.FloatBuffer
 
 /**
  * Fully on-device PaddleOCR engine executed via ONNX Runtime ([OnnxAccelerator]).
  *
- * Uses PP-OCR DBNet (`det.onnx`) for line detection when downloaded/imported, automatically falling
- * back to the bundled [OnnxTextDetector] (`textnet.onnx`) if only a recognition model is supplied,
- * then runs CTC batch inference with `rec.onnx` + `dict.txt` (or embedded ONNX metadata characters)
- * locally with no remote server required.
+ * Uses bundled `assets/onnx/tiny_det.onnx` + `tiny_rec.onnx` / `small_rec.onnx` (or downloaded /
+ * user-imported PP-OCR files) with zero external server required, automatically falling back to
+ * [OnnxTextDetector] (`comic-detector.onnx` + `ctd-seg-1024.onnx`) if a detector is unavailable.
  */
 class OnnxPaddleOcrRecognizer(
+    context: Context,
     private val accelerator: OnnxAccelerator,
     private val modelStore: OnnxOcrModelStore,
     private val fallbackDetector: OnnxTextDetector,
     private val settingsProvider: () -> AppSettings,
 ) : TileRecognizer, Closeable {
 
+    private val assets = context.applicationContext.assets
     private val lock = Any()
-    private var detSessionKey: Pair<String, com.manhwatranslate.core.model.AccelerationMode>? = null
+    private var detSessionKey: Pair<String, AccelerationMode>? = null
     private var detManaged: OnnxAccelerator.ManagedSession? = null
 
-    private var recSessionKey: Pair<String, com.manhwatranslate.core.model.AccelerationMode>? = null
+    private var recSessionKey: Pair<String, AccelerationMode>? = null
     private var recManaged: OnnxAccelerator.ManagedSession? = null
     private var cachedDictKey: String? = null
     private var cachedDict: List<String> = emptyList()
@@ -46,30 +48,33 @@ class OnnxPaddleOcrRecognizer(
         withContext(Dispatchers.Default) {
             val settings = settingsProvider()
             val files = modelStore.resolve(settings)
-            val recFile = files.recFile
-            if (recFile == null || !recFile.isFile) {
-                throw TranslationException(
-                    "Chưa tải gói mô hình PaddleOCR ONNX trên máy. Hãy tải gói ngôn ngữ trong Cài đặt -> Nhận diện chữ (OCR).",
+            val recSource = files.recSource
+                ?: throw TranslationException(
+                    "Chưa tải gói mô hình PaddleOCR ONNX trên máy. Hãy chọn gói tích hợp sẵn hoặc tải gói ngôn ngữ trong Cài đặt -> Nhận diện chữ (OCR).",
                 )
-            }
 
             synchronized(lock) {
-                val detBoxes = detectLineBoxes(tile.image, files.detFile)
-                    .sortedWith(compareBy<RectI> { it.top }.thenBy { it.left })
-                if (detBoxes.isEmpty()) return@withContext emptyList()
-
-                val rec = ensureRecSession(recFile)
+                val rec = ensureRecSession(recSource)
                 if (rec.session.inputNames.size != 1) {
                     throw TranslationException(
-                        "File rec.onnx (${recFile.name}) không phải mô hình nhận dạng chữ PP-OCR hợp lệ (${rec.session.inputNames.size} input).",
+                        "File rec.onnx (${recSource.key}) không phải mô hình nhận dạng chữ PP-OCR hợp lệ (${rec.session.inputNames.size} input).",
                     )
                 }
-                val dict = loadDictionary(files.dictFile, rec)
+                val dict = loadDictionary(files.dictSource, rec)
                 if (dict.isEmpty()) {
                     throw TranslationException(
-                        "Thiếu bảng ký tự (dict.txt) cho mô hình PaddleOCR ONNX đang chọn.",
+                        "Thiếu bảng ký tự cho mô hình PaddleOCR ONNX đang chọn.",
                     )
                 }
+                if (script == SourceScript.KOREAN && !dictSupportsHangul(dict)) {
+                    throw TranslationException(
+                        "Gói ONNX tích hợp sẵn chưa có ký tự Hangul tiếng Hàn; tự chuyển sang bộ đọc chữ Hàn trên máy.",
+                    )
+                }
+
+                val detBoxes = detectLineBoxes(tile.image, files.detSource)
+                    .sortedWith(compareBy<RectI> { it.top }.thenBy { it.left })
+                if (detBoxes.isEmpty()) return@withContext emptyList()
 
                 val targetHeight = resolveRecHeight(rec)
                 val regions = ArrayList<TextRegion>(detBoxes.size)
@@ -142,11 +147,11 @@ class OnnxPaddleOcrRecognizer(
             }
         }
 
-    private fun detectLineBoxes(image: ArgbImage, detFile: File?): List<RectI> {
-        if (detFile == null || !detFile.isFile) {
+    private fun detectLineBoxes(image: ArgbImage, detSource: OnnxOcrModelStore.ModelSource?): List<RectI> {
+        if (detSource == null) {
             return fallbackDetector.detect(image)
         }
-        val det = runCatching { ensureDetSession(detFile) }
+        val det = runCatching { ensureDetSession(detSource) }
             .getOrNull()
             ?.takeIf { it.session.inputNames.size == 1 }
             ?: return fallbackDetector.detect(image)
@@ -175,50 +180,67 @@ class OnnxPaddleOcrRecognizer(
         }
     }
 
-    private fun ensureDetSession(file: File): OnnxAccelerator.ManagedSession {
-        val key = file.absolutePath to accelerator.mode
+    private fun ensureDetSession(source: OnnxOcrModelStore.ModelSource): OnnxAccelerator.ManagedSession {
+        val key = source.key to accelerator.mode
         detManaged?.let { existing ->
             if (detSessionKey == key) return existing
             runCatching { existing.close() }
         }
-        val opened = accelerator.openFromFile(
-            modelName = "OCR Det (DBNet)",
-            filePath = file.absolutePath,
-            preferGpuForAuto = false,
-        )
+        val opened = openModelSource(modelName = "OCR Det (Tiny/DBNet)", source = source)
         detManaged = opened
         detSessionKey = key
         return opened
     }
 
-    private fun ensureRecSession(file: File): OnnxAccelerator.ManagedSession {
-        val key = file.absolutePath to accelerator.mode
+    private fun ensureRecSession(source: OnnxOcrModelStore.ModelSource): OnnxAccelerator.ManagedSession {
+        val key = source.key to accelerator.mode
         recManaged?.let { existing ->
             if (recSessionKey == key) return existing
             runCatching { existing.close() }
         }
-        val opened = accelerator.openFromFile(
-            modelName = "OCR Rec (SVTR)",
-            filePath = file.absolutePath,
-            preferGpuForAuto = false,
-        )
+        val opened = openModelSource(modelName = "OCR Rec (Paddle)", source = source)
         recManaged = opened
         recSessionKey = key
         return opened
     }
 
-    private fun loadDictionary(dictFile: File?, rec: OnnxAccelerator.ManagedSession): List<String> {
-        val cacheKey = "${dictFile?.absolutePath.orEmpty()}|${recSessionKey?.first.orEmpty()}"
+    private fun openModelSource(
+        modelName: String,
+        source: OnnxOcrModelStore.ModelSource,
+    ): OnnxAccelerator.ManagedSession = when (source) {
+        is OnnxOcrModelStore.ModelSource.DiskFile -> accelerator.openFromFile(
+            modelName = modelName,
+            filePath = source.file.absolutePath,
+            preferGpuForAuto = false,
+        )
+        is OnnxOcrModelStore.ModelSource.BundledAsset -> {
+            val bytes = assets.open(source.assetPath).use { it.readBytes() }
+            accelerator.openFromBytes(
+                modelName = modelName,
+                bytes = bytes,
+                preferGpuForAuto = false,
+            )
+        }
+    }
+
+    private fun loadDictionary(
+        dictSource: OnnxOcrModelStore.ModelSource?,
+        rec: OnnxAccelerator.ManagedSession,
+    ): List<String> {
+        val cacheKey = "${dictSource?.key.orEmpty()}|${recSessionKey?.first.orEmpty()}"
         if (cachedDictKey == cacheKey && cachedDict.isNotEmpty()) return cachedDict
 
-        val fromFile = dictFile
-            ?.takeIf { it.isFile && it.length() > 0L }
-            ?.readText(Charsets.UTF_8)
-            ?.let(PaddleOnnxCodec::parseDictionary)
-            .orEmpty()
+        val rawText = when (dictSource) {
+            is OnnxOcrModelStore.ModelSource.DiskFile ->
+                dictSource.file.takeIf { it.isFile && it.length() > 0L }?.readText(Charsets.UTF_8)
+            is OnnxOcrModelStore.ModelSource.BundledAsset ->
+                runCatching { assets.open(dictSource.assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+            null -> null
+        }
 
-        val resolved = if (fromFile.isNotEmpty()) {
-            fromFile
+        val fromSource = rawText?.let(PaddleOnnxCodec::parseDictionary).orEmpty()
+        val resolved = if (fromSource.isNotEmpty()) {
+            fromSource
         } else {
             val embedded = runCatching { rec.session.metadata.customMetadata["character"] }.getOrNull()
             embedded?.let(PaddleOnnxCodec::parseDictionary).orEmpty()
@@ -226,6 +248,10 @@ class OnnxPaddleOcrRecognizer(
         cachedDictKey = cacheKey
         cachedDict = resolved
         return resolved
+    }
+
+    private fun dictSupportsHangul(dict: List<String>): Boolean = dict.any { token ->
+        token.any { ch -> ch.code in 0xAC00..0xD7AF }
     }
 
     private fun resolveRecHeight(rec: OnnxAccelerator.ManagedSession): Int {

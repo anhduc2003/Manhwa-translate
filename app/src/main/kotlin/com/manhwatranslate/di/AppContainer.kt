@@ -102,6 +102,7 @@ class AppContainer(context: Context) {
     val adBlocker = AdBlocker.fromAssets(appContext)
     val mlKitRecognizer = MlKitTextRecognizer()
     val onnxPaddleRecognizer = OnnxPaddleOcrRecognizer(
+        context = appContext,
         accelerator = onnxAccelerator,
         modelStore = onnxOcrModelStore,
         fallbackDetector = onnxTextDetector,

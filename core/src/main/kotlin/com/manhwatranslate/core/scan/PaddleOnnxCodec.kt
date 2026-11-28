@@ -3,6 +3,10 @@ package com.manhwatranslate.core.scan
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
 
 /**
@@ -195,10 +199,21 @@ object PaddleOnnxCodec {
     }
 
     /**
-     * Parses a PaddleOCR UTF-8 character dictionary (`one token per line`). Blank lines inside the
-     * file are preserved if present, while trailing empty newline is trimmed.
+     * Parses a PaddleOCR UTF-8 character dictionary, supporting both plain `dict.txt`
+     * (`one token per line`) and bundled JSON `{"charDict":[...]}` dictionaries
+     * (`tiny_rec_dict.json` / `small_rec_dict.json`).
      */
     fun parseDictionary(raw: String): List<String> {
+        val trimmed = raw.trimStart()
+        if (trimmed.startsWith("{")) {
+            val parsed = runCatching {
+                Json.parseToJsonElement(trimmed)
+                    .jsonObject["charDict"]
+                    ?.jsonArray
+                    ?.map { it.jsonPrimitive.content }
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
         val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val end = if (lines.isNotEmpty() && lines.last().isEmpty()) lines.size - 1 else lines.size
         return lines.subList(0, end)

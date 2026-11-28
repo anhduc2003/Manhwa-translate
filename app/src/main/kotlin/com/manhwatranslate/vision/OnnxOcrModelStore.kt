@@ -13,9 +13,10 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Manages on-device PP-OCR ONNX model files (detection `det.onnx`, recognition `rec.onnx`, and
- * character dictionary `dict.txt`), supporting 1-tap curated language-pack downloads and custom
- * local file imports directly on the phone without any OCR server.
+ * Manages on-device PaddleOCR ONNX models:
+ * - Built-in bundled models inside `assets/onnx/` (`tiny_det.onnx`, `tiny_rec.onnx`, `small_rec.onnx`,
+ *   `tiny_rec_dict.json`, `small_rec_dict.json`) that work immediately offline with zero server/download.
+ * - Optional extra language packs (e.g. Korean Hangul) and custom user-imported `.onnx`/dict files.
  */
 class OnnxOcrModelStore(
     context: Context,
@@ -30,26 +31,44 @@ class OnnxOcrModelStore(
         DICT("dict_custom.txt"),
     }
 
+    sealed class ModelSource {
+        abstract val key: String
+
+        data class DiskFile(val file: File) : ModelSource() {
+            override val key: String get() = "file:${file.absolutePath}"
+        }
+
+        data class BundledAsset(val assetPath: String) : ModelSource() {
+            override val key: String get() = "asset:$assetPath"
+        }
+    }
+
     data class Pack(
         val id: String,
         val label: String,
         val hint: String,
         val approxSizeMb: Int,
-        val detUrl: String,
-        val recUrl: String,
-        val dictUrl: String?,
-    )
+        val detUrl: String = "",
+        val recUrl: String = "",
+        val dictUrl: String? = null,
+        val bundledDetAsset: String? = null,
+        val bundledRecAsset: String? = null,
+        val bundledDictAsset: String? = null,
+    ) {
+        val isBuiltIn: Boolean get() = bundledRecAsset != null
+    }
 
     data class ResolvedFiles(
-        val detFile: File?,
-        val recFile: File?,
-        val dictFile: File?,
+        val detSource: ModelSource?,
+        val recSource: ModelSource?,
+        val dictSource: ModelSource?,
         val packId: String,
     ) {
-        val isReady: Boolean get() = recFile != null && recFile.isFile && recFile.length() > 0L
-        val usesCustomFiles: Boolean get() = recFile?.name == FileKind.REC.defaultFileName ||
-            detFile?.name == FileKind.DET.defaultFileName ||
-            dictFile?.name == FileKind.DICT.defaultFileName
+        val isReady: Boolean get() = recSource != null
+        val usesCustomFiles: Boolean
+            get() = (detSource as? ModelSource.DiskFile)?.file?.name == FileKind.DET.defaultFileName ||
+                (recSource as? ModelSource.DiskFile)?.file?.name == FileKind.REC.defaultFileName ||
+                (dictSource as? ModelSource.DiskFile)?.file?.name == FileKind.DICT.defaultFileName
     }
 
     data class ImportedFile(
@@ -65,6 +84,7 @@ class OnnxOcrModelStore(
 
     fun isPackInstalled(packId: String): Boolean {
         val pack = packForId(packId)
+        if (pack.isBuiltIn) return true
         val dir = dirForPack(pack.id)
         val recOk = File(dir, REC_FILE).isFile && File(dir, REC_FILE).length() > 0L
         val dictOk = pack.dictUrl == null || (File(dir, DICT_FILE).isFile && File(dir, DICT_FILE).length() > 0L)
@@ -78,15 +98,26 @@ class OnnxOcrModelStore(
     }
 
     fun resolve(settings: AppSettings): ResolvedFiles {
-        val packDir = dirForPack(settings.onnxOcrPackId)
+        val pack = packForId(settings.onnxOcrPackId)
+        val packDir = dirForPack(pack.id)
         val customDet = settings.onnxOcrDetPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
         val customRec = settings.onnxOcrRecPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
         val customDict = settings.onnxOcrDictPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
 
-        val det = customDet ?: File(packDir, DET_FILE).takeIf { it.isFile && it.length() > 0L }
-        val rec = customRec ?: File(packDir, REC_FILE).takeIf { it.isFile && it.length() > 0L }
-        val dict = customDict ?: File(packDir, DICT_FILE).takeIf { it.isFile && it.length() > 0L }
-        return ResolvedFiles(detFile = det, recFile = rec, dictFile = dict, packId = settings.onnxOcrPackId)
+        val det = customDet?.let { ModelSource.DiskFile(it) }
+            ?: File(packDir, DET_FILE).takeIf { it.isFile && it.length() > 0L }?.let { ModelSource.DiskFile(it) }
+            ?: pack.bundledDetAsset?.let { ModelSource.BundledAsset(it) }
+            ?: ModelSource.BundledAsset(BUNDLED_TINY_DET)
+
+        val rec = customRec?.let { ModelSource.DiskFile(it) }
+            ?: File(packDir, REC_FILE).takeIf { it.isFile && it.length() > 0L }?.let { ModelSource.DiskFile(it) }
+            ?: pack.bundledRecAsset?.let { ModelSource.BundledAsset(it) }
+
+        val dict = customDict?.let { ModelSource.DiskFile(it) }
+            ?: File(packDir, DICT_FILE).takeIf { it.isFile && it.length() > 0L }?.let { ModelSource.DiskFile(it) }
+            ?: pack.bundledDictAsset?.let { ModelSource.BundledAsset(it) }
+
+        return ResolvedFiles(detSource = det, recSource = rec, dictSource = dict, packId = pack.id)
     }
 
     suspend fun downloadPack(
@@ -94,6 +125,7 @@ class OnnxOcrModelStore(
         onStageProgress: (stageLabel: String, progress: DownloadProgress) -> Unit,
     ) {
         val pack = packForId(packId)
+        if (pack.isBuiltIn) return
         val dir = dirForPack(pack.id).apply { mkdirs() }
         val files = buildList {
             add(Triple("Mô hình dò vùng chữ (det.onnx)", pack.detUrl, DET_FILE))
@@ -137,6 +169,7 @@ class OnnxOcrModelStore(
     }
 
     fun deletePack(packId: String) {
+        if (packForId(packId).isBuiltIn) return
         dirForPack(packId).deleteRecursively()
     }
 
@@ -156,14 +189,38 @@ class OnnxOcrModelStore(
         const val REC_FILE = "rec.onnx"
         const val DICT_FILE = "dict.txt"
 
+        const val BUNDLED_TINY_DET = "onnx/tiny_det.onnx"
+        const val BUNDLED_TINY_REC = "onnx/tiny_rec.onnx"
+        const val BUNDLED_TINY_DICT = "onnx/tiny_rec_dict.json"
+        const val BUNDLED_SMALL_REC = "onnx/small_rec.onnx"
+        const val BUNDLED_SMALL_DICT = "onnx/small_rec_dict.json"
+
         private const val MONKT_BASE = "https://huggingface.co/monkt/paddleocr-onnx/resolve/main"
         private const val RAPID_V4_BASE = "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4"
 
         val PRESETS: List<Pack> = listOf(
             Pack(
+                id = "bundled_small",
+                label = "Tích hợp sẵn · Trung / Nhật / Anh (Small Rec)",
+                hint = "Sẵn trong máy (tiny_det + small_rec 18.709 ký tự). Đọc tốt Manhua, Manga & Comic không cần tải thêm.",
+                approxSizeMb = 23,
+                bundledDetAsset = BUNDLED_TINY_DET,
+                bundledRecAsset = BUNDLED_SMALL_REC,
+                bundledDictAsset = BUNDLED_SMALL_DICT,
+            ),
+            Pack(
+                id = "bundled_tiny",
+                label = "Tích hợp sẵn · Siêu nhanh Trung / Anh (Tiny Rec)",
+                hint = "Sẵn trong máy (tiny_det + tiny_rec 6.905 ký tự). Tốc độ rất nhanh cho truyện Anh / Trung.",
+                approxSizeMb = 6,
+                bundledDetAsset = BUNDLED_TINY_DET,
+                bundledRecAsset = BUNDLED_TINY_REC,
+                bundledDictAsset = BUNDLED_TINY_DICT,
+            ),
+            Pack(
                 id = "korean",
-                label = "Tiếng Hàn (Manhwa Raw)",
-                hint = "PP-OCR DBNet v3 + Recognizer tiếng Hàn & Hangul. Chạy ngoại tuyến trên máy.",
+                label = "Tiếng Hàn (Manhwa Raw · Tải thêm)",
+                hint = "PP-OCR DBNet + Recognizer tiếng Hàn & Hangul. Cần tải 1 lần để đọc chữ Hàn thuần ONNX.",
                 approxSizeMb = 16,
                 detUrl = "$MONKT_BASE/detection/v3/det.onnx",
                 recUrl = "$MONKT_BASE/languages/korean/rec.onnx",
@@ -171,7 +228,7 @@ class OnnxOcrModelStore(
             ),
             Pack(
                 id = "english",
-                label = "Tiếng Anh (Manga/Comic EN)",
+                label = "Tiếng Anh (Manga/Comic EN · Tải thêm)",
                 hint = "PP-OCR DBNet v3 + Recognizer tiếng Anh gọn nhẹ.",
                 approxSizeMb = 10,
                 detUrl = "$MONKT_BASE/detection/v3/det.onnx",
@@ -180,8 +237,8 @@ class OnnxOcrModelStore(
             ),
             Pack(
                 id = "latin",
-                label = "Latin / Tiếng Việt / Đa chữ cái",
-                hint = "Hỗ trợ đầy đủ chữ Latin có dấu, phù hợp truyện tiếng Việt/Pháp/Tây Ban Nha.",
+                label = "Latin / Tiếng Việt (Tải thêm)",
+                hint = "Hỗ trợ đầy đủ chữ Latin có dấu.",
                 approxSizeMb = 10,
                 detUrl = "$MONKT_BASE/detection/v3/det.onnx",
                 recUrl = "$MONKT_BASE/languages/latin/rec.onnx",
@@ -189,8 +246,8 @@ class OnnxOcrModelStore(
             ),
             Pack(
                 id = "ch_v4",
-                label = "Trung / Nhật / Anh (PP-OCRv4)",
-                hint = "Độ chính xác cao cho Manhua tiếng Trung, chữ Hán & ký tự hỗn hợp.",
+                label = "Trung / Nhật / Anh (PP-OCRv4 · Tải thêm)",
+                hint = "Bản RapidOCR PP-OCRv4 mở rộng.",
                 approxSizeMb = 16,
                 detUrl = "$RAPID_V4_BASE/ch_PP-OCRv4_det_infer.onnx",
                 recUrl = "$RAPID_V4_BASE/ch_PP-OCRv4_rec_infer.onnx",

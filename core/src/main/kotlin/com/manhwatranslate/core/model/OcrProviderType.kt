@@ -7,11 +7,11 @@ enum class OcrProviderType(
 ) {
     ML_KIT(
         label = "ML Kit trên máy",
-        hint = "Chạy offline, không cần server. Kết hợp cùng mô hình dò chữ textnet.onnx trên máy.",
+        hint = "Chạy offline, không cần server. Kết hợp comic-detector.onnx + ctd-seg-1024.onnx tích hợp sẵn.",
     ),
     PADDLE_ONNX(
         label = "PaddleOCR trên máy (ONNX)",
-        hint = "Chạy PP-OCR trực tiếp trên điện thoại bằng ONNX Runtime (CPU/GPU), không cần server.",
+        hint = "Chạy trực tiếp trong ứng dụng bằng tiny_det / tiny_rec / small_rec.onnx tích hợp sẵn, không cần server.",
     ),
     PADDLE_OCR(
         label = "PaddleOCR (server)",

@@ -299,6 +299,11 @@ class SettingsViewModel(
     fun downloadOnnxOcrPack(packId: String) {
         if (_state.value.downloadingOnnxPackId != null) return
         val pack = container.onnxOcrModelStore.packForId(packId)
+        if (pack.isBuiltIn) {
+            update { it.copy(ocrProvider = OcrProviderType.PADDLE_ONNX, onnxOcrPackId = pack.id) }
+            _state.value = _state.value.copy(message = "Đã chọn gói tích hợp sẵn: ${pack.label}")
+            return
+        }
         viewModelScope.launch {
             _state.value = _state.value.copy(
                 downloadingOnnxPackId = pack.id,

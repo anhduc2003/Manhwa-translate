@@ -1752,8 +1752,8 @@ private fun OcrPickerSheet(
         MinimalSettingsCard(palette) {
             SheetToggleRow(
                 palette = palette,
-                title = "Dò chữ bị sót bằng AI (TextNet)",
-                subtitle = "Chạy trực tiếp textnet.onnx trên máy để bắt thêm chữ nghiêng, chữ nhỏ và SFX",
+                title = "Dò bóng thoại & chữ bằng AI (Comic + CTD)",
+                subtitle = "Chạy trực tiếp comic-detector.onnx & ctd-seg-1024.onnx tích hợp sẵn trên máy",
                 checked = settings.useTextDetector,
                 onCheckedChange = { enabled -> onUpdate { it.copy(useTextDetector = enabled) } },
             )
@@ -1847,13 +1847,20 @@ private fun OcrPickerSheet(
                             )
                         }
                         OutlinedButton(
-                            onClick = { onDownloadOnnxPack(pack.id) },
+                            onClick = {
+                                if (pack.isBuiltIn) {
+                                    onUpdate { it.copy(onnxOcrPackId = pack.id) }
+                                } else {
+                                    onDownloadOnnxPack(pack.id)
+                                }
+                            },
                             enabled = downloadingOnnxPackId == null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = CircleShape,
                         ) {
                             Text(
                                 text = when {
+                                    pack.isBuiltIn -> if (isSelectedPack) "Đang dùng" else "Có sẵn"
                                     isDownloadingThis -> "Đang tải"
                                     isInstalled -> "Đã cài"
                                     else -> "Tải (~${pack.approxSizeMb} MB)"
@@ -2849,7 +2856,7 @@ private fun AdvancedTuningSheet(
                     EraseMode.AUTO to "Tự động",
                     EraseMode.SOLID to "Tô nền",
                     EraseMode.DIFFUSION to "Lan màu",
-                    EraseMode.MODEL to "AI (FillNet)",
+                    EraseMode.MODEL to "AI (MI-GAN)",
                 )
                 modes.forEachIndexed { index, (mode, label) ->
                     SegmentedButton(

@@ -1,18 +1,24 @@
 package com.manhwatranslate.vision
 
 import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.TensorInfo
 import android.content.Context
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.scan.ComicDetectorCodec
+import com.manhwatranslate.core.scan.CtdSegCodec
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.TextDetector
 import java.io.Closeable
 import java.nio.FloatBuffer
+import java.nio.LongBuffer
 
 /**
- * Bundled on-device lettering heatmap detector (`textnet.onnx`). Runs across overlapping 384x384
- * tiles via [OnnxAccelerator] (NNAPI GPU/NPU when available, XNNPACK SIMD CPU fallback) so the
- * pipeline catches slanted, stylized, or small text dropped by a page-wide OCR pass.
+ * Bundled on-device comic & lettering detector executed directly inside the app via [OnnxAccelerator]
+ * with zero external server dependency:
+ * - `assets/onnx/comic-detector.onnx` (D-FINE speech bubble & text region detector)
+ * - `assets/onnx/ctd-seg-1024.onnx` (Comic Text Detector pixel segmentation mask)
+ * - `assets/textnet.onnx` (lightweight fallback heatmap detector)
  */
 class OnnxTextDetector(
     context: Context,
@@ -23,65 +29,209 @@ class OnnxTextDetector(
     private val assets = context.applicationContext.assets
     private val lock = Any()
 
-    private var managed: OnnxAccelerator.ManagedSession? = null
-    private var cachedInputName: String? = null
-    private val inputBuffer = FloatArray(3 * HeatmapRegions.INPUT * HeatmapRegions.INPUT)
+    private var comicDetSession: OnnxAccelerator.ManagedSession? = null
+    private var ctdSegSession: OnnxAccelerator.ManagedSession? = null
+    private var textNetSession: OnnxAccelerator.ManagedSession? = null
+    private val textNetBuffer = FloatArray(3 * HeatmapRegions.INPUT * HeatmapRegions.INPUT)
 
-    private fun ensureSession(): Pair<OnnxAccelerator.ManagedSession, String> {
-        val current = managed
-        if (current != null && current.modeAtCreation == accelerator.mode) {
-            return current to cachedInputName!!
-        }
+    private fun openAssetSession(
+        current: OnnxAccelerator.ManagedSession?,
+        assetPath: String,
+        modelName: String,
+    ): OnnxAccelerator.ManagedSession? {
+        if (current != null && current.modeAtCreation == accelerator.mode) return current
         current?.let { runCatching { it.close() } }
-        val bytes = assets.open(MODEL_ASSET).use { it.readBytes() }
-        val opened = accelerator.openFromBytes(
-            modelName = "Detection (TextNet)",
-            bytes = bytes,
-            preferGpuForAuto = true,
-        )
-        val inputName = opened.session.inputNames.first()
-        managed = opened
-        cachedInputName = inputName
-        return opened to inputName
+        return runCatching {
+            val bytes = assets.open(assetPath).use { it.readBytes() }
+            accelerator.openFromBytes(
+                modelName = modelName,
+                bytes = bytes,
+                preferGpuForAuto = false,
+            )
+        }.getOrNull()
     }
 
     override fun detect(image: ArgbImage): List<RectI> {
-        val tiles = HeatmapRegions.tiles(image.width, image.height)
-        if (tiles.isEmpty()) return emptyList()
-        val proposals = ArrayList<RectI>(tiles.size)
+        if (image.width <= 0 || image.height <= 0) return emptyList()
+        val proposals = ArrayList<RectI>()
+
         synchronized(lock) {
-            val (opened, inputName) = ensureSession()
-            val shape = longArrayOf(1, 3, HeatmapRegions.INPUT.toLong(), HeatmapRegions.INPUT.toLong())
-            for (tile in tiles) {
-                HeatmapRegions.writeInput(image, tile, inputBuffer)
-                val logits = OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(inputBuffer), shape).use { tensor ->
-                    opened.session.run(mapOf(inputName to tensor)).use { result ->
-                        val output = result[0] as? OnnxTensor ?: return@use null
-                        FloatArray(HeatmapRegions.INPUT * HeatmapRegions.INPUT).also { out ->
-                            output.floatBuffer.rewind()
-                            output.floatBuffer.get(out)
-                        }
-                    }
-                } ?: continue
-                val probability = HeatmapRegions.probabilities(logits)
-                for (box in HeatmapRegions.proposals(probability, threshold)) {
-                    proposals += box.translated(tile.left, tile.top)
+            comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
+            ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
+
+            comicDetSession?.let { session ->
+                proposals += detectComicDetector(session, image)
+            }
+            ctdSegSession?.let { session ->
+                proposals += detectCtdSeg(session, image)
+            }
+
+            if (comicDetSession == null && ctdSegSession == null) {
+                textNetSession = openAssetSession(textNetSession, TEXTNET_ASSET, "Detection (TextNet)")
+                textNetSession?.let { session ->
+                    proposals += detectTextNet(session, image)
                 }
             }
         }
+
         return HeatmapRegions.mergeOverlapping(proposals)
+    }
+
+    private fun detectComicDetector(
+        opened: OnnxAccelerator.ManagedSession,
+        image: ArgbImage,
+    ): List<RectI> {
+        val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width, 960))
+        val allBoxes = ArrayList<RectI>()
+        val imgShape = longArrayOf(1L, 3L, ComicDetectorCodec.INPUT_SIZE.toLong(), ComicDetectorCodec.INPUT_SIZE.toLong())
+        val sizeShape = longArrayOf(1L, 2L)
+
+        for (win in windows) {
+            val slice = if (win.top == 0 && win.bottom == image.height) image else image.crop(win)
+            val packed = ComicDetectorCodec.packInput(slice)
+            val origSizes = ComicDetectorCodec.origTargetSizes(slice)
+
+            runCatching {
+                OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(packed), imgShape).use { imgTensor ->
+                    OnnxTensor.createTensor(accelerator.env, LongBuffer.wrap(origSizes), sizeShape).use { sizeTensor ->
+                        val inputs = mapOf(
+                            "images" to imgTensor,
+                            "orig_target_sizes" to sizeTensor,
+                        )
+                        opened.session.run(inputs).use { result ->
+                            val labelsTensor = result.get("labels").orElse(null) as? OnnxTensor ?: return@use
+                            val boxesTensor = result.get("boxes").orElse(null) as? OnnxTensor ?: return@use
+                            val scoresTensor = result.get("scores").orElse(null) as? OnnxTensor ?: return@use
+
+                            val labels = LongArray(labelsTensor.longBuffer.remaining()).also {
+                                labelsTensor.longBuffer.rewind()
+                                labelsTensor.longBuffer.get(it)
+                            }
+                            val boxes = FloatArray(boxesTensor.floatBuffer.remaining()).also {
+                                boxesTensor.floatBuffer.rewind()
+                                boxesTensor.floatBuffer.get(it)
+                            }
+                            val scores = FloatArray(scoresTensor.floatBuffer.remaining()).also {
+                                scoresTensor.floatBuffer.rewind()
+                                scoresTensor.floatBuffer.get(it)
+                            }
+                            val found = ComicDetectorCodec.extractBoxes(
+                                labels = labels,
+                                boxes = boxes,
+                                scores = scores,
+                                imageWidth = slice.width,
+                                imageHeight = slice.height,
+                            )
+                            for (box in found) {
+                                allBoxes += box.translated(win.left, win.top)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return allBoxes
+    }
+
+    private fun detectCtdSeg(
+        opened: OnnxAccelerator.ManagedSession,
+        image: ArgbImage,
+    ): List<RectI> {
+        val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width * 3 / 2, 1280))
+        val inputName = opened.session.inputNames.firstOrNull() ?: "images"
+        val allBoxes = ArrayList<RectI>()
+
+        for (win in windows) {
+            val slice = if (win.top == 0 && win.bottom == image.height) image else image.crop(win)
+            val packed = CtdSegCodec.packInput(slice)
+            val shape = longArrayOf(1L, 3L, packed.inputHeight.toLong(), packed.inputWidth.toLong())
+
+            runCatching {
+                OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(packed.data), shape).use { tensor ->
+                    opened.session.run(mapOf(inputName to tensor)).use { result ->
+                        val out = result[0] as? OnnxTensor ?: return@use
+                        val outShape = (out.info as? TensorInfo)?.shape ?: return@use
+                        val outH = outShape.getOrNull(2)?.toInt()?.takeIf { it > 0 } ?: packed.inputHeight
+                        val outW = outShape.getOrNull(3)?.toInt()?.takeIf { it > 0 } ?: packed.inputWidth
+                        val seg = FloatArray(outH * outW).also {
+                            out.floatBuffer.rewind()
+                            out.floatBuffer.get(it)
+                        }
+                        val found = CtdSegCodec.extractBoxes(
+                            segProb = seg,
+                            width = outW,
+                            height = outH,
+                            scaleX = outW.toFloat() / slice.width.toFloat(),
+                            scaleY = outH.toFloat() / slice.height.toFloat(),
+                            sourceWidth = slice.width,
+                            sourceHeight = slice.height,
+                        )
+                        for (box in found) {
+                            allBoxes += box.translated(win.left, win.top)
+                        }
+                    }
+                }
+            }
+        }
+        return allBoxes
+    }
+
+    private fun detectTextNet(
+        opened: OnnxAccelerator.ManagedSession,
+        image: ArgbImage,
+    ): List<RectI> {
+        val tiles = HeatmapRegions.tiles(image.width, image.height)
+        if (tiles.isEmpty()) return emptyList()
+        val inputName = opened.session.inputNames.first()
+        val shape = longArrayOf(1, 3, HeatmapRegions.INPUT.toLong(), HeatmapRegions.INPUT.toLong())
+        val proposals = ArrayList<RectI>(tiles.size)
+        for (tile in tiles) {
+            HeatmapRegions.writeInput(image, tile, textNetBuffer)
+            val logits = OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(textNetBuffer), shape).use { tensor ->
+                opened.session.run(mapOf(inputName to tensor)).use { result ->
+                    val output = result[0] as? OnnxTensor ?: return@use null
+                    FloatArray(HeatmapRegions.INPUT * HeatmapRegions.INPUT).also { out ->
+                        output.floatBuffer.rewind()
+                        output.floatBuffer.get(out)
+                    }
+                }
+            } ?: continue
+            val probability = HeatmapRegions.probabilities(logits)
+            for (box in HeatmapRegions.proposals(probability, threshold)) {
+                proposals += box.translated(tile.left, tile.top)
+            }
+        }
+        return proposals
+    }
+
+    private fun verticalWindows(width: Int, height: Int, maxWindowHeight: Int): List<RectI> {
+        if (height <= maxWindowHeight) return listOf(RectI(0, 0, width, height))
+        val stride = (maxWindowHeight * 3) / 4
+        val windows = ArrayList<RectI>()
+        var top = 0
+        while (top + maxWindowHeight < height) {
+            windows += RectI(0, top, width, top + maxWindowHeight)
+            top += stride
+        }
+        windows += RectI(0, (height - maxWindowHeight).coerceAtLeast(0), width, height)
+        return windows
     }
 
     override fun close() {
         synchronized(lock) {
-            runCatching { managed?.close() }
-            managed = null
-            cachedInputName = null
+            runCatching { comicDetSession?.close() }
+            runCatching { ctdSegSession?.close() }
+            runCatching { textNetSession?.close() }
+            comicDetSession = null
+            ctdSegSession = null
+            textNetSession = null
         }
     }
 
     companion object {
-        const val MODEL_ASSET = "textnet.onnx"
+        const val COMIC_DETECTOR_ASSET = "onnx/comic-detector.onnx"
+        const val CTD_SEG_ASSET = "onnx/ctd-seg-1024.onnx"
+        const val TEXTNET_ASSET = "textnet.onnx"
         const val DEFAULT_THRESHOLD = 0.72f
     }
 }
