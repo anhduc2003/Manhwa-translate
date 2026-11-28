@@ -13,6 +13,7 @@ import com.manhwatranslate.translate.DownloadProgress
 import com.manhwatranslate.translate.FreeProviders
 import com.manhwatranslate.translate.ModelDownloadState
 import com.manhwatranslate.translate.ModelDownloader
+import com.manhwatranslate.translate.OnnxNmtModelStore
 import com.manhwatranslate.vision.OnnxOcrModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,10 @@ data class SettingsUiState(
     val downloadingOnnxPackId: String? = null,
     val onnxDownloadStage: String = "",
     val onnxDownloadProgress: DownloadProgress = DownloadProgress(),
+    val installedOnnxNmtPacks: Set<String> = emptySet(),
+    val downloadingOnnxNmtPackId: String? = null,
+    val onnxNmtDownloadStage: String = "",
+    val onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
     val hardwareStatus: String = "",
 )
 
@@ -62,6 +67,7 @@ class SettingsViewModel(
                     },
                     modelUrlProblem = urlProblem,
                     installedOnnxPacks = readInstalledOnnxPacks(),
+                    installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
                     hardwareStatus = container.onnxAccelerator.statusSummary(),
                 )
             }
@@ -236,6 +242,10 @@ class SettingsViewModel(
                 resolver.openInputStream(uri)?.use { input ->
                     file.outputStream().use { output -> input.copyTo(output) }
                 } ?: error("Không mở được tệp mô hình")
+                if (!ModelDownloader.hasGgufMagic(file)) {
+                    file.delete()
+                    error("Tệp không đúng chuẩn GGUF (thiếu header GGUF)")
+                }
                 file.absolutePath to safeName
             }.onSuccess { (path, name) ->
                 container.settingsRepository.update {
@@ -256,6 +266,34 @@ class SettingsViewModel(
      */
     fun downloadLlmModel(url: String = _state.value.settings.localLlmModelUrl) {
         container.modelDownloadManager.start(url)
+    }
+
+    fun testLocalLlm() {
+        val settings = _state.value.settings
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Đang nạp và thử mô hình GGUF…")
+            val started = android.os.SystemClock.elapsedRealtime()
+            val outcome = runCatching {
+                container.providerFor(settings).translate(
+                    texts = listOf("Good morning"),
+                    sourceLanguage = com.manhwatranslate.core.model.SourceScript.LATIN,
+                    target = settings.target,
+                )
+            }
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - started
+            val sizeNote = java.io.File(settings.localLlmModelPath)
+                .takeIf { it.isFile && it.length() > 3_200_000_000L }
+                ?.let { " · Lưu ý: file >3 GB chạy CPU sẽ chậm, nên dùng 1.5B–3B Q4_K_M." }
+                .orEmpty()
+            _state.value = _state.value.copy(
+                message = outcome.fold(
+                    onSuccess = { lines ->
+                        "GGUF OK (${elapsedMs}ms): \"Good morning\" → \"${lines.firstOrNull().orEmpty()}\"$sizeNote"
+                    },
+                    onFailure = { error -> error.message ?: error.javaClass.simpleName },
+                ),
+            )
+        }
     }
 
     fun downloadOnnxOcrPack(packId: String) {
@@ -332,6 +370,77 @@ class SettingsViewModel(
         }
         _state.value = _state.value.copy(message = "Đã chuyển về gói mô hình cài sẵn")
     }
+
+    fun downloadOnnxNmtPack(packId: String) {
+        if (_state.value.downloadingOnnxNmtPackId != null) return
+        val pack = container.onnxNmtModelStore.packForId(packId)
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                downloadingOnnxNmtPackId = pack.id,
+                onnxNmtDownloadStage = "Đang kết nối…",
+                onnxNmtDownloadProgress = DownloadProgress(),
+            )
+            runCatching {
+                container.onnxNmtModelStore.downloadPack(pack.id) { stage, progress ->
+                    _state.value = _state.value.copy(
+                        onnxNmtDownloadStage = stage,
+                        onnxNmtDownloadProgress = progress,
+                    )
+                }
+            }.onSuccess {
+                container.settingsRepository.update {
+                    it.copy(
+                        provider = TranslationProviderType.ONNX_NMT,
+                        onnxNmtPackId = pack.id,
+                    )
+                }
+                _state.value = _state.value.copy(
+                    downloadingOnnxNmtPackId = null,
+                    onnxNmtDownloadStage = "",
+                    onnxNmtDownloadProgress = DownloadProgress(),
+                    installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
+                    message = "Đã cài model ONNX: ${pack.label}",
+                )
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    downloadingOnnxNmtPackId = null,
+                    onnxNmtDownloadStage = "",
+                    onnxNmtDownloadProgress = DownloadProgress(),
+                    message = error.message ?: "Không tải được gói AI Dịch ONNX",
+                )
+            }
+        }
+    }
+
+    fun testOnnxNmt() {
+        val settings = _state.value.settings
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Đang nạp và thử AI Dịch ONNX…")
+            val started = android.os.SystemClock.elapsedRealtime()
+            val outcome = runCatching {
+                container.providerFor(settings.copy(provider = TranslationProviderType.ONNX_NMT)).translate(
+                    texts = listOf("What? I can revive her for you!"),
+                    sourceLanguage = com.manhwatranslate.core.model.SourceScript.LATIN,
+                    target = settings.target,
+                )
+            }
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - started
+            _state.value = _state.value.copy(
+                message = outcome.fold(
+                    onSuccess = { lines ->
+                        "ONNX OK (${elapsedMs}ms): \"${lines.firstOrNull().orEmpty()}\""
+                    },
+                    onFailure = { error -> error.message ?: error.javaClass.simpleName },
+                ),
+            )
+        }
+    }
+
+    private fun readInstalledOnnxNmtPacks(): Set<String> =
+        OnnxNmtModelStore.PRESETS
+            .filter { container.onnxNmtModelStore.isPackInstalled(it.id) }
+            .map { it.id }
+            .toSet()
 
     private fun readInstalledOnnxPacks(): Set<String> =
         OnnxOcrModelStore.PRESETS

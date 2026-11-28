@@ -27,6 +27,8 @@ import com.manhwatranslate.translate.MlKitTranslationProvider
 import com.manhwatranslate.translate.ModelDownloader
 import com.manhwatranslate.translate.ModelDownloadManager
 import com.manhwatranslate.translate.MyMemoryTranslationProvider
+import com.manhwatranslate.translate.OnnxNmtModelStore
+import com.manhwatranslate.translate.OnnxNmtTranslationProvider
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
@@ -71,6 +73,7 @@ class AppContainer(context: Context) {
     val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
     val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
     val onnxOcrModelStore = OnnxOcrModelStore(appContext)
+    val onnxNmtModelStore = OnnxNmtModelStore(appContext)
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
 
@@ -114,6 +117,32 @@ class AppContainer(context: Context) {
         )
     }
     val onDeviceTranslator = MlKitTranslationProvider()
+    private val localLlmLock = Any()
+    private var cachedLocalLlm: LocalLlmTranslationProvider? = null
+    private val onnxNmtLock = Any()
+    private var cachedOnnxNmt: OnnxNmtTranslationProvider? = null
+
+    private fun localLlmFor(modelPath: String): LocalLlmTranslationProvider = synchronized(localLlmLock) {
+        val existing = cachedLocalLlm
+        if (existing != null && existing.modelPath == modelPath) return existing
+        existing?.close()
+        return LocalLlmTranslationProvider(
+            modelPath = modelPath,
+            tuningProvider = { latestSettings.toTranslationTuning() },
+        ).also { cachedLocalLlm = it }
+    }
+
+    private fun onnxNmtFor(packId: String): OnnxNmtTranslationProvider = synchronized(onnxNmtLock) {
+        val existing = cachedOnnxNmt
+        if (existing != null && existing.packId == packId) return existing
+        existing?.close()
+        return OnnxNmtTranslationProvider(
+            packId = packId,
+            modelStore = onnxNmtModelStore,
+            accelerator = onnxAccelerator,
+            tuningProvider = { latestSettings.toTranslationTuning() },
+        ).also { cachedOnnxNmt = it }
+    }
 
     val engine = TranslationEngine(
         recognizerResolver = { settings -> recognizerFor(settings) },
@@ -129,9 +158,18 @@ class AppContainer(context: Context) {
     fun providerFor(settings: AppSettings): TranslationProvider = when (settings.provider) {
         TranslationProviderType.FREE_AUTO -> FreeProviders.chain(settings.libreTranslateUrl)
         TranslationProviderType.ON_DEVICE -> onDeviceTranslator
-        TranslationProviderType.LOCAL_LLM -> LocalLlmTranslationProvider(
-            modelPath = settings.localLlmModelPath,
-        )
+        TranslationProviderType.ONNX_NMT -> {
+            val base = onnxNmtFor(settings.onnxNmtPackId)
+            if (settings.hybridNmtLlmEdit && settings.localLlmModelPath.isNotBlank()) {
+                com.manhwatranslate.translate.HybridNmtLlmProvider(
+                    onnxNmt = base,
+                    localLlm = localLlmFor(settings.localLlmModelPath),
+                )
+            } else {
+                base
+            }
+        }
+        TranslationProviderType.LOCAL_LLM -> localLlmFor(settings.localLlmModelPath)
         TranslationProviderType.GOOGLE_FREE -> GoogleFreeTranslationProvider()
         TranslationProviderType.MYMEMORY -> MyMemoryTranslationProvider()
         TranslationProviderType.LIBRE_TRANSLATE -> LibreTranslateProvider(settings.libreTranslateUrl)
@@ -146,10 +184,12 @@ class AppContainer(context: Context) {
             baseUrl = settings.openAiBaseUrl,
             apiKey = requireKey(settings.provider),
             model = settings.openAiModel,
+            tuning = settings.toTranslationTuning(),
         )
         TranslationProviderType.GEMINI -> GeminiTranslationProvider(
             apiKey = requireKey(settings.provider),
             model = settings.geminiModel,
+            tuning = settings.toTranslationTuning(),
         )
     }
 
@@ -161,6 +201,7 @@ class AppContainer(context: Context) {
      */
     private fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
+        settings.provider == TranslationProviderType.ONNX_NMT -> emptyList()
         settings.provider == TranslationProviderType.LOCAL_LLM -> emptyList()
         settings.provider == TranslationProviderType.FREE_AUTO -> listOf(onDeviceTranslator)
         else -> listOf(FreeProviders.chain(settings.libreTranslateUrl), onDeviceTranslator)

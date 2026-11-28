@@ -59,6 +59,11 @@ class OnnxPaddleOcrRecognizer(
                 if (detBoxes.isEmpty()) return@withContext emptyList()
 
                 val rec = ensureRecSession(recFile)
+                if (rec.session.inputNames.size != 1) {
+                    throw TranslationException(
+                        "File rec.onnx (${recFile.name}) không phải mô hình nhận dạng chữ PP-OCR hợp lệ (${rec.session.inputNames.size} input).",
+                    )
+                }
                 val dict = loadDictionary(files.dictFile, rec)
                 if (dict.isEmpty()) {
                     throw TranslationException(
@@ -141,9 +146,10 @@ class OnnxPaddleOcrRecognizer(
         if (detFile == null || !detFile.isFile) {
             return fallbackDetector.detect(image)
         }
-        val det = runCatching { ensureDetSession(detFile) }.getOrElse {
-            return fallbackDetector.detect(image)
-        }
+        val det = runCatching { ensureDetSession(detFile) }
+            .getOrNull()
+            ?.takeIf { it.session.inputNames.size == 1 }
+            ?: return fallbackDetector.detect(image)
         val packed = PaddleOnnxCodec.packDetInput(image)
         val inputName = det.session.inputNames.first()
         val shape = longArrayOf(1L, 3L, packed.inputHeight.toLong(), packed.inputWidth.toLong())

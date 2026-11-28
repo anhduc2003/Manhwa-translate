@@ -5,10 +5,13 @@ import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.model.AccelerationMode
+import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.TranslationProviderType
+import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.render.RenderStyle
 import kotlinx.serialization.Serializable
@@ -57,11 +60,30 @@ data class AppSettings(
     val onnxOcrDetPath: String = "",
     val onnxOcrRecPath: String = "",
     val onnxOcrDictPath: String = "",
+    val onnxNmtPackId: String = "nllb_600m",
     val localLlmModelUrl: String = "",
     val localLlmModelPath: String = "",
     val localLlmModelName: String = "",
+    val translationSpeed: TranslationSpeedPreset = TranslationSpeedPreset.BALANCED,
+    val comicStyle: ComicTranslationStyle = ComicTranslationStyle.NATURAL_CASUAL,
+    val uncensoredTranslation: Boolean = false,
+    val customTranslationPrompt: String = "",
+    val translationGlossary: String = "",
+    val hybridNmtLlmEdit: Boolean = false,
+    val llmTemperature: Float = 0.22f,
+    val llmThreads: Int = 0,
     val keepOriginalOnFailure: Boolean = true,
 ) {
+    fun toTranslationTuning(): TranslationTuning = TranslationTuning(
+        speedPreset = translationSpeed,
+        comicStyle = comicStyle,
+        uncensored = uncensoredTranslation,
+        customPrompt = customTranslationPrompt,
+        glossaryRules = translationGlossary,
+        hybridNmtLlmEdit = hybridNmtLlmEdit,
+        llmTemperature = llmTemperature,
+        llmThreads = llmThreads,
+    )
     fun toRenderStyle(): RenderStyle = RenderStyle(
         fontMode = fontMode,
         fontWeightOverride = fontWeight,

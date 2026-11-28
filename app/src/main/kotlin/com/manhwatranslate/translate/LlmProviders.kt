@@ -2,10 +2,10 @@ package com.manhwatranslate.translate
 
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
+import com.manhwatranslate.core.model.TranslationTuning
+import com.manhwatranslate.core.translate.ComicStyleLocalizer
 import com.manhwatranslate.core.translate.TranslationProvider
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -18,6 +18,7 @@ class OpenAiTranslationProvider(
     private val baseUrl: String,
     private val apiKey: String,
     private val model: String,
+    private val tuning: TranslationTuning = TranslationTuning(),
 ) : TranslationProvider {
 
     override val id: String = "openai"
@@ -33,12 +34,12 @@ class OpenAiTranslationProvider(
         val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
         val payload = buildJsonObject {
             put("model", model)
-            put("temperature", 0.2)
+            put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
             put("messages", buildJsonArray {
                 add(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", LlmPrompt.system(target))
+                        put("content", LlmPrompt.system(target, tuning))
                     },
                 )
                 add(
@@ -64,7 +65,8 @@ class OpenAiTranslationProvider(
             ?.jsonPrimitive
             ?.content
             ?: throw TranslationException("Phản hồi của mô hình không có nội dung")
-        return LlmPrompt.parse(content, texts.size)
+        val parsed = LlmPrompt.parse(content, texts.size)
+        return parsed.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
     }
 }
 
@@ -72,6 +74,7 @@ class OpenAiTranslationProvider(
 class GeminiTranslationProvider(
     private val apiKey: String,
     private val model: String,
+    private val tuning: TranslationTuning = TranslationTuning(),
 ) : TranslationProvider {
 
     override val id: String = "gemini"
@@ -86,7 +89,7 @@ class GeminiTranslationProvider(
         if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
-        val prompt = LlmPrompt.system(target) + "\n\n" + LlmPrompt.user(texts)
+        val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts)
         val payload = buildJsonObject {
             put("contents", buildJsonArray {
                 add(
@@ -95,10 +98,25 @@ class GeminiTranslationProvider(
                     },
                 )
             })
+            if (tuning.uncensored) {
+                put(
+                    "safetySettings",
+                    buildJsonArray {
+                        UNCENSORED_HARM_CATEGORIES.forEach { category ->
+                            add(
+                                buildJsonObject {
+                                    put("category", category)
+                                    put("threshold", "BLOCK_NONE")
+                                },
+                            )
+                        }
+                    },
+                )
+            }
             put(
                 "generationConfig",
                 buildJsonObject {
-                    put("temperature", 0.2)
+                    put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
                     put("maxOutputTokens", 4096)
                 },
             )
@@ -114,8 +132,16 @@ class GeminiTranslationProvider(
             ?.jsonArray
             ?.joinToString("") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }
         if (content.isNullOrBlank()) throw TranslationException("Gemini không trả về nội dung")
-        return LlmPrompt.parse(content, texts.size)
+        val parsed = LlmPrompt.parse(content, texts.size)
+        return parsed.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
+    }
+
+    private companion object {
+        val UNCENSORED_HARM_CATEGORIES = listOf(
+            "HARM_CATEGORY_HARASSMENT",
+            "HARM_CATEGORY_HATE_SPEECH",
+            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+            "HARM_CATEGORY_DANGEROUS_CONTENT",
+        )
     }
 }
-
-internal fun JsonArray.texts(): List<String> = map { it.jsonPrimitive.content }

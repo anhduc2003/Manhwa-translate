@@ -207,6 +207,12 @@ class ModelDownloader(
                         "Tải chưa xong (${partial.length()}/$total byte) — bấm tải lại để tải tiếp",
                     )
                 }
+                if (name.endsWith(".gguf", ignoreCase = true) && !hasGgufMagic(partial)) {
+                    partial.delete()
+                    throw IOException(
+                        "Tệp tải về không phải định dạng GGUF hợp lệ (link có thể yêu cầu đăng nhập hoặc trả về trang HTML).",
+                    )
+                }
                 if (final.exists()) final.delete()
                 if (!partial.renameTo(final)) {
                     throw IOException("Không lưu được mô hình vào bộ nhớ")
@@ -218,6 +224,17 @@ class ModelDownloader(
         /** The half-downloaded file for [url], named so the same URL resumes the same bytes. */
         fun partialFile(targetDir: File, url: String): File =
             File(targetDir, ".${fileNameFrom(url, null)}.part")
+
+        fun hasGgufMagic(file: File): Boolean {
+            if (!file.isFile || file.length() < 4L) return false
+            val magic = ByteArray(4)
+            val read = file.inputStream().use { it.read(magic) }
+            return read == 4 &&
+                magic[0] == 'G'.code.toByte() &&
+                magic[1] == 'G'.code.toByte() &&
+                magic[2] == 'U'.code.toByte() &&
+                magic[3] == 'F'.code.toByte()
+        }
     }
 
     /**
