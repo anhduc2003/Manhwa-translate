@@ -558,7 +558,14 @@ class TranslationPipeline(
                 retryWithBackup(error, turned, options.script, warnings, index)
             }
             raw += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
-            raw += readTilted(tile, options, pageOffsetY)
+            // The tilted passes exist to catch lettering drawn along a slant, which the level
+            // pass cannot see. A tile that already yields a full box of lettering at level is
+            // upright text, so the two tilted OCR passes would only duplicate work; skip them.
+            // A tile with one or no level boxes is the one that might hold a slanted line, so it
+            // still gets the tilted passes and no slanted bubble is lost.
+            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES) {
+                raw += readTilted(tile, options, pageOffsetY)
+            }
         }
         return dedupe(raw)
     }
@@ -774,6 +781,13 @@ class TranslationPipeline(
     private companion object {
         /** Luminance spread under which a tile holds one flat colour rather than artwork. */
         const val FLAT_SHADE_SPAN = 20
+
+        /**
+         * A level pass that already finds this many boxes in a tile means the tile holds upright
+         * lettering; the two tilted OCR passes would only repeat it, so they are skipped. A tile
+         * below this count might hold a slanted line the level pass cannot see and still gets them.
+         */
+        const val TILTED_PASS_MIN_LEVEL_BOXES = 2
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400

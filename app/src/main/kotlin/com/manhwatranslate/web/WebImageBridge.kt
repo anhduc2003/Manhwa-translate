@@ -92,10 +92,11 @@ class WebImageBridge(
          */
         /**
          * Megapixels the pipeline may hold at once. Three page-sized buffers plus a bitmap per
-         * image means a 12 MP budget; a tall strip takes most of it and runs alone, a small
-         * banner takes one unit and a dozen of them can run together.
+         * image means a 16 MP budget; a tall strip takes most of it and runs alone, a small
+         * banner takes one unit and a couple of them can run together. A larger budget lets a
+         * webtoon chapter's strips overlap instead of waiting one after the other.
          */
-        private const val PIXEL_BUDGET_MP = 10
+        private const val PIXEL_BUDGET_MP = 16
         private const val MAX_DOWNLOADS = 4
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
@@ -319,8 +320,15 @@ class WebImageBridge(
      * flipping to the on-device text and flipping again a moment later.
      */
     private fun AppSettings.onDeviceFirst(): AppSettings = when (provider) {
+        // Everything that already runs on the device (ML Kit, ONNX NMT, local GGUF) and the
+        // keyless sources that answer a whole page in one round trip translate in a single pass:
+        // running the on-device model first and then refining would OCR and draw the same strip
+        // twice. Only a genuinely remote cloud backend is worth the two-pass dance.
         TranslationProviderType.ON_DEVICE,
+        TranslationProviderType.ONNX_NMT,
+        TranslationProviderType.LOCAL_LLM,
         TranslationProviderType.FREE_AUTO,
+        TranslationProviderType.MYMEMORY,
         TranslationProviderType.GOOGLE_FREE,
         TranslationProviderType.LIBRE_TRANSLATE,
         -> this
