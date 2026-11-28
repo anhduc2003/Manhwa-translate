@@ -16,6 +16,12 @@ import com.manhwatranslate.core.model.TextRegion
  */
 private const val QUIET_PAPER_TEXTURE = 6f
 
+/**
+ * Coverage below which a reading is treated as the wrong way round: lettering fills a good share
+ * of its own line boxes, so a reading that keeps almost nothing from them did not find it.
+ */
+private const val LOW_COVERAGE_RETRY = 0.08f
+
 /** Least reach of a stroke into the paper, so a thin line still has room for its own ink. */
 private const val MIN_STROKE_REACH = 4f
 
@@ -72,12 +78,139 @@ class TextMaskBuilder(
         val width = crop.width
         val height = crop.height
         val pixels = crop.pixels
-
-        // The mask is built inside the detected box; the margin around it is only used to reclaim
-        // strokes that stick out of the box, below.
         val roi = buildRoi(region, bounds, width, height)
-        val paper = dominantRingColor(image, context)
-        val ink = estimateInkColor(pixels, roi, paper, options.globalTolerance)
+        val localMeans = localMeanLuminance(pixels, width, height)
+        val ring = dominantRingColor(image, context)
+        val inkGuess = estimateInkColor(pixels, roi, ring, options.globalTolerance)
+        var built = assemble(region, pixels, roi, width, height, bounds, margin, localMeans, ring, inkGuess, options)
+        if (region.letterCount > 0 && (built?.coverage ?: 0f) < LOW_COVERAGE_RETRY) {
+            // The ring read the bright side of the scene as paper, but almost nothing along that
+            // line survives as lettering: the lettering is the bright side and the background is
+            // whatever the ring is not. Read the colours the other way round and keep the reading
+            // that actually finds the words.
+            val dominant = dominantRoiColor(pixels, roi)
+            if (Colors.distance(dominant, ring) > 12f) {
+                val flipped = assemble(
+                    region, pixels, roi, width, height, bounds, margin, localMeans, dominant, ring, options,
+                )
+                if (flipped != null && (built == null || flipped.coverage > built.coverage * 2f)) built = flipped
+            }
+        }
+        return built?.mask
+    }
+
+    private class Built(val mask: TextMask, val coverage: Float)
+
+    /** One reading of the crop: marks the lettering, seals it and drops the art it took in. */
+    private fun assemble(
+        region: TextRegion,
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        bounds: RectI,
+        margin: Int,
+        localMeans: FloatArray,
+        paper: Int,
+        ink: Int,
+        options: Options,
+    ): Built? {
+        val reading = markPixels(pixels, roi, width, height, paper, ink, localMeans, options)
+        var mask = reading.mask
+        var marked = reading.count
+        val coverage = marked.toFloat() / mask.size.toFloat()
+        if (coverage < options.minCoverage) {
+            if (!roiHasArea(roi) || region.letterCount <= 0) return null
+            if (marked == 0) {
+                // The mask found nothing at all. Painting the whole box would leave a rectangle of
+                // estimated paper over a bubble that is not that colour, which is more visible than
+                // the lettering it removed, so only pixels that still look like ink are taken.
+                var rescued = 0
+                for (y in 0 until height) {
+                    for (x in 0 until width) {
+                        val index = y * width + x
+                        if (roi[index].toInt() == 0) continue
+                        val pixel = pixels[index]
+                        val background = reading.backgroundAt(x, y)
+                        if (Colors.distance(pixel, background) <= options.globalTolerance * 0.5f) continue
+                        if (!InkAxis.isInkLike(pixel, background, ink, options.inkResidualLimit)) continue
+                        mask[index] = 1
+                        rescued++
+                    }
+                }
+                if (rescued == 0) return null
+                marked = rescued
+            }
+        }
+
+        if (margin > 0 && marked > 0) {
+            growIntoMargin(
+                mask, pixels, width, height, bounds, ink, paper,
+                options.globalTolerance, options.inkResidualLimit,
+            )
+        }
+
+        val metrics = InkAnalyzer.analyze(mask, width, height)
+        // Lettering drawn as a light fill inside a dark outline is only the outline as far as the
+        // colour test goes; sealing the enclosed fill keeps the word from staying in white.
+        val holeLimit = (lineHeightOf(region) * 0.6f).toInt().coerceAtLeast(20)
+        Morphology.fillHoles(mask, width, height, holeLimit * holeLimit)
+        Morphology.close(mask, width, height, options.closingRadius)
+        Morphology.dilate(mask, width, height, options.dilation)
+        val beforeDrop = Morphology.countSet(mask)
+        val fallen = mask.copyOf()
+        var onArtwork = dropMassesNestedInArtwork(
+            mask, pixels, width, height, reading.backgroundAt,
+            options.globalTolerance, options.dilation, metrics.strokeWidthPx,
+        )
+        var left = Morphology.countSet(mask)
+        // If almost nothing survived the artwork filter, the lettering shares its mass with the
+        // art it is drawn on and cannot be separated by shape. Keeping the mask and filling it
+        // from the artwork around it reads better than leaving the original words standing.
+        if (beforeDrop > 0 && left < beforeDrop * 0.2f) {
+            mask = fallen
+            onArtwork = true
+            left = beforeDrop
+        }
+
+        val result = TextMask(
+            left = bounds.left,
+            top = bounds.top,
+            width = width,
+            height = height,
+            data = mask,
+            backgroundArgb = reading.surface?.argbAt(width / 2, height / 2) ?: paper,
+            backgroundContrast = paperTexture(pixels, reading.samples, width, height),
+            inkArgb = ink,
+            surface = reading.surface,
+            metrics = metrics,
+            onArtwork = onArtwork,
+        )
+        val roiPixels = roi.count { it.toInt() != 0 }.coerceAtLeast(1)
+        return Built(result, left.toFloat() / roiPixels.toFloat())
+    }
+
+    private class Reading(
+        val paper: Int,
+        val ink: Int,
+        val samples: ByteArray,
+        val surface: BackgroundSurface?,
+        val backgroundAt: (Int, Int) -> Int,
+        val mask: ByteArray,
+        val count: Int,
+    )
+
+    /** Marks the pixels of the line boxes that lie along the [paper] to [ink] colour line. */
+    private fun markPixels(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        ink: Int,
+        localMeans: FloatArray,
+        options: Options,
+    ): Reading {
         val samples = buildSampleMask(pixels, paper, ink)
         val surface = if (options.fitSurface) BackgroundSurface.fit(pixels, width, height, samples) else null
         val backgroundAt = { x: Int, y: Int ->
@@ -92,12 +225,9 @@ class TextMaskBuilder(
                 paper
             }
         }
-
-        val localMeans = localMeanLuminance(pixels, width, height)
         val quietPaper = paperTexture(pixels, samples, width, height) < QUIET_PAPER_TEXTURE
         val mask = ByteArray(width * height)
         var marked = 0
-
         for (y in 0 until height) {
             val rowOffset = y * width
             for (x in 0 until width) {
@@ -131,59 +261,7 @@ class TextMaskBuilder(
                 }
             }
         }
-
-        val coverage = marked.toFloat() / mask.size.toFloat()
-        if (coverage < options.minCoverage) {
-            if (!roiHasArea(roi) || region.letterCount <= 0) return null
-            if (marked == 0) {
-                // The mask found nothing at all. Painting the whole box would leave a rectangle of
-                // estimated paper over a bubble that is not that colour, which is more visible than
-                // the lettering it removed, so only pixels that still look like ink are taken.
-                var rescued = 0
-                for (y in 0 until height) {
-                    for (x in 0 until width) {
-                        val index = y * width + x
-                        if (roi[index].toInt() == 0) continue
-                        val pixel = pixels[index]
-                        val background = backgroundAt(x, y)
-                        if (Colors.distance(pixel, background) <= options.globalTolerance * 0.5f) continue
-                        if (!InkAxis.isInkLike(pixel, background, ink, options.inkResidualLimit)) continue
-                        mask[index] = 1
-                        rescued++
-                    }
-                }
-                if (rescued == 0) return null
-            }
-        }
-
-        if (margin > 0 && marked > 0) {
-            growIntoMargin(
-                mask, pixels, width, height, bounds, ink, paper,
-                options.globalTolerance, options.inkResidualLimit,
-            )
-        }
-
-        val metrics = InkAnalyzer.analyze(mask, width, height)
-        Morphology.close(mask, width, height, options.closingRadius)
-        Morphology.dilate(mask, width, height, options.dilation)
-        dropMassesNestedInArtwork(
-            mask, pixels, width, height, backgroundAt,
-            options.globalTolerance, options.dilation, metrics.strokeWidthPx,
-        )
-        if (Morphology.countSet(mask) == 0) return null
-
-        return TextMask(
-            left = bounds.left,
-            top = bounds.top,
-            width = width,
-            height = height,
-            data = mask,
-            backgroundArgb = surface?.argbAt(width / 2, height / 2) ?: paper,
-            backgroundContrast = paperTexture(pixels, samples, width, height),
-            inkArgb = ink,
-            surface = surface,
-            metrics = metrics,
-        )
+        return Reading(paper, ink, samples, surface, backgroundAt, mask, marked)
     }
 
     /**
@@ -258,7 +336,7 @@ class TextMaskBuilder(
         tolerance: Float,
         dilation: Int,
         strokeWidthPx: Float,
-    ) {
+    ): Boolean {
         // A mask that swallowed a mass measures a huge stroke width, so the reach is capped: the
         // limit follows the lettering weight, not the artwork the mask happened to take in.
         val weight = minOf(strokeWidthPx, MAX_STROKE_REACH) * 0.6f
@@ -273,7 +351,7 @@ class TextMaskBuilder(
             paper[index] = true
             paperCount++
         }
-        if (paperCount == 0) return
+        if (paperCount == 0) return true
 
         val distance = FloatArray(mask.size) { Float.MAX_VALUE }
         val queue = IntArray(mask.size)
@@ -347,18 +425,26 @@ class TextMaskBuilder(
             nesting += median
             sorted += median
         }
-        if (masses.isEmpty()) return
+        if (masses.isEmpty()) return false
         sorted.sort()
-        if (sorted[sorted.size / 2] > nestingLimit * 2f) return
+        if (sorted[sorted.size / 2] > nestingLimit * 2f) return true
         // Only a mass that is both deeper than the lettering and several times deeper than the
         // tightest mass on the page is artwork; a bold line sitting a little deeper than a thin
         // one is still lettering.
         val reference = sorted[(sorted.size * 0.25f).toInt().coerceIn(0, sorted.size - 1)]
+        var dropped = 0
         for (index in masses.indices) {
             if (nesting[index] <= nestingLimit) continue
             if (nesting[index] <= reference * OUTLIER_FACTOR) continue
             for (pixel in masses[index]) mask[pixel] = 0
+            dropped++
         }
+        return dropped > 0
+    }
+
+    private fun lineHeightOf(region: TextRegion): Float {
+        val heights = region.lines.map { it.box.height }.filter { it > 0 }.sorted()
+        return if (heights.isEmpty()) region.box.height.toFloat() else heights[heights.size / 2].toFloat()
     }
 
     private fun roiHasArea(roi: ByteArray): Boolean {
@@ -460,34 +546,13 @@ class TextMaskBuilder(
         return Colors.opaque((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
     }
 
-    private fun quantize(argb: Int): Int {
-        val r = Colors.red(argb) shr 4
-        val g = Colors.green(argb) shr 4
-        val b = Colors.blue(argb) shr 4
-        return (r shl 8) or (g shl 4) or b
-    }
-
-    /**
-     * Letters are the most common colour among the pixels of the line boxes that sit clearly
-     * away from the paper. A mode outvotes the long tail a background gradient leaves behind,
-     * which a median would drag into the middle of the gradient.
-     */
-    private fun estimateInkColor(
-        pixels: IntArray,
-        roi: ByteArray,
-        paper: Int,
-        tolerance: Float,
-    ): Int {
+    /** Most common colour across the line boxes, i.e. the background the lettering is drawn on. */
+    private fun dominantRoiColor(pixels: IntArray, roi: ByteArray): Int {
         val counts = HashMap<Int, Int>()
         for (index in pixels.indices) {
             if (roi[index].toInt() == 0) continue
-            val pixel = pixels[index]
-            if (Colors.distance(pixel, paper) < tolerance * 1.2f) continue
-            val key = quantize(pixel)
+            val key = quantize(pixels[index])
             counts[key] = (counts[key] ?: 0) + 1
-        }
-        if (counts.isEmpty()) {
-            return if (Colors.isDark(paper)) Colors.opaque(255, 255, 255) else Colors.opaque(0, 0, 0)
         }
         var bestKey = 0
         var bestCount = -1
@@ -510,8 +575,68 @@ class TextMaskBuilder(
             b += Colors.blue(pixel)
             n++
         }
-        if (n == 0) return Colors.opaque(0, 0, 0)
+        if (n == 0) return Colors.opaque(255, 255, 255)
         return Colors.opaque((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+    }
+
+    private fun quantize(argb: Int): Int {
+        val r = Colors.red(argb) shr 4
+        val g = Colors.green(argb) shr 4
+        val b = Colors.blue(argb) shr 4
+        return (r shl 8) or (g shl 4) or b
+    }
+
+    /**
+     * Colour of the lettering.
+     *
+     * The most common colour far from the paper is not always the letters: on a shaded panel the
+     * wider share of the line boxes is another shade of the panel itself, and on a bubble the
+     * lettering is a minority of its own box. Counting colours by how common they are *and* how
+     * far from the paper they sit picks the colour that stands out, which is the lettering, while
+     * a close shade of the background — even one that covers more pixels — loses.
+     */
+    private fun estimateInkColor(
+        pixels: IntArray,
+        roi: ByteArray,
+        paper: Int,
+        tolerance: Float,
+    ): Int {
+        val counts = HashMap<Int, Int>()
+        val reds = HashMap<Int, Long>()
+        val greens = HashMap<Int, Long>()
+        val blues = HashMap<Int, Long>()
+        for (index in pixels.indices) {
+            if (roi[index].toInt() == 0) continue
+            val pixel = pixels[index]
+            if (Colors.distance(pixel, paper) < tolerance * 1.2f) continue
+            val key = quantize(pixel)
+            counts[key] = (counts[key] ?: 0) + 1
+            reds[key] = (reds[key] ?: 0L) + Colors.red(pixel)
+            greens[key] = (greens[key] ?: 0L) + Colors.green(pixel)
+            blues[key] = (blues[key] ?: 0L) + Colors.blue(pixel)
+        }
+        if (counts.isEmpty()) {
+            return if (Colors.isDark(paper)) Colors.opaque(255, 255, 255) else Colors.opaque(0, 0, 0)
+        }
+        var bestKey = 0
+        var bestScore = -1.0
+        for ((key, count) in counts) {
+            val r = (reds[key] ?: 0L) / count
+            val g = (greens[key] ?: 0L) / count
+            val b = (blues[key] ?: 0L) / count
+            val distance = Colors.distanceTo(r.toInt(), g.toInt(), b.toInt(), paper)
+            val score = count.toDouble() * distance.toDouble() * distance.toDouble()
+            if (score > bestScore) {
+                bestScore = score
+                bestKey = key
+            }
+        }
+        val n = counts[bestKey] ?: return Colors.opaque(0, 0, 0)
+        return Colors.opaque(
+            ((reds[bestKey] ?: 0L) / n).toInt(),
+            ((greens[bestKey] ?: 0L) / n).toInt(),
+            ((blues[bestKey] ?: 0L) / n).toInt(),
+        )
     }
 
     /**

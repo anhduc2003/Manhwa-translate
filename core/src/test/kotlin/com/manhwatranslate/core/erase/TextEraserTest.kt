@@ -218,6 +218,42 @@ class TextEraserTest {
     }
 
     @Test
+    fun `light lettering on a dark panel is erased and the panel keeps its colour`() {
+        val width = 300
+        val height = 160
+        // A dark blue UI panel with a soft shade, the way a system notice is drawn over artwork.
+        val image = ArgbImage(width, height, IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            val shade = 96 + x * 26 / width + y * 10 / height
+            Colors.opaque(14 + shade / 6, 44 + shade / 3, 118 + shade / 4)
+        })
+        for (y in 50 until 82) {
+            for (x in 40 until 260) {
+                if ((x / 10) % 2 == 0) image.set(x, y, Colors.opaque(246, 248, 252))
+            }
+        }
+        val box = RectI(36, 46, 264, 86)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        TextEraser(EraseOptions()).erase(image, mask)
+
+        var lightLeft = 0
+        var panelShift = 0.0
+        var samples = 0
+        for (y in 46 until 86) {
+            for (x in 36 until 264) {
+                val pixel = image.get(x, y)
+                if (Colors.luminance(pixel) > 170f) lightLeft++
+                val expected = 118 + (96 + x * 26 / width + y * 10 / height) / 4
+                panelShift += kotlin.math.abs(Colors.blue(pixel) - expected)
+                samples++
+            }
+        }
+        assertTrue(lightLeft < 40, "the white lettering is still standing ($lightLeft px)")
+        assertTrue(panelShift / samples < 18.0, "the panel drifted by ${panelShift / samples} levels")
+    }
+
+    @Test
     fun `erasing outside the mask never happens`() {
         val image = bubblePage()
         val mask = requireNotNull(builder.build(image, region()))

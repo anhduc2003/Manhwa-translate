@@ -76,10 +76,12 @@ class TextEraser(
     }
 
     private fun resolveMode(mask: TextMask): EraseMode = when (options.mode) {
-        EraseMode.AUTO -> if (mask.backgroundContrast <= options.solidContrastThreshold) {
-            EraseMode.SOLID
-        } else {
+        // Lettering that sits on artwork has no bubble colour to paint back: one flat fill would
+        // leave a block of paper on the drawing, so it is grown back from the artwork around it.
+        EraseMode.AUTO -> if (mask.backgroundContrast > options.solidContrastThreshold || mask.onArtwork) {
             EraseMode.DIFFUSION
+        } else {
+            EraseMode.SOLID
         }
         else -> options.mode
     }

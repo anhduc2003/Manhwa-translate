@@ -15,6 +15,11 @@ class TextMask(
     val inkArgb: Int = 0,
     val surface: BackgroundSurface? = null,
     val metrics: InkMetrics = InkMetrics.Empty,
+    /**
+     * True when the lettering sits on artwork rather than in bubble paper. Such a patch cannot be
+     * one flat colour: it has to be filled from the artwork around it.
+     */
+    val onArtwork: Boolean = false,
 ) {
     init {
         require(data.size == width * height) { "Mask size mismatch" }
