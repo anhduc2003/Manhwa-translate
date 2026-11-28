@@ -15,6 +15,9 @@ class TextMask(
     val inkArgb: Int = 0,
     val surface: BackgroundSurface? = null,
     val metrics: InkMetrics = InkMetrics.Empty,
+    val secondaryInkArgb: Int = 0,
+    val surfaceError: Float = 0f,
+    val roiMask: ByteArray? = null,
 ) {
     init {
         require(data.size == width * height) { "Mask size mismatch" }

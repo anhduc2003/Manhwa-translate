@@ -30,6 +30,8 @@ data class RenderItem(
     val style: RenderStyle,
     /** Turning of the original lettering, so the translation is drawn along the same line. */
     val rotationDegrees: Float = 0f,
+    /** Measured ink colour of the original lettering (0 when unknown). */
+    val originalTextColorArgb: Int = 0,
 )
 
 /**

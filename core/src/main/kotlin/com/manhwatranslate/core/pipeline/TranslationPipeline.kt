@@ -101,10 +101,12 @@ class TranslationPipeline(
     private val layoutEngine = TextLayoutEngine(measurer)
     private var activeRecognizer: TileRecognizer = recognizer
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
-        globalTolerance = 32f,
-        inkAffinity = 1.25f,
-        closingRadius = 3,
+        linePadding = 5,
+        globalTolerance = 26f,
+        inkAffinity = 1.15f,
+        closingRadius = 2,
         dilation = 4,
+        inkResidualLimit = 76f,
     )
 
     private data class PreparedPage(
@@ -443,13 +445,14 @@ class TranslationPipeline(
         options: PipelineOptions,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
-        val targetBox = expandedBox(region.box, options.boxExpansion)
+        val baseBox = region.uprightBox()
+        val targetBox = expandedBox(baseBox, options.boxExpansion)
         val font = fontFor(region, style)
         // The size the original lettering was measured at, not the size that fills the bubble:
         // a whispered line should stay small and a shout should stay large, exactly as on the page.
         val measuredSize = region.originalTextSizePx.takeIf { it > 0f }
         val originalSize = if (options.render.autoSizeFromOriginal) {
-            (measuredSize ?: (region.box.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
+            (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
         } else {
             Float.MAX_VALUE
@@ -574,7 +577,11 @@ class TranslationPipeline(
                 val mapped = region.copy(
                     box = box,
                     lines = lines,
-                    rotationDegrees = -angle,
+                    // The turn that levelled the line is the clockwise angle it was drawn at, so
+                    // rotating by the same angle aligns the translation with the original baseline.
+                    rotationDegrees = angle,
+                    uprightWidthPx = region.box.width,
+                    uprightHeightPx = region.box.height,
                 )
                     .translated(tile.rect.left, tile.rect.top)
                 found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
@@ -583,11 +590,33 @@ class TranslationPipeline(
         return found
     }
 
-    /** Drops a region another pass already reported in the same place, keeping the first. */
+    /**
+     * Drops duplicate detections in the same place. A level (`0°`) pass always takes priority over
+     * a tilted pass unless the level pass only caught a tiny 1-2 character fragment of a slanted
+     * line; this prevents a tilted pass from merging level UI boxes or tilting upright bubbles.
+     */
     private fun dedupe(regions: List<TextRegion>): List<TextRegion> {
         val kept = ArrayList<TextRegion>(regions.size)
         for (region in regions) {
-            val duplicate = kept.any { other -> overlaps(other.box, region.box) > 0.45f }
+            var duplicate = false
+            val isTilted = region.rotationDegrees != 0f
+            for (index in kept.indices) {
+                val other = kept[index]
+                val overlap = overlaps(other.box, region.box)
+                val threshold = if (isTilted && other.rotationDegrees == 0f) 0.25f else 0.45f
+                if (overlap <= threshold) continue
+                duplicate = true
+                val replaceLevelFragment = isTilted &&
+                    other.rotationDegrees == 0f &&
+                    other.letterCount <= 2 &&
+                    region.letterCount >= maxOf(4, other.letterCount * 3)
+                val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
+                    region.letterCount > other.letterCount
+                if (replaceLevelFragment || fullerSameOrientation) {
+                    kept[index] = region
+                }
+                break
+            }
             if (!duplicate) kept += region
         }
         return kept
@@ -727,6 +756,7 @@ class TranslationPipeline(
             val updated = region.copy(
                 font = lettering?.font ?: region.font,
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
+                originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
             )
             measured += updated
             if (mask != null) {
@@ -741,21 +771,31 @@ class TranslationPipeline(
     }
 
     /**
-     * Share of the box still standing out from the reconstructed paper after the fill. A box that
-     * is mostly clear reads as erased; a high share means the mask missed part of the lettering,
-     * so it is built again with a looser tolerance and a wider dilation.
+     * Share of the text ROI still standing out along the ink colour axis after the fill. Complex
+     * artwork backgrounds are skipped so non-letter details do not trigger an aggressive wipe.
      */
     private fun residualInkRatio(image: ArgbImage, mask: TextMask): Float {
-        val surface = mask.surface ?: return 0f
+        if (mask.surfaceError > 14f || mask.backgroundContrast > 12f) return 0f
+        val surface = mask.surface
+        val roi = mask.roiMask
         var total = 0
         var leftover = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
+                val idx = y * mask.width + x
+                if (roi != null && roi[idx].toInt() == 0) continue
                 val pixel = image.get(mask.left + x, mask.top + y)
-                val paper = surface.argbAt(x, y)
+                val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
                 total++
                 val paperDistance = Colors.distance(pixel, paper)
-                if (paperDistance > 70f && Colors.distance(pixel, mask.inkArgb) < paperDistance) leftover++
+                if (paperDistance <= 64f) continue
+                val matchesPrimary = Colors.distance(pixel, mask.inkArgb) < paperDistance ||
+                    Colors.isOnColorAxis(pixel, paper, mask.inkArgb, residualLimit = 56f, minBlend = 0.35f)
+                val matchesSecondary = mask.secondaryInkArgb != 0 && (
+                    Colors.distance(pixel, mask.secondaryInkArgb) < paperDistance ||
+                        Colors.isOnColorAxis(pixel, paper, mask.secondaryInkArgb, residualLimit = 56f, minBlend = 0.35f)
+                    )
+                if (matchesPrimary || matchesSecondary) leftover++
             }
         }
         if (total == 0) return 0f
@@ -812,7 +852,12 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            items += RenderItem(layoutFor(region, text, options), options.render, region.rotationDegrees)
+            items += RenderItem(
+                layout = layoutFor(region, text, options),
+                style = options.render,
+                rotationDegrees = region.rotationDegrees,
+                originalTextColorArgb = region.originalTextColorArgb,
+            )
         }
         onPlanned(items.size)
         return compositor.compose(cleaned.copy(), items)

@@ -148,4 +148,44 @@ class SfxFilterTest {
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
         assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
     }
+
+    @Test
+    fun `short uppercase shout inside a spiky white bubble is kept as dialogue`() {
+        // Reproduces "ACID?!" inside a spiky bubble: most of the surround is white bubble
+        // interior, with thin black outline spikes crossing part of the band.
+        val image = ArgbImage.filled(800, 600, Colors.opaque(255, 255, 255))
+        val box = RectI(260, 240, 440, 310)
+        // Draw dark spikes cutting through ~20% of the surround band.
+        for (y in 230 until 320) {
+            for (x in 250 until 450) {
+                if (!box.contains(x, y) && (x + y) % 19 < 3) {
+                    image.set(x, y, Colors.opaque(15, 15, 15))
+                }
+            }
+        }
+        val region = TextRegion(
+            id = 5,
+            box = box,
+            lines = listOf(TextLine(box, "ACID?!")),
+            text = "ACID?!",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+        assertFalse(analysis.isSoundEffect, "spiky shout dropped as SFX: ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `short status label inside a dark UI panel is kept as dialogue`() {
+        val image = ArgbImage.filled(800, 600, Colors.opaque(16, 48, 108))
+        val box = RectI(120, 120, 260, 158)
+        // Thin bright cyan border along the top edge of the box.
+        for (x in 110 until 270) image.set(x, 115, Colors.opaque(90, 210, 255))
+        val region = TextRegion(
+            id = 6,
+            box = box,
+            lines = listOf(TextLine(box, "[ACTIVE]")),
+            text = "[ACTIVE]",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+        assertFalse(analysis.isSoundEffect, "UI label dropped as SFX: ${analysis.score} ${analysis.reasons}")
+    }
 }

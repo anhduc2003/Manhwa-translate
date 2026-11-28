@@ -121,4 +121,93 @@ class TextMaskBuilderTest {
         assertEquals(regionBox.width + 4 + 2 * margin, mask.width)
         assertEquals(regionBox.height + 4 + 2 * margin, mask.height)
     }
+
+    @Test
+    fun `outlined text has both fill and outline masked`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(140, 170, 210))
+        // Black outline around a white letter stroke inside textBlock.
+        for (y in 93 until 107) {
+            for (x in 130 until 170) image.set(x, y, Colors.opaque(15, 15, 15))
+        }
+        for (y in 96 until 104) {
+            for (x in 133 until 167) image.set(x, y, Colors.opaque(250, 250, 250))
+        }
+        val mask = requireNotNull(builder.build(image, region()))
+        assertTrue(mask.at(131 - mask.left, 100 - mask.top), "outline must be masked")
+        assertTrue(mask.at(150 - mask.left, 100 - mask.top), "inner fill must be masked")
+    }
+
+    @Test
+    fun `colored decoration inside the text box is preserved`() {
+        val image = page()
+        // A small vivid red sparkle sitting inside the text box away from the black lettering.
+        for (y in 94 until 102) {
+            for (x in 114 until 118) image.set(x, y, Colors.opaque(230, 45, 45))
+        }
+        val mask = requireNotNull(builder.build(image, region()))
+        assertTrue(!mask.at(115 - mask.left, 98 - mask.top), "red decoration must stay untouched")
+        assertTrue(mask.at(150 - mask.left, 100 - mask.top), "black lettering must be masked")
+    }
+
+    @Test
+    fun `anti-aliased stroke tail reaching past the box is reclaimed`() {
+        val image = page()
+        // Mid-grey anti-aliased tail continuing 8px past the region box on the left.
+        for (y in 96 until 104) {
+            for (x in 102 until 124) image.set(x, y, Colors.opaque(125, 125, 125))
+        }
+        val mask = requireNotNull(builder.build(image, region()))
+        assertTrue(mask.at(104 - mask.left, 100 - mask.top), "anti-aliased tail must be reclaimed")
+    }
+
+    @Test
+    fun `dark bubble on a white page does not flood-fill onto the outer page`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(250, 250, 250))
+        // Dark bubble from x=90..210, y=60..140; white text touches near the bubble edge.
+        for (y in 60 until 140) {
+            for (x in 90 until 210) image.set(x, y, Colors.opaque(20, 22, 26))
+        }
+        val darkRegionBox = RectI(92, 85, 208, 115)
+        for (y in 92 until 108) {
+            for (x in 94 until 206) image.set(x, y, Colors.opaque(245, 245, 245))
+        }
+        val mask = requireNotNull(
+            builder.build(
+                image,
+                TextRegion(
+                    id = 0,
+                    box = darkRegionBox,
+                    lines = listOf(TextLine(darkRegionBox, "HELLO")),
+                    text = "HELLO",
+                ),
+            ),
+        )
+        // Far into the white outer page (x=82) must NOT be masked as white lettering.
+        assertTrue(!mask.at(82 - mask.left, 100 - mask.top), "mask leaked onto white outer page")
+    }
+
+    @Test
+    fun `inline highlighted word of another color on the same text row is masked`() {
+        val image = ArgbImage.filled(360, 140, Colors.opaque(14, 38, 96))
+        // White text on the left and right, pink highlighted word in the middle of the same row.
+        val box = RectI(40, 56, 320, 84)
+        for (y in 62 until 78) {
+            for (x in 50 until 130) image.set(x, y, Colors.opaque(245, 248, 255))
+            for (x in 145 until 185) image.set(x, y, Colors.opaque(235, 70, 210))
+            for (x in 200 until 310) image.set(x, y, Colors.opaque(245, 248, 255))
+        }
+        val mask = requireNotNull(
+            builder.build(
+                image,
+                TextRegion(
+                    id = 0,
+                    box = box,
+                    lines = listOf(TextLine(box, "[SKILL: SPRINT WAS ACTIVATED.]")),
+                    text = "[SKILL: SPRINT WAS ACTIVATED.]",
+                ),
+            ),
+        )
+        assertTrue(mask.at(165 - mask.left, 70 - mask.top), "inline pink word must be masked")
+        assertTrue(mask.at(90 - mask.left, 70 - mask.top), "primary white lettering must be masked")
+    }
 }

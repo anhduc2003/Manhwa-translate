@@ -149,4 +149,19 @@ class RegionSplitterTest {
         )
         assertEquals(1, RegionSplitter.split(page(), listOf(mismatched)).size)
     }
+
+    @Test
+    fun `stacked dark UI frames separated by a glowing border are split`() {
+        val image = ArgbImage.filled(1080, 600, Colors.opaque(14, 38, 96))
+        // Bright cyan frame border between two dark blue status lines.
+        for (row in 210 until 214) {
+            for (x in 150 until 900) image.set(x, row, Colors.opaque(90, 215, 255))
+        }
+        val stacked = region(
+            line(180, 150, 860, 198, "[SKILL: SPRINT WAS ACTIVATED.]"),
+            line(180, 224, 860, 272, "[YOUR MOVEMENT WILL INCREASE BY 30%.]"),
+        )
+        val split = RegionSplitter.split(image, listOf(stacked))
+        assertEquals(2, split.size, "dark UI frames should split at the glowing divider")
+    }
 }

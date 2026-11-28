@@ -68,4 +68,13 @@ class RegionGrouperTest {
         assertTrue(grouped.size <= 2, "expected the lines to join, got ${grouped.size}")
         assertEquals("MOT HAI BA BON", grouped.first().text)
     }
+
+    @Test
+    fun `slanted and level bubbles next to each other stay apart`() {
+        val image = whitePage()
+        val slanted = block(RectI(60, 100, 220, 150), "THEN FASTER...").copy(rotationDegrees = -20f)
+        val level = block(RectI(100, 165, 320, 220), "I HAVE TO CLOSE THE DISTANCE")
+        val grouped = RegionGrouper.group(image, listOf(slanted, level))
+        assertEquals(2, grouped.size, "slanted bubble must not merge with level bubble")
+    }
 }

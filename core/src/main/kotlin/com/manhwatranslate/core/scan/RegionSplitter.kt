@@ -83,7 +83,11 @@ object RegionSplitter {
             union.bottom <= region.box.bottom + slack
     }
 
-    /** True when the band between two lines carries a stroke wide enough to be a bubble edge. */
+    /**
+     * True when the band between two lines carries a border or divider stroke wide enough to
+     * separate stacked bubbles or UI frames (dark outline on light bubbles, or bright glowing
+     * border on dark panels).
+     */
     private fun crossesOutline(
         image: ArgbImage,
         upper: TextLine,
@@ -97,20 +101,36 @@ object RegionSplitter {
         val top = (upper.box.bottom + options.bandInset).coerceIn(0, image.height)
         val bottom = (lower.box.top - options.bandInset).coerceIn(top, image.height)
         if (bottom - top < 2) return false
-        var total = 0.0
-        var rows = 0
+
+        val values = FloatArray((bottom - top) * span)
+        var idx = 0
         for (y in top until bottom) {
-            for (x in left until right) total += Colors.luminance(image.get(x, y))
-            rows++
-        }
-        if (total / (rows * span) < options.paperLuminance) return false
-        val needed = span * options.outlineCoverage
-        for (y in top until bottom) {
-            var dark = 0
             for (x in left until right) {
-                if (Colors.luminance(image.get(x, y)) < options.outlineLuminance) dark++
+                values[idx++] = Colors.luminance(image.get(x, y))
             }
-            if (dark >= needed) return true
+        }
+        if (idx == 0) return false
+        val sorted = values.copyOf(idx).apply { sort() }
+        val paperLum = sorted[idx / 2]
+        val needed = span * options.outlineCoverage
+
+        if (paperLum >= options.paperLuminance) {
+            for (y in top until bottom) {
+                var dark = 0
+                for (x in left until right) {
+                    if (Colors.luminance(image.get(x, y)) < options.outlineLuminance) dark++
+                }
+                if (dark >= needed) return true
+            }
+        } else {
+            // Dark bubble or dark UI window: split when a glowing/contrasting frame line cuts across.
+            for (y in top until bottom) {
+                var edge = 0
+                for (x in left until right) {
+                    if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paperLum) >= 55f) edge++
+                }
+                if (edge >= needed) return true
+            }
         }
         return false
     }

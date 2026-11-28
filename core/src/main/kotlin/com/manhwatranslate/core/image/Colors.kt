@@ -44,6 +44,43 @@ object Colors {
         return kotlin.math.sqrt((dr * dr + dg * dg + db * db).toFloat())
     }
 
+    /** Chroma spread (max - min channel), distinguishing vivid artwork from grey/black/white ink. */
+    fun saturation(argb: Int): Int {
+        val r = red(argb)
+        val g = green(argb)
+        val b = blue(argb)
+        return maxOf(r, g, b) - minOf(r, g, b)
+    }
+
+    /**
+     * Checks whether [pixel] lies along or near the RGB segment from [fromArgb] to [toArgb].
+     * Anti-aliased edges and JPEG-compressed strokes blend along this line, whereas unrelated
+     * artwork of another hue sits far off the axis.
+     */
+    fun isOnColorAxis(
+        pixel: Int,
+        fromArgb: Int,
+        toArgb: Int,
+        residualLimit: Float,
+        minBlend: Float = 0.25f,
+        maxBlend: Float = 1.45f,
+    ): Boolean {
+        val axisR = (red(toArgb) - red(fromArgb)).toFloat()
+        val axisG = (green(toArgb) - green(fromArgb)).toFloat()
+        val axisB = (blue(toArgb) - blue(fromArgb)).toFloat()
+        val lenSq = axisR * axisR + axisG * axisG + axisB * axisB
+        if (lenSq < 20f * 20f) return false
+        val vecR = (red(pixel) - red(fromArgb)).toFloat()
+        val vecG = (green(pixel) - green(fromArgb)).toFloat()
+        val vecB = (blue(pixel) - blue(fromArgb)).toFloat()
+        val blend = (vecR * axisR + vecG * axisG + vecB * axisB) / lenSq
+        if (blend < minBlend || blend > maxBlend) return false
+        val resR = vecR - blend * axisR
+        val resG = vecG - blend * axisG
+        val resB = vecB - blend * axisB
+        return (resR * resR + resG * resG + resB * resB) <= residualLimit * residualLimit
+    }
+
     /** Perceived brightness in 0..1, used to pick a readable text color for a background. */
     fun isDark(argb: Int): Boolean = luminance(argb) < 128f
 }

@@ -32,10 +32,26 @@ data class TextRegion(
      * few angles and the ones that come back carry the angle they were found at.
      */
     val rotationDegrees: Float = 0f,
+    /**
+     * Width and height of the lettering before it was levelled. A turned line needs a box sized
+     * for the line itself rather than its inflated axis-aligned bounding box. Zero means level.
+     */
+    val uprightWidthPx: Int = 0,
+    val uprightHeightPx: Int = 0,
+    /** Measured ink colour of the original lettering (0 when unknown). */
+    val originalTextColorArgb: Int = 0,
 ) {
     val lineBoxes: List<RectI> get() = lines.map { it.box }
     val isBlank: Boolean get() = text.isBlank()
     val letterCount: Int get() = text.count { it.isLetterOrDigit() }
+
+    /** The box the translation is laid out in, with the page tilt undone. */
+    fun uprightBox(): RectI {
+        if (rotationDegrees == 0f || uprightWidthPx <= 0 || uprightHeightPx <= 0) return box
+        val left = box.centerX - uprightWidthPx / 2
+        val top = box.centerY - uprightHeightPx / 2
+        return RectI(left, top, left + uprightWidthPx, top + uprightHeightPx)
+    }
 
     fun withId(newId: Int): TextRegion = copy(id = newId)
 

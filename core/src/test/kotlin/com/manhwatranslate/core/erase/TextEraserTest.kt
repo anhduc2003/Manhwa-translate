@@ -97,4 +97,65 @@ class TextEraserTest {
         TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
         assertEquals(untouched, image.get(2, 2))
     }
+
+    @Test
+    fun `solid mode leaves no ghost silhouette even when crop crosses contrasting margin`() {
+        val image = ArgbImage.filled(240, 140, Colors.opaque(220, 220, 226))
+        // Pure white bubble in the centre; text inside sits close to the border.
+        for (y in 20 until 120) {
+            for (x in 30 until 210) image.set(x, y, Colors.opaque(255, 255, 255))
+        }
+        for (y in 52 until 84) {
+            for (x in 50 until 190) image.set(x, y, Colors.opaque(16, 16, 16))
+        }
+        val box = RectI(48, 50, 192, 86)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
+        val center = image.get(120, 68)
+        assertTrue(
+            Colors.distance(center, Colors.opaque(255, 255, 255)) <= 3f,
+            "ghost silhouette remained at center: r=${Colors.red(center)} g=${Colors.green(center)} b=${Colors.blue(center)}",
+        )
+    }
+
+    @Test
+    fun `auto mode switches to diffusion on a sharp split background`() {
+        val image = ArgbImage(240, 140, IntArray(240 * 140) { index ->
+            val x = index % 240
+            if (x < 120) Colors.opaque(248, 248, 248) else Colors.opaque(70, 75, 85)
+        })
+        for (y in 52 until 84) {
+            for (x in 70 until 170) image.set(x, y, Colors.opaque(180, 40, 40))
+        }
+        val box = RectI(68, 50, 172, 86)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+        assertEquals(EraseMode.DIFFUSION, stats.mode)
+        assertTrue(Colors.luminance(image.get(90, 68)) > 200f, "light half became dark")
+        assertTrue(Colors.luminance(image.get(150, 68)) < 120f, "dark half became light")
+    }
+
+    @Test
+    fun `fuzzy dark rim around a tight white thought bubble is preserved`() {
+        val image = ArgbImage.filled(240, 140, Colors.opaque(255, 255, 255))
+        // Thick fuzzy dark rim surrounding a white oval interior.
+        for (y in 20 until 120) {
+            for (x in 30 until 210) {
+                val dx = (x - 120) / 86f
+                val dy = (y - 70) / 46f
+                val r = dx * dx + dy * dy
+                if (r in 0.78f..1.05f) image.set(x, y, Colors.opaque(18, 18, 20))
+            }
+        }
+        // Black lettering inside the tight white interior.
+        val textBox = RectI(75, 55, 165, 85)
+        for (y in 60 until 80) {
+            for (x in 80 until 160) image.set(x, y, Colors.opaque(14, 14, 14))
+        }
+        val mask = requireNotNull(builder.build(image, region(textBox)))
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+        assertTrue(Colors.luminance(image.get(120, 70)) > 230f, "lettering inside oval was not erased")
+        assertTrue(Colors.luminance(image.get(36, 70)) < 50f, "fuzzy left rim was eaten away")
+        assertTrue(Colors.luminance(image.get(204, 70)) < 50f, "fuzzy right rim was eaten away")
+    }
 }

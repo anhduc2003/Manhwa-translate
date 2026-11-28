@@ -203,9 +203,32 @@ class RotatedLetteringTest {
 
         assertEquals(1, result.regions.size, "the slanted line should be found by a turned pass")
         val rotation = result.regions.first().rotationDegrees
-        assertTrue(abs(abs(rotation) - 24f) < 1f, "rotation reported as $rotation")
+        assertTrue(rotation > 0f, "clockwise down-right slant should have positive rotation, got $rotation")
+        assertTrue(abs(rotation - 24f) < 1f, "rotation reported as $rotation")
         assertEquals(1, compositor.items.size)
         assertEquals(rotation, compositor.items.first().rotationDegrees)
+    }
+
+    @Test
+    fun `tilted region lays out translation in its upright box rather than inflated rotated bounds`() {
+        val compositor = CapturingCompositor()
+        val result = runBlocking {
+            pipeline(compositor).process(
+                page(degrees = 20.0),
+                PipelineOptions(
+                    script = SourceScript.LATIN,
+                    rotationAngles = listOf(-24f, 24f),
+                    sfxSensitivity = com.manhwatranslate.core.scan.SfxSensitivity.OFF,
+                ),
+            )
+        }
+        val region = result.regions.first()
+        assertTrue(region.uprightWidthPx > 0 && region.uprightHeightPx > 0)
+        assertTrue(
+            region.uprightHeightPx < region.box.height,
+            "upright height ${region.uprightHeightPx} should be tighter than axis-aligned ${region.box.height}",
+        )
+        assertTrue(compositor.items.first().layout.box.height <= region.uprightHeightPx + 4)
     }
 
     @Test
@@ -220,5 +243,91 @@ class RotatedLetteringTest {
 
         assertTrue(result.regions.isEmpty(), "a level-only pass must not invent a region")
         assertTrue(compositor.items.isEmpty())
+    }
+
+    @Test
+    fun `level text is never hijacked by a tilted pass that merges neighbouring lines`() {
+        val page = ArgbImage.filled(420, 300, Colors.opaque(14, 38, 96))
+        val upper = RectI(80, 90, 340, 124)
+        val lower = RectI(80, 140, 340, 174)
+        for (y in upper.top until upper.bottom) {
+            for (x in upper.left until upper.right) page.set(x, y, Colors.opaque(245, 248, 255))
+        }
+        for (y in lower.top until lower.bottom) {
+            for (x in lower.left until lower.right) page.set(x, y, Colors.opaque(245, 248, 255))
+        }
+        for (x in 60 until 360) page.set(x, 132, Colors.opaque(90, 215, 255))
+
+        val compositor = CapturingCompositor()
+        val mergingRecognizer = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                return if (tile.rect.left == 0 && tile.rect.top == 0 && tile.image.width == 420) {
+                    listOf(
+                        TextRegion(0, upper, listOf(TextLine(upper, "SKILL ACTIVATED")), "SKILL ACTIVATED"),
+                        TextRegion(1, lower, listOf(TextLine(lower, "MOVEMENT INCREASED")), "MOVEMENT INCREASED"),
+                    )
+                } else {
+                    val merged = RectI(40, 60, tile.image.width - 40, tile.image.height - 60)
+                    listOf(
+                        TextRegion(0, merged, listOf(TextLine(merged, "SKILL ACTIVATED MOVEMENT INCREASED")), "SKILL ACTIVATED MOVEMENT INCREASED"),
+                    )
+                }
+            }
+        }
+        val pipeline = TranslationPipeline(
+            recognizer = mergingRecognizer,
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "DA DICH" }
+                },
+            ),
+            measurer = com.manhwatranslate.core.layout.FakeMonospaceMeasurer(),
+            compositor = compositor,
+        )
+        val result = runBlocking {
+            pipeline.process(
+                page,
+                PipelineOptions(
+                    script = SourceScript.LATIN,
+                    rotationAngles = listOf(-20f, 20f),
+                    sfxSensitivity = com.manhwatranslate.core.scan.SfxSensitivity.OFF,
+                ),
+            )
+        }
+        assertEquals(2, result.regions.size)
+        assertTrue(result.regions.all { it.rotationDegrees == 0f }, "level regions must stay at 0 degrees")
+        assertTrue(Colors.blue(result.cleanedImage.get(210, 132)) > 200, "divider border must stay intact")
+    }
+
+    @Test
+    fun `oriented mask ROI leaves bubble borders in axis-aligned corners intact`() {
+        val page = ArgbImage.filled(300, 240, Colors.opaque(255, 255, 255))
+        val box = RectI(80, 60, 220, 180)
+        val cornerBorderX = 90
+        val cornerBorderY = 70
+        for (x in 85 until 110) page.set(x, cornerBorderY, Colors.opaque(15, 15, 15))
+        for (y in 114 until 126) {
+            for (x in 115 until 185) page.set(x, y, Colors.opaque(15, 15, 15))
+        }
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "ACID?!")),
+            text = "ACID?!",
+            rotationDegrees = -24f,
+            uprightWidthPx = 120,
+            uprightHeightPx = 30,
+        )
+        val mask = requireNotNull(com.manhwatranslate.core.erase.TextMaskBuilder().build(page, region))
+        assertTrue(
+            !mask.at(cornerBorderX - mask.left, cornerBorderY - mask.top),
+            "bubble outline in rotated corner must not be inside oriented ROI",
+        )
     }
 }

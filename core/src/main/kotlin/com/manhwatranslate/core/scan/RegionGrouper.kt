@@ -51,6 +51,7 @@ object RegionGrouper {
     }
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
+        if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
         val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
@@ -95,12 +96,16 @@ object RegionGrouper {
 
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
         val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val dominant = if (first.box.height >= second.box.height) first else second
         return first.copy(
             box = first.box.union(second.box),
             lines = lines,
             text = listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" "),
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
-            font = if (first.box.height >= second.box.height) first.font else second.font,
+            font = dominant.font,
+            rotationDegrees = dominant.rotationDegrees,
+            uprightWidthPx = if (dominant.rotationDegrees != 0f) dominant.uprightWidthPx else 0,
+            uprightHeightPx = if (dominant.rotationDegrees != 0f) dominant.uprightHeightPx else 0,
         )
     }
 }
