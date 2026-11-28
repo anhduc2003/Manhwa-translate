@@ -31,6 +31,11 @@ import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.vision.MlKitTextRecognizer
+import com.manhwatranslate.vision.OnnxAccelerator
+import com.manhwatranslate.vision.OnnxBackgroundFiller
+import com.manhwatranslate.vision.OnnxOcrModelStore
+import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
+import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.web.AdBlocker
 import com.manhwatranslate.vision.PaddleOcrRecognizer
 
@@ -62,11 +67,20 @@ class AppContainer(context: Context) {
     val fontStore = FontStore(appContext)
     val measurer = AndroidTextMeasurer(appContext.assets).apply { setCustomTypeface(fontStore.loadTypeface()) }
 
+    val onnxAccelerator = OnnxAccelerator()
+    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
+    val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
+    val onnxOcrModelStore = OnnxOcrModelStore(appContext)
+    @Volatile
+    private var latestSettings: AppSettings = AppSettings()
+
     init {
         // The reader can pick any face from the bundled pack; load it once so a page never
         // redraws with a different lettering than the one chosen in the settings.
         appScope.launch {
             settingsRepository.settings.collect { settings ->
+                latestSettings = settings
+                onnxAccelerator.mode = settings.accelerationMode
                 val file = settings.bundledFont.takeIf { it.isNotBlank() }
                 measurer.setBundledTypeface(
                     file?.let {
@@ -84,9 +98,16 @@ class AppContainer(context: Context) {
     val compositor = CanvasPageCompositor(measurer)
     val adBlocker = AdBlocker.fromAssets(appContext)
     val mlKitRecognizer = MlKitTextRecognizer()
+    val onnxPaddleRecognizer = OnnxPaddleOcrRecognizer(
+        accelerator = onnxAccelerator,
+        modelStore = onnxOcrModelStore,
+        fallbackDetector = onnxTextDetector,
+        settingsProvider = { latestSettings },
+    )
 
     fun recognizerFor(settings: AppSettings): TileRecognizer = when (settings.ocrProvider) {
         OcrProviderType.ML_KIT -> mlKitRecognizer
+        OcrProviderType.PADDLE_ONNX -> onnxPaddleRecognizer
         OcrProviderType.PADDLE_OCR -> PaddleOcrRecognizer(
             serverUrl = settings.paddleOcrUrl,
             token = settings.paddleOcrToken,
@@ -99,6 +120,8 @@ class AppContainer(context: Context) {
         measurer = measurer,
         compositor = compositor,
         backupRecognizer = mlKitRecognizer,
+        textDetector = onnxTextDetector,
+        backgroundFiller = onnxBackgroundFiller,
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
     )

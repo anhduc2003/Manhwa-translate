@@ -182,6 +182,18 @@ private fun AppRoot(
                 val modelPicker = androidx.activity.compose.rememberLauncherForActivityResult(
                     contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
                 ) { uri -> uri?.let(settingsViewModel::importLlmModel) }
+                var pendingOnnxKind by remember {
+                    mutableStateOf<com.manhwatranslate.vision.OnnxOcrModelStore.FileKind?>(null)
+                }
+                val onnxFilePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                    contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    val kind = pendingOnnxKind
+                    pendingOnnxKind = null
+                    if (uri != null && kind != null) {
+                        settingsViewModel.importOnnxOcrFile(uri, kind)
+                    }
+                }
                 SettingsScreen(
                     viewModel = settingsViewModel,
                     onBack = { navController.popBackStack() },
@@ -194,6 +206,10 @@ private fun AppRoot(
                         modelPicker.launch(
                             arrayOf("application/octet-stream", "application/x-gguf", "*/*"),
                         )
+                    },
+                    onPickOnnxFile = { kind ->
+                        pendingOnnxKind = kind
+                        onnxFilePicker.launch(arrayOf("*/*"))
                     },
                 )
             }

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.TextAlignment
 import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
@@ -67,7 +68,11 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             if (line.isEmpty()) continue
             val baseline = layout.baselineFor(index)
             val width = paint.measureText(line)
-            val left = layout.box.left + (layout.box.width - width) / 2f
+            val left = when (layout.alignment) {
+                TextAlignment.LEFT -> layout.box.left.toFloat()
+                TextAlignment.CENTER -> layout.box.left + (layout.box.width - width) / 2f
+                TextAlignment.RIGHT -> layout.box.right - width
+            }
 
             if (style.shadowEnabled && palette.shadow != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL

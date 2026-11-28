@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.pipeline
 
+import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
 import com.manhwatranslate.core.erase.TextEraser
@@ -8,6 +9,7 @@ import com.manhwatranslate.core.erase.TextMaskBuilder
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.BubbleLayoutAnalyzer
 import com.manhwatranslate.core.layout.FontEstimator
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
@@ -28,6 +30,7 @@ import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
+import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.RegionGrouper
@@ -35,6 +38,7 @@ import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
+import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
 
@@ -71,6 +75,8 @@ data class PipelineOptions(
     val bandSearchPx: Int = 320,
     /** Context kept on each side of a slice so a block near the seam is read whole. */
     val bandMarginPx: Int = 320,
+    /** Run the bundled on-device U-Net detector to recover missed small/artwork text. */
+    val detectMissedText: Boolean = false,
 )
 
 /**
@@ -97,6 +103,8 @@ class TranslationPipeline(
      * different protocol would otherwise turn every page into "no dialogue found".
      */
     private val backupRecognizer: TileRecognizer? = null,
+    private val textDetector: TextDetector? = null,
+    private val backgroundFiller: BackgroundFiller? = null,
 ) {
     private val layoutEngine = TextLayoutEngine(measurer)
     private var activeRecognizer: TileRecognizer = recognizer
@@ -443,10 +451,22 @@ class TranslationPipeline(
         region: TextRegion,
         text: String,
         options: PipelineOptions,
+    ): com.manhwatranslate.core.layout.TextLayout = layoutFor(region, text, options, cleaned = null)
+
+    fun layoutFor(
+        region: TextRegion,
+        text: String,
+        options: PipelineOptions,
+        cleaned: ArgbImage?,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
-        val targetBox = expandedBox(baseBox, options.boxExpansion)
+        val expanded = expandedBox(baseBox, options.boxExpansion)
+        val targetBox = if (cleaned != null) {
+            BubbleLayoutAnalyzer.constrainToContainer(cleaned, baseBox, expanded, region.rotationDegrees)
+        } else {
+            expanded
+        }
         val font = fontFor(region, style)
         // The size the original lettering was measured at, not the size that fills the bubble:
         // a whispered line should stay small and a shout should stay large, exactly as on the page.
@@ -467,6 +487,7 @@ class TranslationPipeline(
             font = font,
             strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
             preferredLines = region.lines.size,
+            alignment = BubbleLayoutAnalyzer.inferAlignment(region),
         )
         return layoutEngine.layout(text, targetBox, layoutStyle)
     }
@@ -682,12 +703,18 @@ class TranslationPipeline(
             )
         }
         val refined = RegionMerger.refine(raw, mergerOptions)
-        val grouped = RegionSplitter.split(page, RegionGrouper.group(page, refined, grouperOptions), splitterOptions)
+        val withMissed = if (options.detectMissedText && textDetector != null) {
+            val extra = recognizeMissed(page, refined, options, warnings, onProgress, pageOffsetY)
+            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions)
+        } else {
+            refined
+        }
+        val split = RegionSplitter.split(page, RegionGrouper.group(page, withMissed, grouperOptions), splitterOptions)
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
             }
-            .mapIndexed { index, region -> region.copy(id = index) }
+        val grouped = BubbleLayoutAnalyzer.sortPanelReadingOrder(page, split)
         onProgress(
             PipelineProgress.of(
                 PipelineStage.DETECTING,
@@ -696,6 +723,47 @@ class TranslationPipeline(
             ),
         )
         return grouped
+    }
+
+    private suspend fun recognizeMissed(
+        page: ArgbImage,
+        known: List<TextRegion>,
+        options: PipelineOptions,
+        warnings: MutableList<String>,
+        onProgress: (PipelineProgress) -> Unit,
+        pageOffsetY: Int,
+    ): List<TextRegion> {
+        val detector = textDetector ?: return emptyList()
+        val proposals = try {
+            HeatmapRegions.uncovered(detector.detect(page), known.map { it.box })
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            warnings += "Dò chữ bổ sung lỗi: ${error.message ?: error.javaClass.simpleName}"
+            return emptyList()
+        }
+        if (proposals.isEmpty()) return emptyList()
+        onProgress(
+            PipelineProgress.of(
+                PipelineStage.DETECTING,
+                0.45f,
+                "Đọc thêm ${proposals.size} vùng chữ bỏ sót",
+            ),
+        )
+        val found = ArrayList<TextRegion>()
+        proposals.forEachIndexed { index, box ->
+            val crop = box.expanded(EXTRA_PADDING).clamped(page.width, page.height) ?: return@forEachIndexed
+            if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
+            val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
+            val regions = try {
+                activeRecognizer.recognize(tile, options.script)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            val mapped = if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
+            found += mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
+        }
+        return found
     }
 
     /**
@@ -709,6 +777,9 @@ class TranslationPipeline(
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400
+
+        const val EXTRA_PADDING = 12
+        const val MIN_EXTRA_SIDE = 16
     }
 
     private fun isFlat(image: ArgbImage): Boolean {
@@ -748,6 +819,7 @@ class TranslationPipeline(
         val working = page.copy()
         val eraser = TextEraser(
             EraseOptions(mode = options.eraseMode, matchBackground = options.matchBackgroundColor),
+            filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
         for (region in kept) {
@@ -853,7 +925,7 @@ class TranslationPipeline(
             }
             if (text.isBlank()) continue
             items += RenderItem(
-                layout = layoutFor(region, text, options),
+                layout = layoutFor(region, text, options, cleaned),
                 style = options.render,
                 rotationDegrees = region.rotationDegrees,
                 originalTextColorArgb = region.originalTextColorArgb,

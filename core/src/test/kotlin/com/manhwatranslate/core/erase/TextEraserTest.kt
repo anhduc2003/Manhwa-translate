@@ -158,4 +158,32 @@ class TextEraserTest {
         assertTrue(Colors.luminance(image.get(36, 70)) < 50f, "fuzzy left rim was eaten away")
         assertTrue(Colors.luminance(image.get(204, 70)) < 50f, "fuzzy right rim was eaten away")
     }
+
+    @Test
+    fun `model mode applies neural filler when output agrees with paper colour`() {
+        val image = ArgbImage.filled(200, 120, Colors.opaque(220, 210, 200))
+        for (y in 45 until 75) {
+            for (x in 60 until 140) image.set(x, y, Colors.opaque(15, 15, 15))
+        }
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 44, 142, 76))))
+        val filler = object : BackgroundFiller {
+            override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage =
+                ArgbImage.filled(crop.width, crop.height, Colors.opaque(221, 211, 201))
+        }
+        val stats = TextEraser(EraseOptions(mode = EraseMode.MODEL), filler = filler).erase(image, mask)
+        assertEquals(EraseMode.MODEL, stats.mode)
+        assertTrue(Colors.distance(image.get(100, 60), Colors.opaque(221, 211, 201)) < 8f)
+    }
+
+    @Test
+    fun `model mode falls back cleanly when neural filler returns null`() {
+        val image = bubblePage()
+        val mask = requireNotNull(builder.build(image, region()))
+        val failingFiller = object : BackgroundFiller {
+            override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage? = null
+        }
+        val stats = TextEraser(EraseOptions(mode = EraseMode.MODEL), filler = failingFiller).erase(image, mask)
+        assertEquals(EraseMode.SOLID, stats.mode)
+        assertTrue(Colors.luminance(image.get(100, 58)) > 220f)
+    }
 }

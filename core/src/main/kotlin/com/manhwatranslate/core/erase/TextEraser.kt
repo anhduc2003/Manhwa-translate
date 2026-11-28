@@ -1,15 +1,18 @@
 package com.manhwatranslate.core.erase
 
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 
 enum class EraseMode {
-    /** Pick SOLID for flat bubbles, DIFFUSION for textured or gradient backgrounds. */
+    /** Pick SOLID for flat bubbles, MODEL/DIFFUSION for textured or gradient backgrounds. */
     AUTO,
     /** Paint the fitted background surface over the letters, then match the seam colours. */
     SOLID,
     /** Grow the surrounding colours into the letters (harmonic + texture-preserving diffusion). */
     DIFFUSION,
+    /** Rebuild the hidden background with the trained on-device fill model (FillNet). */
+    MODEL,
 }
 
 data class EraseOptions(
@@ -36,31 +39,19 @@ data class EraseStats(
  */
 class TextEraser(
     private val options: EraseOptions = EraseOptions(),
+    /** Optional neural background filler; when absent or rejected, falls back to surface/harmonic fill. */
+    private val filler: BackgroundFiller? = null,
 ) {
 
     fun erase(target: ArgbImage, mask: TextMask): EraseStats {
         val mode = resolveMode(mask)
-        val pixels = target.pixels
-        val width = mask.width
         var erased = 0
         val surface = mask.surface
+        var usedModel = false
 
         when (mode) {
             EraseMode.SOLID -> {
-                for (index in mask.data.indices) {
-                    if (mask.data[index].toInt() == 0) continue
-                    val x = index % width
-                    val y = index / width
-                    val color = surface?.argbAt(x, y) ?: mask.backgroundArgb
-                    pixels[(mask.top + y) * target.width + mask.left + x] = color
-                    erased++
-                }
-                if (options.matchBackground && surface != null) {
-                    applyHarmonicSeamCorrection(target, mask, surface)
-                }
-                if (options.removeResidualInk) {
-                    erased += eraseResidualInk(target, mask)
-                }
+                erased = eraseSolid(target, mask, surface)
             }
             EraseMode.DIFFUSION -> {
                 erased = diffuse(target, mask)
@@ -68,22 +59,202 @@ class TextEraser(
                     erased += eraseResidualInk(target, mask)
                 }
             }
+            EraseMode.MODEL -> {
+                erased = fillWithModel(target, mask)
+                if (erased > 0) {
+                    usedModel = true
+                    if (options.removeResidualInk) {
+                        erased += eraseResidualInk(target, mask)
+                    }
+                } else {
+                    erased = if (mask.backgroundContrast <= options.solidContrastThreshold &&
+                        mask.surfaceError <= options.maxSurfaceError
+                    ) {
+                        eraseSolid(target, mask, surface)
+                    } else {
+                        val d = diffuse(target, mask)
+                        if (options.removeResidualInk) d + eraseResidualInk(target, mask) else d
+                    }
+                }
+            }
             EraseMode.AUTO -> Unit
         }
 
-        return EraseStats(mode, erased, usedSurface = surface != null && mode == EraseMode.SOLID)
+        val finalMode = if (mode == EraseMode.MODEL && !usedModel) {
+            if (mask.backgroundContrast <= options.solidContrastThreshold &&
+                mask.surfaceError <= options.maxSurfaceError
+            ) {
+                EraseMode.SOLID
+            } else {
+                EraseMode.DIFFUSION
+            }
+        } else {
+            mode
+        }
+        return EraseStats(finalMode, erased, usedSurface = surface != null && (finalMode == EraseMode.SOLID || finalMode == EraseMode.MODEL))
+    }
+
+    private fun eraseSolid(target: ArgbImage, mask: TextMask, surface: BackgroundSurface?): Int {
+        val pixels = target.pixels
+        val width = mask.width
+        var erased = 0
+        for (index in mask.data.indices) {
+            if (mask.data[index].toInt() == 0) continue
+            val x = index % width
+            val y = index / width
+            val color = surface?.argbAt(x, y) ?: mask.backgroundArgb
+            pixels[(mask.top + y) * target.width + mask.left + x] = color
+            erased++
+        }
+        if (options.matchBackground && surface != null) {
+            applyHarmonicSeamCorrection(target, mask, surface)
+        }
+        if (options.removeResidualInk) {
+            erased += eraseResidualInk(target, mask)
+        }
+        return erased
     }
 
     private fun resolveMode(mask: TextMask): EraseMode = when (options.mode) {
-        EraseMode.AUTO -> if (
+        EraseMode.AUTO -> when {
+            mask.backgroundContrast <= 3.5f && mask.surfaceError <= 6f -> EraseMode.SOLID
+            filler != null -> EraseMode.MODEL
             mask.backgroundContrast <= options.solidContrastThreshold &&
-            mask.surfaceError <= options.maxSurfaceError
-        ) {
-            EraseMode.SOLID
-        } else {
-            EraseMode.DIFFUSION
+                mask.surfaceError <= options.maxSurfaceError -> EraseMode.SOLID
+            else -> EraseMode.DIFFUSION
         }
         else -> options.mode
+    }
+
+    private fun fillWithModel(target: ArgbImage, mask: TextMask): Int {
+        val model = filler ?: return 0
+        val context = MODEL_CONTEXT
+        val rect = RectI(
+            mask.left - context,
+            mask.top - context,
+            mask.right + context,
+            mask.bottom + context,
+        ).clamped(target.width, target.height) ?: return 0
+        val crop = target.crop(rect)
+        val local = TextMask(
+            left = mask.left - rect.left,
+            top = mask.top - rect.top,
+            width = mask.width,
+            height = mask.height,
+            data = mask.data,
+            backgroundArgb = mask.backgroundArgb,
+            backgroundContrast = mask.backgroundContrast,
+            inkArgb = mask.inkArgb,
+            surface = mask.surface,
+            metrics = mask.metrics,
+            secondaryInkArgb = mask.secondaryInkArgb,
+            surfaceError = mask.surfaceError,
+            roiMask = mask.roiMask,
+        )
+        val rebuilt = try {
+            model.fill(crop, local)
+        } catch (_: Throwable) {
+            null
+        } ?: return 0
+        if (rebuilt.width != crop.width || rebuilt.height != crop.height) return 0
+        anchorColour(rebuilt, crop, local, mask)
+        if (driftedFromBackground(rebuilt, crop, local, mask)) return 0
+        var erased = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                target.set(mask.left + x, mask.top + y, rebuilt.get(local.left + x, local.top + y))
+                erased++
+            }
+        }
+        return erased
+    }
+
+    /**
+     * Slides the model fill so its median colour matches the clean background around the mask,
+     * preserving gradients and textures while preventing dark/light bias patches.
+     */
+    private fun anchorColour(rebuilt: ArgbImage, crop: ArgbImage, local: TextMask, mask: TextMask) {
+        val around = ArrayList<Int>(crop.pixels.size / 2)
+        for (y in 0 until crop.height) {
+            for (x in 0 until crop.width) {
+                val insideRegion = x >= local.left && y >= local.top && x < local.right && y < local.bottom
+                if (insideRegion && mask.at(x - local.left, y - local.top)) continue
+                around += crop.get(x, y)
+            }
+        }
+        val filled = ArrayList<Int>(mask.markedCount())
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.at(x, y)) filled += rebuilt.get(local.left + x, local.top + y)
+            }
+        }
+        if (around.isEmpty() || filled.isEmpty()) return
+        val paper = medianColour(around)
+        val paint = medianColour(filled)
+        val shiftRed = Colors.red(paper) - Colors.red(paint)
+        val shiftGreen = Colors.green(paper) - Colors.green(paint)
+        val shiftBlue = Colors.blue(paper) - Colors.blue(paint)
+        if (shiftRed == 0 && shiftGreen == 0 && shiftBlue == 0) return
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                val targetX = local.left + x
+                val targetY = local.top + y
+                val pixel = rebuilt.get(targetX, targetY)
+                rebuilt.set(
+                    targetX,
+                    targetY,
+                    Colors.opaque(
+                        (Colors.red(pixel) + shiftRed).coerceIn(0, 255),
+                        (Colors.green(pixel) + shiftGreen).coerceIn(0, 255),
+                        (Colors.blue(pixel) + shiftBlue).coerceIn(0, 255),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun driftedFromBackground(
+        rebuilt: ArgbImage,
+        crop: ArgbImage,
+        local: TextMask,
+        mask: TextMask,
+    ): Boolean {
+        if (mask.backgroundContrast > 6f) return false
+        val around = ArrayList<Int>(crop.pixels.size / 2)
+        for (y in 0 until crop.height) {
+            for (x in 0 until crop.width) {
+                val insideRegion = x >= local.left && y >= local.top && x < local.right && y < local.bottom
+                if (insideRegion && mask.at(x - local.left, y - local.top)) continue
+                around += crop.get(x, y)
+            }
+        }
+        if (around.isEmpty()) return false
+        val paper = medianColour(around)
+        var sum = 0.0
+        var count = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                sum += Colors.distance(rebuilt.get(local.left + x, local.top + y), paper)
+                count++
+            }
+        }
+        return count > 0 && (sum / count) > MAX_FLAT_MODEL_DRIFT
+    }
+
+    private fun medianColour(pixels: List<Int>): Int {
+        val reds = IntArray(pixels.size) { Colors.red(pixels[it]) }.apply { sort() }
+        val greens = IntArray(pixels.size) { Colors.green(pixels[it]) }.apply { sort() }
+        val blues = IntArray(pixels.size) { Colors.blue(pixels[it]) }.apply { sort() }
+        val middle = pixels.size / 2
+        return Colors.opaque(reds[middle], greens[middle], blues[middle])
+    }
+
+    private companion object {
+        const val MODEL_CONTEXT = 24
+        const val MAX_FLAT_MODEL_DRIFT = 28.0
     }
 
     /**

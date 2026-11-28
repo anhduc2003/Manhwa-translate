@@ -1,5 +1,6 @@
 package com.manhwatranslate.pipeline
 
+import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
@@ -10,6 +11,7 @@ import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
+import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
@@ -17,8 +19,8 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.render.AndroidTextMeasurer
 
 /**
- * Wires the platform pieces (ML Kit OCR, a translation backend, Android text drawing) into the
- * core pipeline.
+ * Wires the platform pieces (on-device ONNX / ML Kit OCR, translation backend, Android text drawing)
+ * into the core pipeline.
  */
 class TranslationEngine(
     private val recognizerResolver: (AppSettings) -> TileRecognizer,
@@ -27,23 +29,29 @@ class TranslationEngine(
     private val providerResolver: (AppSettings) -> TranslationProvider,
     private val backupsResolver: (AppSettings) -> List<TranslationProvider> = { emptyList() },
     private val backupRecognizer: TileRecognizer? = null,
+    private val textDetector: TextDetector? = null,
+    private val backgroundFiller: BackgroundFiller? = null,
 ) {
+
+    private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
+        recognizer = recognizerResolver(settings),
+        translationService = TranslationService(
+            providerResolver(settings),
+            backups = backupsResolver(settings),
+        ),
+        measurer = measurer,
+        compositor = compositor,
+        backupRecognizer = backupRecognizer,
+        textDetector = textDetector,
+        backgroundFiller = backgroundFiller,
+    )
 
     suspend fun processPage(
         page: ArgbImage,
         settings: AppSettings,
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
-        val pipeline = TranslationPipeline(
-            recognizer = recognizerResolver(settings),
-            translationService = TranslationService(
-                providerResolver(settings),
-                backups = backupsResolver(settings),
-            ),
-            measurer = measurer,
-            compositor = compositor,
-            backupRecognizer = backupRecognizer,
-        )
+        val pipeline = createPipeline(settings)
         val options = settings.toPipelineOptions().copy(
             maxTileHeight = tileHeightFor(page),
         )
@@ -86,19 +94,7 @@ class TranslationEngine(
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-    ): ArgbImage {
-        val pipeline = TranslationPipeline(
-            recognizer = recognizerResolver(settings),
-            translationService = TranslationService(
-                providerResolver(settings),
-                backups = backupsResolver(settings),
-            ),
-            measurer = measurer,
-            compositor = compositor,
-            backupRecognizer = backupRecognizer,
-        )
-        return pipeline.recompose(cleaned, regions, translations, options)
-    }
+    ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
 
     private fun tileHeightFor(page: ArgbImage): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, page.height / 2))

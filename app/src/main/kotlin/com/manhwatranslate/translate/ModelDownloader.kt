@@ -152,9 +152,30 @@ class ModelDownloader(
             targetDir: File,
             url: String,
             onProgress: (DownloadProgress) -> Unit,
+        ): ModelDownload = downloadFileTo(
+            client = client,
+            targetDir = targetDir,
+            url = url,
+            explicitFileName = null,
+            onProgress = onProgress,
+        )
+
+        /**
+         * Streams any model/asset [url] into [targetDir], saving as [explicitFileName] when set or
+         * deriving a `.gguf` filename otherwise. Preserves `.part` files for HTTP Range resume.
+         */
+        suspend fun downloadFileTo(
+            client: OkHttpClient,
+            targetDir: File,
+            url: String,
+            explicitFileName: String? = null,
+            onProgress: (DownloadProgress) -> Unit,
         ): ModelDownload = withContext(Dispatchers.IO) {
             targetDir.mkdirs()
-            val partial = partialFile(targetDir, url)
+            val safeExplicit = explicitFileName
+                ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                ?.takeIf { it.isNotBlank() }
+            val partial = safeExplicit?.let { File(targetDir, ".$it.part") } ?: partialFile(targetDir, url)
             val already = if (partial.exists()) partial.length() else 0L
             val request = Request.Builder()
                 .url(url)
@@ -175,7 +196,7 @@ class ModelDownloader(
                 } else {
                     body.contentLength().coerceAtLeast(0L)
                 }
-                val name = fileNameFrom(url, response.header("Content-Disposition"))
+                val name = safeExplicit ?: fileNameFrom(url, response.header("Content-Disposition"))
                 val final = File(targetDir, name)
                 body.byteStream().use { input ->
                     streamTo(partial, input, total, start, appending, onProgress)

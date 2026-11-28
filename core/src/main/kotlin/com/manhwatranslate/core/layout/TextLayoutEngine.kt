@@ -15,6 +15,7 @@ data class LayoutStyle(
     val strokeWidthFactor: Float = 0f,
     /** Line count of the original lettering; the translation aims for the same shape. */
     val preferredLines: Int = 0,
+    val alignment: TextAlignment = TextAlignment.CENTER,
 )
 
 /**
@@ -30,6 +31,7 @@ data class TextLayout(
     val padding: Float,
     val font: FontSpec,
     val fits: Boolean,
+    val alignment: TextAlignment = TextAlignment.CENTER,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
@@ -79,6 +81,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
                 padding = padding,
                 font = font,
                 fits = true,
+                alignment = style.alignment,
             )
         }
 
@@ -129,6 +132,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             padding = padding,
             font = font,
             fits = fits,
+            alignment = style.alignment,
         )
     }
 

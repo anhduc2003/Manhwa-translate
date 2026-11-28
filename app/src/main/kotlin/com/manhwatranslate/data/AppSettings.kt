@@ -4,6 +4,7 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
+import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
@@ -50,6 +51,12 @@ data class AppSettings(
     val libreTranslateUrl: String = "",
     val paddleOcrUrl: String = "http://192.168.1.10:8866",
     val paddleOcrToken: String = "",
+    val useTextDetector: Boolean = true,
+    val accelerationMode: AccelerationMode = AccelerationMode.AUTO,
+    val onnxOcrPackId: String = "korean",
+    val onnxOcrDetPath: String = "",
+    val onnxOcrRecPath: String = "",
+    val onnxOcrDictPath: String = "",
     val localLlmModelUrl: String = "",
     val localLlmModelPath: String = "",
     val localLlmModelName: String = "",
@@ -76,6 +83,7 @@ data class AppSettings(
         // tile again at two angles. Costs two extra passes per tile, which is why it is a
         // setting the app opts into rather than something the core does by default.
         rotationAngles = listOf(-20f, 20f),
+        detectMissedText = useTextDetector,
         script = sourceScript,
         target = target,
         eraseMode = eraseMode,
