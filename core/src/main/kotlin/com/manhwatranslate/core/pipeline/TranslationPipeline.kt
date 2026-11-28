@@ -12,6 +12,7 @@ import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.layout.FontEstimator
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
+import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.TextLayoutEngine
@@ -26,6 +27,8 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderStyle
+import com.manhwatranslate.core.image.ImageRotation
+import com.manhwatranslate.core.image.rotated
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.RegionGrouper
@@ -33,6 +36,7 @@ import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
+import com.manhwatranslate.core.scan.SlantDetector
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
 
@@ -47,6 +51,18 @@ data class PipelineOptions(
     val eraseMode: EraseMode = EraseMode.AUTO,
     val render: RenderStyle = RenderStyle(),
     val minLetterCount: Int = 1,
+    /**
+     * Reads lettering drawn along a slant at whatever angle it is drawn at: the tilt is measured
+     * on the ink itself and only the lines that are actually slanted are read again, levelled.
+     */
+    val autoSlant: Boolean = false,
+    /**
+     * Fixed angles, in degrees, that the page is turned by to read lettering drawn along a slant.
+     * Each extra angle costs one more OCR pass over every tile. [autoSlant] reads a slanted line
+     * at its own angle without this list; keeping it is only useful for a page whose slants are
+     * known in advance.
+     */
+    val rotationAngles: List<Float> = emptyList(),
     val maxTileHeight: Int = ImageTiler.DEFAULT_MAX_TILE_HEIGHT,
     val tileOverlap: Int = ImageTiler.DEFAULT_OVERLAP,
     val keepOriginalWhenFailed: Boolean = true,
@@ -65,6 +81,12 @@ data class PipelineOptions(
     /** Context kept on each side of a slice so a block near the seam is read whole. */
     val bandMarginPx: Int = 320,
 )
+
+/**
+ * How much larger than the measured original a translation may be drawn. A little room keeps a
+ * short translation from looking squeezed, while still letting a whisper stay a whisper.
+ */
+private const val ORIGINAL_SIZE_ALLOWANCE = 1.15f
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -91,7 +113,7 @@ class TranslationPipeline(
     private var activeRecognizer: TileRecognizer = recognizer
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
         globalTolerance = 32f,
-        inkAffinity = 1.25f,
+        inkResidualLimit = 72f,
         closingRadius = 3,
         dilation = 4,
     )
@@ -432,10 +454,16 @@ class TranslationPipeline(
         options: PipelineOptions,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
-        val targetBox = expandedBox(region.box, options.boxExpansion)
+        // A turned line is laid out in its own upright box, not in the larger rectangle that
+        // contains it on the page, or the translation would wrap wider than the line it replaces.
+        val targetBox = expandedBox(region.uprightBox(), options.boxExpansion)
         val font = fontFor(region, style)
+        // The size the original lettering was measured at, not the size that fills the bubble:
+        // a whispered line should stay small and a shout should stay large, exactly as on the page.
+        val measuredSize = region.originalTextSizePx.takeIf { it > 0f }
         val originalSize = if (options.render.autoSizeFromOriginal) {
-            (region.box.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 1.25f
+            (measuredSize ?: (region.box.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
+                ORIGINAL_SIZE_ALLOWANCE
         } else {
             Float.MAX_VALUE
         }
@@ -463,11 +491,12 @@ class TranslationPipeline(
             FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
             FontMode.CUSTOM -> FontFamilyKind.CUSTOM
         }
-        return FontSpec(
+        val font = FontSpec(
             family = family,
             weight = style.fontWeightOverride ?: estimated.weight,
             italic = estimated.italic,
         )
+        return font.copy(tracking = FontTracking.em(measurer, font))
     }
 
     private fun expandedBox(
@@ -518,8 +547,148 @@ class TranslationPipeline(
                 retryWithBackup(error, turned, options.script, warnings, index)
             }
             raw += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
+            raw += readTilted(tile, options, pageOffsetY)
+            raw += readSlanted(tile, found, options, pageOffsetY)
         }
-        return raw
+        return dedupe(raw)
+    }
+
+    /**
+     * Finds the lettering the level pass could not see because it runs uphill or downhill, and
+     * reads each line once, levelled at the angle the detector measured for it. Only the slanted
+     * lines are recognised again, so the cost is one small OCR pass per slanted line rather than
+     * a whole extra pass over the tile.
+     */
+    private suspend fun readSlanted(
+        tile: ImageTile,
+        alreadyRead: List<TextRegion>,
+        options: PipelineOptions,
+        pageOffsetY: Int,
+    ): List<TextRegion> {
+        if (!options.autoSlant) return emptyList()
+        val skip = alreadyRead.map { it.box.translated(-tile.rect.left, -tile.rect.top) }
+        val candidates = try {
+            SlantDetector.detect(tile.image, skip)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            emptyList()
+        }
+        if (candidates.isEmpty()) return emptyList()
+        val found = ArrayList<TextRegion>()
+        for (candidate in candidates) {
+            val pad = maxOf(10, candidate.box.height / 2)
+            val bounds = candidate.box.expanded(pad).clamped(tile.image.width, tile.image.height) ?: continue
+            if (bounds.width < 24 || bounds.height < 16) continue
+            val crop = tile.image.crop(bounds)
+            val rotation = ImageRotation.of(crop, candidate.angleDegrees)
+            // Anchored at zero, as in the fixed-angle pass: the recognizer adds the tile's own
+            // offset to every box, and these coordinates are still in the levelled copy.
+            val turned = ImageTile(
+                tile.index,
+                RectI(0, 0, rotation.width, rotation.height),
+                crop.rotated(rotation),
+            )
+            val regions = try {
+                activeRecognizer.recognize(turned, options.script)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            for (region in regions) {
+                val box = rotation.toSource(region.box)
+                if (box.width < 8 || box.height < 8) continue
+                val lines = region.lines.map { it.copy(box = rotation.toSource(it.box)) }
+                val mapped = region.copy(
+                    box = box,
+                    lines = lines,
+                    rotationDegrees = candidate.angleDegrees,
+                    uprightWidthPx = region.box.width,
+                    uprightHeightPx = region.box.height,
+                ).translated(tile.rect.left + bounds.left, tile.rect.top + bounds.top)
+                found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
+            }
+        }
+        return found
+    }
+
+    /**
+     * Reads the tile again turned by each configured angle, and maps what comes back onto the
+     * page with the angle it was found at. A slanted bubble produces nothing at zero degrees, so
+     * without this pass it is neither erased nor translated.
+     */
+    private suspend fun readTilted(
+        tile: ImageTile,
+        options: PipelineOptions,
+        pageOffsetY: Int,
+    ): List<TextRegion> {
+        if (options.rotationAngles.isEmpty()) return emptyList()
+        val found = ArrayList<TextRegion>()
+        for (angle in options.rotationAngles) {
+            val rotation = ImageRotation.of(tile.image, angle)
+            // The recognizer adds a tile's own offset to every box it returns, and a turned copy
+            // is not laid out at the tile's offset. Handing it a tile anchored at zero keeps that
+            // arithmetic honest: the boxes stay in turned-image coordinates until they are mapped.
+            val turned = ImageTile(
+                tile.index,
+                com.manhwatranslate.core.geometry.RectI(0, 0, rotation.width, rotation.height),
+                tile.image.rotated(rotation),
+            )
+            val regions = try {
+                activeRecognizer.recognize(turned, options.script)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            for (region in regions) {
+                val box = rotation.toSource(region.box)
+                if (box.width < 8 || box.height < 8) continue
+                val lines = region.lines.map { it.copy(box = rotation.toSource(it.box)) }
+                val mapped = region.copy(
+                    box = box,
+                    lines = lines,
+                    // The turn that levelled the line is the angle it was drawn at, so drawing the
+                    // translation by that angle puts it back along the original line.
+                    rotationDegrees = angle,
+                    uprightWidthPx = region.box.width,
+                    uprightHeightPx = region.box.height,
+                )
+                    .translated(tile.rect.left, tile.rect.top)
+                found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
+            }
+        }
+        return found
+    }
+
+    /**
+     * Drops a region another pass already reported in the same place. A level pass sometimes
+     * catches a letter or two of a slanted line; when the pass that read the line levelled finds
+     * more of it, that fuller reading replaces the fragment instead of being thrown away.
+     */
+    private fun dedupe(regions: List<TextRegion>): List<TextRegion> {
+        val kept = ArrayList<TextRegion>(regions.size)
+        for (region in regions) {
+            var duplicate = false
+            for (index in kept.indices) {
+                val other = kept[index]
+                if (overlaps(other.box, region.box) <= 0.45f) continue
+                duplicate = true
+                if (region.letterCount > other.letterCount) kept[index] = region
+                break
+            }
+            if (!duplicate) kept += region
+        }
+        return kept
+    }
+
+    private fun overlaps(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        if (right <= left || bottom <= top) return 0f
+        val intersection = (right - left).toFloat() * (bottom - top).toFloat()
+        val smallest = minOf(a.width.toFloat() * a.height.toFloat(), b.width.toFloat() * b.height.toFloat())
+        return if (smallest <= 0f) 0f else intersection / smallest
     }
 
     private suspend fun retryWithBackup(
@@ -642,12 +811,11 @@ class TranslationPipeline(
         val measured = ArrayList<TextRegion>(kept.size)
         for (region in kept) {
             val mask = maskBuilder.build(page, region)
-            val font = if (mask != null) {
-                estimateFont(region, mask, options)
-            } else {
-                region.font
-            }
-            val updated = region.copy(font = font)
+            val lettering = mask?.let { estimateLettering(region, it, options) }
+            val updated = region.copy(
+                font = lettering?.font ?: region.font,
+                originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
+            )
             measured += updated
             if (mask != null) {
                 eraser.erase(working, mask)
@@ -682,8 +850,15 @@ class TranslationPipeline(
         return leftover.toFloat() / total.toFloat()
     }
 
-    private fun estimateFont(region: TextRegion, mask: TextMask, options: PipelineOptions): FontSpec {
-        if (mask.metrics.inkCount == 0) return region.font
+    /** Lettering measured off the artwork: the face to draw with and the size it was drawn at. */
+    private data class EstimatedLettering(val font: FontSpec, val sizePx: Float)
+
+    private fun estimateLettering(
+        region: TextRegion,
+        mask: TextMask,
+        options: PipelineOptions,
+    ): EstimatedLettering? {
+        if (mask.metrics.inkCount == 0) return null
         val preferred = when (options.render.fontMode) {
             FontMode.AUTO -> null
             FontMode.SANS -> FontFamilyKind.SANS
@@ -699,9 +874,10 @@ class TranslationPipeline(
             maxSizePx = options.render.maxTextSizePx,
             minSizePx = options.render.minTextSizePx,
         )
-        return result.font.copy(
-            weight = options.render.fontWeightOverride ?: result.font.weight,
-        )
+        val font = result.font
+            .copy(weight = options.render.fontWeightOverride ?: result.font.weight)
+            .let { it.copy(tracking = FontTracking.em(measurer, it)) }
+        return EstimatedLettering(font = font, sizePx = result.estimatedTextSizePx)
     }
 
     private fun compose(
@@ -724,7 +900,7 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            items += RenderItem(layoutFor(region, text, options), options.render)
+            items += RenderItem(layoutFor(region, text, options), options.render, region.rotationDegrees)
         }
         onPlanned(items.size)
         return compositor.compose(cleaned.copy(), items)
