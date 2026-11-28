@@ -34,6 +34,21 @@ data class EraseStats(
     val usedSurface: Boolean = false,
 )
 
+/** How far from the fitted paper a pixel may sit and still be taken as paper on the rim. */
+private const val SEED_PAPER_TOLERANCE = 40f
+
+/** How far around a swept pixel the clean paper it is painted with is read from. */
+private const val LOCAL_PAPER_RADIUS = 4
+
+/** Smoothing passes over the rim correction, so two rims meeting mid-patch do not show a step. */
+private const val CORRECTION_PASSES = 16
+
+/** Largest level shift the rim may push into the patch before it is no longer paper grain. */
+private const val CORRECTION_LIMIT = 32f
+
+private val STEP_X = intArrayOf(-1, 1, 0, 0)
+private val STEP_Y = intArrayOf(0, 0, -1, 1)
+
 /**
  * Removes masked letter pixels by reconstructing the background underneath them.
  */
@@ -88,8 +103,8 @@ class TextEraser(
 
     /**
      * The fitted surface is smooth, real paper is not. The difference between the two along the
-     * rim of the letters is pushed back into the patch with a falloff, so the fill matches the
-     * grain and colour drift around it instead of sitting on top as a flat stain.
+     * rim of the letters is carried into the patch unchanged, so a fill that came out a few levels
+     * off the local paper lands back on it instead of showing as a stained rectangle.
      */
     private fun applySeamCorrection(target: ArgbImage, mask: TextMask, surface: BackgroundSurface) {
         val width = mask.width
@@ -103,66 +118,99 @@ class TextEraser(
         val scratchR = FloatArray(size)
         val scratchG = FloatArray(size)
         val scratchB = FloatArray(size)
+        val fixed = BooleanArray(size)
 
         var seeded = false
         for (y in 0 until height) {
             for (x in 0 until width) {
                 val index = y * width + x
                 if (mask.data[index].toInt() != 0) continue
-                if (!nearMask(mask, x, y, width, height)) continue
                 val pageIndex = (mask.top + y) * pageWidth + mask.left + x
                 val pixel = pixels[pageIndex]
                 val paper = surface.argbAt(x, y)
+                // The rim carries paper, not the outline of the bubble or the art behind it.
+                if (Colors.distance(pixel, paper) > SEED_PAPER_TOLERANCE) continue
                 // A ghost of the lettering sits on the rim as a dark or coloured fringe. Seeding
                 // from it would push that colour into the patch and leave dots where letters were.
                 if (InkAxis.isInkLike(pixel, paper, mask.inkArgb, residualLimit = 40f)) continue
                 deltaR[index] = Colors.red(pixel) - surface.redAt(x, y)
                 deltaG[index] = Colors.green(pixel) - surface.greenAt(x, y)
                 deltaB[index] = Colors.blue(pixel) - surface.blueAt(x, y)
+                fixed[index] = true
                 seeded = true
             }
         }
         if (!seeded) return
+        // Nearest rim value first: the rim is what the bubble actually looks like there, and a
+        // patch several letters wide has to carry that value all the way to its middle.
+        val queue = IntArray(size)
+        var head = 0
+        var tail = 0
+        val assigned = BooleanArray(size)
+        for (index in 0 until size) {
+            if (!fixed[index]) continue
+            assigned[index] = true
+            queue[tail++] = index
+        }
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            for (dir in 0 until 4) {
+                val nx = x + STEP_X[dir]
+                val ny = y + STEP_Y[dir]
+                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+                val neighbour = ny * width + nx
+                if (assigned[neighbour]) continue
+                assigned[neighbour] = true
+                deltaR[neighbour] = deltaR[index]
+                deltaG[neighbour] = deltaG[index]
+                deltaB[neighbour] = deltaB[index]
+                if (mask.data[neighbour].toInt() != 0) queue[tail++] = neighbour
+            }
+        }
 
-        val decay = 0.92f
-        repeat(10) {
+        // The patch takes the level of the rim but not its grain: averaging over the whole patch
+        // leaves a smooth fill that still sits on the paper colour instead of a few levels off.
+        repeat(CORRECTION_PASSES) {
             for (y in 0 until height) {
                 for (x in 0 until width) {
                     val index = y * width + x
-                    if (mask.data[index].toInt() == 0) continue
+                    if (mask.data[index].toInt() == 0 || fixed[index]) continue
                     var sumR = deltaR[index]
                     var sumG = deltaG[index]
                     var sumB = deltaB[index]
                     var count = 1
-                    if (x > 0) {
-                        sumR += deltaR[index - 1]; sumG += deltaG[index - 1]; sumB += deltaB[index - 1]; count++
-                    }
-                    if (x + 1 < width) {
-                        sumR += deltaR[index + 1]; sumG += deltaG[index + 1]; sumB += deltaB[index + 1]; count++
-                    }
-                    if (y > 0) {
-                        sumR += deltaR[index - width]; sumG += deltaG[index - width]; sumB += deltaB[index - width]; count++
-                    }
-                    if (y + 1 < height) {
-                        sumR += deltaR[index + width]; sumG += deltaG[index + width]; sumB += deltaB[index + width]; count++
+                    for (dy in -1..1) {
+                        val ny = y + dy
+                        if (ny < 0 || ny >= height) continue
+                        for (dx in -1..1) {
+                            val nx = x + dx
+                            if (nx < 0 || nx >= width) continue
+                            val neighbour = ny * width + nx
+                            sumR += deltaR[neighbour]
+                            sumG += deltaG[neighbour]
+                            sumB += deltaB[neighbour]
+                            count++
+                        }
                     }
                     val divisor = count.toFloat()
-                    scratchR[index] = (sumR / divisor) * decay
-                    scratchG[index] = (sumG / divisor) * decay
-                    scratchB[index] = (sumB / divisor) * decay
+                    scratchR[index] = sumR / divisor
+                    scratchG[index] = sumG / divisor
+                    scratchB[index] = sumB / divisor
                 }
             }
             for (index in 0 until size) {
-                if (mask.data[index].toInt() == 0) continue
+                if (mask.data[index].toInt() == 0 || fixed[index]) continue
                 deltaR[index] = scratchR[index]
                 deltaG[index] = scratchG[index]
                 deltaB[index] = scratchB[index]
             }
         }
 
-        // The correction follows the grain around the patch; past this much it stops being grain
+        // The correction follows the paper around the patch; past this much it stops being paper
         // and starts being a stain, so the pushed channel is held within a few levels of the fit.
-        val limit = 24f
+        val limit = CORRECTION_LIMIT
         for (index in 0 until size) {
             if (mask.data[index].toInt() == 0) continue
             val x = index % width
@@ -210,7 +258,7 @@ class TextEraser(
                     // Only a pixel on the paper-to-ink line is lettering that survived the mask;
                     // a coloured mark of another hue is part of the artwork and stays.
                     if (!InkAxis.isInkLike(pixel, paper, mask.inkArgb, options.inkResidualLimit)) continue
-                    pixels[pageIndex] = paper
+                    pixels[pageIndex] = localPaper(target, mask, surface, x, y, paper)
                     changed++
                 }
             }
@@ -218,6 +266,57 @@ class TextEraser(
             if (changed == 0 || pass == 1) return painted
         }
         return painted
+    }
+
+    /**
+     * Colour of the paper right around a pixel the mask missed. The smooth fit can sit a few
+     * levels off where the bubble is shaded, and painting the fit there leaves a dot of another
+     * tone in a patch that otherwise matches, so the clean paper next door is read instead.
+     */
+    private fun localPaper(
+        target: ArgbImage,
+        mask: TextMask,
+        surface: BackgroundSurface,
+        x: Int,
+        y: Int,
+        fallback: Int,
+    ): Int {
+        val width = mask.width
+        val height = mask.height
+        val pageWidth = target.width
+        var radius = 1
+        while (radius <= LOCAL_PAPER_RADIUS) {
+            var sumR = 0f
+            var sumG = 0f
+            var sumB = 0f
+            var count = 0
+            val band = radius - 1
+            for (ny in (y - radius)..(y + radius)) {
+                if (ny < 0 || ny >= height) continue
+                for (nx in (x - radius)..(x + radius)) {
+                    if (nx < 0 || nx >= width) continue
+                    val chebyshev = maxOf(kotlin.math.abs(nx - x), kotlin.math.abs(ny - y))
+                    if (chebyshev != radius && chebyshev != band) continue
+                    if (mask.data[ny * width + nx].toInt() != 0) continue
+                    val pixel = target.pixels[(mask.top + ny) * pageWidth + mask.left + nx]
+                    if (Colors.distance(pixel, surface.argbAt(nx, ny)) > SEED_PAPER_TOLERANCE) continue
+                    if (InkAxis.isInkLike(pixel, surface.argbAt(nx, ny), mask.inkArgb, residualLimit = 40f)) continue
+                    sumR += Colors.red(pixel)
+                    sumG += Colors.green(pixel)
+                    sumB += Colors.blue(pixel)
+                    count++
+                }
+            }
+            if (count > 0) {
+                return Colors.opaque(
+                    (sumR / count).toInt().coerceIn(0, 255),
+                    (sumG / count).toInt().coerceIn(0, 255),
+                    (sumB / count).toInt().coerceIn(0, 255),
+                )
+            }
+            radius++
+        }
+        return fallback
     }
 
     private fun nearMask(mask: TextMask, x: Int, y: Int, width: Int, height: Int): Boolean {
