@@ -24,13 +24,24 @@ class TextMaskBuilder(
         val contextPadding: Int = 16,
         val linePadding: Int = 3,
         val globalTolerance: Float = 36f,
-        val inkAffinity: Float = 0.8f,
-        val strongDistanceFactor: Float = 2.5f,
         val localTolerance: Float = 26f,
         val closingRadius: Int = 2,
         val dilation: Int = 4,
         val minCoverage: Float = 0.003f,
         val fitSurface: Boolean = true,
+        /**
+         * How far past the detected box a stroke may reach and still be erased, as a share of the
+         * box height. Lettering is often drawn wider than the box OCR reported, and a stray Y or P
+         * left standing next to the translation is more obvious than the whole original sentence.
+         */
+        val eraseMarginFactor: Float = 0.18f,
+        val eraseMarginMaxPx: Int = 36,
+        /**
+         * How far off the paper-to-ink colour line a pixel may sit and still count as lettering.
+         * A looser limit erases more of a faint or mismatched stroke; a tighter one keeps more
+         * artwork that happens to sit inside the box.
+         */
+        val inkResidualLimit: Float = InkAxis.DEFAULT_RESIDUAL_LIMIT,
     )
 
     fun build(
@@ -38,13 +49,18 @@ class TextMaskBuilder(
         region: TextRegion,
         options: Options = this.options,
     ): TextMask? {
-        val bounds = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        val core = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        val margin = (region.box.height * options.eraseMarginFactor).toInt()
+            .coerceIn(0, options.eraseMarginMaxPx)
+        val bounds = core.expanded(margin).clamped(image.width, image.height) ?: core
         val context = region.box.expanded(options.contextPadding).clamped(image.width, image.height) ?: bounds
         val crop = image.crop(bounds)
         val width = crop.width
         val height = crop.height
         val pixels = crop.pixels
 
+        // The mask is built inside the detected box; the margin around it is only used to reclaim
+        // strokes that stick out of the box, below.
         val roi = buildRoi(region, bounds, width, height)
         val paper = dominantRingColor(image, context)
         val ink = estimateInkColor(pixels, roi, paper, options.globalTolerance)
@@ -76,23 +92,26 @@ class TextMaskBuilder(
                 val pixel = pixels[index]
                 val background = backgroundAt(x, y)
                 val backgroundDistance = Colors.distance(pixel, background)
+                // Lettering lies along the paper-to-ink colour line; a coloured decoration inside
+                // the box lies off it, so it is left standing however far from the paper it is.
+                val lettering = backgroundDistance > 14f &&
+                    InkAxis.isInkLike(pixel, background, ink, options.inkResidualLimit)
                 if (quietPaper && backgroundDistance > options.globalTolerance * 1.5f) {
-                    mask[index] = 1
-                    marked++
-                    continue
-                }
-                if (backgroundDistance <= options.globalTolerance) {
-                    val localContrast = kotlin.math.abs(Colors.luminance(pixel) - localMeans[index])
-                    if (localContrast > options.localTolerance * 1.6f && backgroundDistance > 14f) {
+                    if (lettering) {
                         mask[index] = 1
                         marked++
                     }
                     continue
                 }
-                val inkDistance = Colors.distance(pixel, ink)
-                val closerToInk = inkDistance < backgroundDistance * options.inkAffinity
-                val stronglyDifferent = backgroundDistance > options.globalTolerance * options.strongDistanceFactor
-                if (closerToInk || stronglyDifferent) {
+                if (backgroundDistance <= options.globalTolerance) {
+                    val localContrast = kotlin.math.abs(Colors.luminance(pixel) - localMeans[index])
+                    if (localContrast > options.localTolerance * 1.6f && lettering) {
+                        mask[index] = 1
+                        marked++
+                    }
+                    continue
+                }
+                if (lettering) {
                     mask[index] = 1
                     marked++
                 }
@@ -112,14 +131,22 @@ class TextMaskBuilder(
                         val index = y * width + x
                         if (roi[index].toInt() == 0) continue
                         val pixel = pixels[index]
-                        if (Colors.distance(pixel, backgroundAt(x, y)) <= options.globalTolerance * 0.5f) continue
-                        if (Colors.distance(pixel, ink) >= Colors.distance(pixel, paper)) continue
+                        val background = backgroundAt(x, y)
+                        if (Colors.distance(pixel, background) <= options.globalTolerance * 0.5f) continue
+                        if (!InkAxis.isInkLike(pixel, background, ink, options.inkResidualLimit)) continue
                         mask[index] = 1
                         rescued++
                     }
                 }
                 if (rescued == 0) return null
             }
+        }
+
+        if (margin > 0 && marked > 0) {
+            growIntoMargin(
+                mask, pixels, width, height, bounds, ink, paper,
+                options.globalTolerance, options.inkResidualLimit,
+            )
         }
 
         val metrics = InkAnalyzer.analyze(mask, width, height)
@@ -139,6 +166,59 @@ class TextMaskBuilder(
             surface = surface,
             metrics = metrics,
         )
+    }
+
+    /**
+     * Reclaims lettering drawn outside the detected box: starting from the pixels the mask already
+     * found, walk outwards through the margin while the pixels still look like the letter colour.
+     * Artwork in that margin is a different colour from the lettering, so it is left alone.
+     */
+    private fun growIntoMargin(
+        mask: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        bounds: RectI,
+        ink: Int,
+        paper: Int,
+        tolerance: Float,
+        residualLimit: Float,
+    ) {
+        val queued = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        for (index in mask.indices) {
+            if (mask[index].toInt() != 0) {
+                queue[tail++] = index
+            }
+        }
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+                    val neighbour = ny * width + nx
+                    if (queued[neighbour] || mask[neighbour].toInt() != 0) continue
+                    val pixel = pixels[neighbour]
+                    // Only the letter colour continues into the margin: artwork there is a
+                    // different colour, and antialiased edges of the same letter sit close to it.
+                    if (Colors.distance(pixel, ink) > tolerance * 1.5f &&
+                        !InkAxis.isInkLike(pixel, paper, ink, residualLimit)
+                    ) {
+                        continue
+                    }
+                    mask[neighbour] = 1
+                    queued[neighbour] = true
+                    if (tail < queue.size) queue[tail++] = neighbour
+                }
+            }
+        }
     }
 
     private fun roiHasArea(roi: ByteArray): Boolean {

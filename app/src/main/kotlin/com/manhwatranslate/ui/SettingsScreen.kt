@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -93,8 +97,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
+import com.manhwatranslate.core.layout.FontLibrary
+import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
@@ -200,6 +207,7 @@ private enum class SettingsSheet {
     API_KEY,
     LIBRE_SERVER,
     TYPOGRAPHY,
+    FONT_LIBRARY,
     ADVANCED,
     ABOUT,
 }
@@ -537,6 +545,17 @@ internal fun SettingsContent(
                     onUpdate = onUpdate,
                     onPickFont = onPickFont,
                     onClearFont = onClearFont,
+                    onOpenLibrary = { activeSheet = SettingsSheet.FONT_LIBRARY },
+                    onClose = { activeSheet = null },
+                )
+
+                SettingsSheet.FONT_LIBRARY -> FontLibrarySheet(
+                    palette = palette,
+                    selected = settings.bundledFont,
+                    onSelect = { file ->
+                        onUpdate { it.copy(bundledFont = file, fontMode = FontMode.CUSTOM) }
+                        activeSheet = null
+                    },
                     onClose = { activeSheet = null },
                 )
 
@@ -1875,15 +1894,16 @@ private fun TypographySheet(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onPickFont: () -> Unit,
     onClearFont: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onClose: () -> Unit,
 ) {
     val fontModes = listOf(
-        FontMode.AUTO to "Tự động",
-        FontMode.SANS to "Không chân",
-        FontMode.SERIF to "Có chân",
-        FontMode.CONDENSED to "Hẹp",
-        FontMode.MONOSPACE to "Đều",
-        FontMode.CUSTOM to "Font tải lên",
+        FontMode.AUTO to "Theo tranh",
+        FontMode.SANS to "Thoại",
+        FontMode.SERIF to "Kể chuyện",
+        FontMode.CONDENSED to "Hét",
+        FontMode.MONOSPACE to "Máy chữ",
+        FontMode.CUSTOM to "Font của bạn",
     )
     val weights = listOf(
         (null as FontWeightLevel?) to "Tự động",
@@ -1912,9 +1932,29 @@ private fun TypographySheet(
             selected = settings.fontMode,
             onSelect = { mode -> onUpdate { it.copy(fontMode = mode) } },
         )
+        FontSampleCard(palette = palette, mode = settings.fontMode, bundledFont = settings.bundledFont)
+        Text(
+            text = "Bộ font truyện tranh có sẵn trong app: mỗi bong bóng tự lấy kiểu chữ khớp với " +
+                "chữ gốc — nét mảnh hay đậm, nghiêng, hay kiểu hét trên tiêu đề.",
+            color = palette.textSecondary,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+        )
 
         if (settings.fontMode == FontMode.CUSTOM) {
             MinimalSettingsCard(palette) {
+                MinimalSettingRow(
+                    palette = palette,
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Bộ font có sẵn trong app",
+                    value = settings.bundledFont
+                        .takeIf { it.isNotBlank() }
+                        ?.let { file -> FontLibrary.face(file)?.displayName ?: file }
+                        ?: "Chưa chọn font nào",
+                    boxedIcon = false,
+                    onClick = onOpenLibrary,
+                )
+                CardHairlineDivider(palette)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1922,7 +1962,7 @@ private fun TypographySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Font tuỳ chỉnh (.ttf / .otf)", color = palette.textPrimary, fontSize = 14.5.sp)
+                        Text("Hoặc tải font của bạn (.ttf / .otf)", color = palette.textPrimary, fontSize = 14.5.sp)
                         Text(
                             text = settings.customFontName.ifBlank { "Chưa tải font nào" },
                             color = palette.textSecondary,
@@ -1946,6 +1986,122 @@ private fun TypographySheet(
             selected = settings.fontWeight,
             onSelect = { weight -> onUpdate { it.copy(fontWeight = weight) } },
         )
+    }
+}
+
+/** Shows the chosen lettering on a real Vietnamese sample, so the choice is visible. */
+/** Every face that ships with the app, so the pack is browsable instead of hidden. */
+@Composable
+private fun FontLibrarySheet(
+    palette: SettingsPalette,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 12.dp),
+    ) {
+        SheetHeader(palette, "Bộ font có sẵn (${FontLibrary.faces.size})", onClose)
+        Text(
+            text = "Chọn một font cho cả trang dịch. Để chế độ “Theo tranh” nếu muốn app tự chọn kiểu chữ theo từng bong bóng.",
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(vertical = 10.dp),
+        )
+        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            items(FontLibrary.faces, key = { it.file }) { face ->
+                val isSelected = face.file == selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(face.file) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = face.displayName,
+                            color = if (isSelected) palette.accentPurple else palette.textPrimary,
+                            fontSize = 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = buildString {
+                                append(face.weightLabel())
+                                if (face.italic) append(" · nghiêng")
+                            },
+                            color = palette.textSecondary,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.accentPurple)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun com.manhwatranslate.core.layout.FontFace.weightLabel(): String = when {
+    weight >= 900 -> "rất đậm"
+    weight >= 700 -> "đậm"
+    weight <= 300 -> "mảnh"
+    else -> "thường"
+}
+
+@Composable
+private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont: String = "") {
+    val assets = LocalContext.current.assets
+    val family = when (mode) {
+        FontMode.AUTO -> FontFamilyKind.SANS
+        FontMode.SANS -> FontFamilyKind.SANS
+        FontMode.SERIF -> FontFamilyKind.SERIF
+        FontMode.CONDENSED -> FontFamilyKind.CONDENSED
+        FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
+        FontMode.CUSTOM -> FontFamilyKind.CUSTOM
+    }
+    val samplePath = FontLibrary.face(bundledFont.takeIf { mode == FontMode.CUSTOM }.orEmpty())
+        ?.assetPath
+        ?: ManhwaFonts.sampleAsset(family)
+    val sampleFamily = samplePath
+        ?.let { path -> runCatching { FontFamily(Font(path, assets)) }.getOrNull() }
+        ?: FontFamily.Default
+
+    MinimalSettingsCard(palette) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Mẫu chữ",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+            )
+            Text(
+                text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
+                color = palette.textPrimary,
+                fontFamily = sampleFamily,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+            )
+            if (mode == FontMode.AUTO) {
+                Text(
+                    text = "Đang chạy: ${ManhwaFonts.label(FontFamilyKind.SANS)}",
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                )
+            }
+        }
     }
 }
 
