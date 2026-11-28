@@ -145,7 +145,14 @@ class LocalLlmTranslationProvider(
                     }.getOrNull()
                     batchAttempt ?: cleaned.map { line -> translateSingle(model, line, target, tuning) }
                 }
-                rawOutputs.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
+                rawOutputs.mapIndexed { index, translated ->
+                    ComicStyleLocalizer.localize(
+                        translated = translated,
+                        source = texts[index],
+                        target = target,
+                        tuning = tuning,
+                    )
+                }
             }
         }
     }
@@ -217,7 +224,14 @@ class LocalLlmTranslationProvider(
                         sanitizeRewriteOutput(raw, fallback = drafts[i])
                     }
                 }
-                polished.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
+                polished.mapIndexed { index, translated ->
+                    ComicStyleLocalizer.localize(
+                        translated = translated,
+                        source = sources[index],
+                        target = target,
+                        tuning = tuning,
+                    )
+                }
             }
         }
     }

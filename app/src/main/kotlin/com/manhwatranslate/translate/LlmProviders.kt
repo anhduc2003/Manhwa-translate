@@ -66,7 +66,14 @@ class OpenAiTranslationProvider(
             ?.content
             ?: throw TranslationException("Phản hồi của mô hình không có nội dung")
         val parsed = LlmPrompt.parse(content, texts.size)
-        return parsed.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
+        return parsed.mapIndexed { index, translated ->
+            ComicStyleLocalizer.localize(
+                translated = translated,
+                source = texts[index],
+                target = target,
+                tuning = tuning,
+            )
+        }
     }
 }
 
@@ -133,7 +140,14 @@ class GeminiTranslationProvider(
             ?.joinToString("") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }
         if (content.isNullOrBlank()) throw TranslationException("Gemini không trả về nội dung")
         val parsed = LlmPrompt.parse(content, texts.size)
-        return parsed.map { ComicStyleLocalizer.applyGlossary(it, tuning.glossaryRules) }
+        return parsed.mapIndexed { index, translated ->
+            ComicStyleLocalizer.localize(
+                translated = translated,
+                source = texts[index],
+                target = target,
+                tuning = tuning,
+            )
+        }
     }
 
     private companion object {

@@ -22,6 +22,7 @@ import com.manhwatranslate.translate.GeminiTranslationProvider
 import com.manhwatranslate.translate.GoogleCloudTranslationProvider
 import com.manhwatranslate.translate.GoogleFreeTranslationProvider
 import com.manhwatranslate.translate.LibreTranslateProvider
+import com.manhwatranslate.translate.LocalizedTranslationProvider
 import com.manhwatranslate.translate.LocalLlmTranslationProvider
 import com.manhwatranslate.translate.MlKitTranslationProvider
 import com.manhwatranslate.translate.ModelDownloader
@@ -157,8 +158,11 @@ class AppContainer(context: Context) {
     )
 
     fun providerFor(settings: AppSettings): TranslationProvider = when (settings.provider) {
-        TranslationProviderType.FREE_AUTO -> FreeProviders.chain(settings.libreTranslateUrl)
-        TranslationProviderType.ON_DEVICE -> onDeviceTranslator
+        // The NMT and LLM backends already take the tuning (comic style, custom prompt, glossary,
+        // uncensored) and localize their own output. The plain machine-translation APIs (Google
+        // Cloud, DeepL) and the keyless sources have no prompt, so their output is localized here.
+        TranslationProviderType.FREE_AUTO -> localized(FreeProviders.chain(settings.libreTranslateUrl), settings)
+        TranslationProviderType.ON_DEVICE -> localized(onDeviceTranslator, settings)
         TranslationProviderType.ONNX_NMT -> {
             val base = onnxNmtFor(settings.onnxNmtPackId)
             if (settings.hybridNmtLlmEdit && settings.localLlmModelPath.isNotBlank()) {
@@ -171,15 +175,16 @@ class AppContainer(context: Context) {
             }
         }
         TranslationProviderType.LOCAL_LLM -> localLlmFor(settings.localLlmModelPath)
-        TranslationProviderType.GOOGLE_FREE -> GoogleFreeTranslationProvider()
-        TranslationProviderType.MYMEMORY -> MyMemoryTranslationProvider()
-        TranslationProviderType.LIBRE_TRANSLATE -> LibreTranslateProvider(settings.libreTranslateUrl)
-        TranslationProviderType.GOOGLE_CLOUD -> GoogleCloudTranslationProvider(
-            requireKey(settings.provider),
+        TranslationProviderType.GOOGLE_FREE -> localized(GoogleFreeTranslationProvider(), settings)
+        TranslationProviderType.MYMEMORY -> localized(MyMemoryTranslationProvider(), settings)
+        TranslationProviderType.LIBRE_TRANSLATE -> localized(LibreTranslateProvider(settings.libreTranslateUrl), settings)
+        TranslationProviderType.GOOGLE_CLOUD -> localized(
+            GoogleCloudTranslationProvider(requireKey(settings.provider)),
+            settings,
         )
-        TranslationProviderType.DEEPL -> DeepLTranslationProvider(
-            apiKey = requireKey(settings.provider),
-            pro = settings.deeplPro,
+        TranslationProviderType.DEEPL -> localized(
+            DeepLTranslationProvider(apiKey = requireKey(settings.provider), pro = settings.deeplPro),
+            settings,
         )
         TranslationProviderType.OPENAI_COMPATIBLE -> OpenAiTranslationProvider(
             baseUrl = settings.openAiBaseUrl,
@@ -194,6 +199,12 @@ class AppContainer(context: Context) {
         )
     }
 
+    /** Applies the user's AI-dịch tuning (glossary, comic style, uncensored) on top of a backend. */
+    private fun localized(
+        provider: TranslationProvider,
+        settings: AppSettings,
+    ): TranslationProvider = LocalizedTranslationProvider(provider, settings.toTranslationTuning())
+
     /**
      * What picks up a batch the chosen backend refused: the keyless sources first, because they
      * read better than the on-device model, and the on-device model last because it always
@@ -204,8 +215,11 @@ class AppContainer(context: Context) {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
         settings.provider == TranslationProviderType.ONNX_NMT -> emptyList()
         settings.provider == TranslationProviderType.LOCAL_LLM -> emptyList()
-        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(onDeviceTranslator)
-        else -> listOf(FreeProviders.chain(settings.libreTranslateUrl), onDeviceTranslator)
+        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(onDeviceTranslator, settings))
+        else -> listOf(
+            localized(FreeProviders.chain(settings.libreTranslateUrl), settings),
+            localized(onDeviceTranslator, settings),
+        )
     }
 
     private fun requireKey(provider: TranslationProviderType): String =
