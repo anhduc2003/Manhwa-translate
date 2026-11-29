@@ -6,6 +6,7 @@ import android.content.Context
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.scan.ComicDetectorCodec
+import com.manhwatranslate.core.scan.ComicTextDetectorCodec
 import com.manhwatranslate.core.scan.CtdSegCodec
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.TextDetector
@@ -30,6 +31,7 @@ import java.nio.LongBuffer
 class OnnxTextDetector(
     context: Context,
     private val accelerator: OnnxAccelerator,
+    private val detectorModelStore: DetectorModelStore? = null,
     private val threshold: Float = DEFAULT_THRESHOLD,
 ) : TextDetector, Closeable {
 
@@ -38,6 +40,8 @@ class OnnxTextDetector(
 
     private var comicDetSession: OnnxAccelerator.ManagedSession? = null
     private var ctdSegSession: OnnxAccelerator.ManagedSession? = null
+    private var downloadedSession: OnnxAccelerator.ManagedSession? = null
+    private var downloadedKey: String? = null
     private var textNetSession: OnnxAccelerator.ManagedSession? = null
     private val textNetBuffer = FloatArray(3 * HeatmapRegions.INPUT * HeatmapRegions.INPUT)
 
@@ -64,16 +68,26 @@ class OnnxTextDetector(
 
         synchronized(lock) {
             comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
-            ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
+            // The downloaded detector answers with blocks as well as a mask, so it takes the place
+            // of the bundled segmentation pass; the bubble detector still runs either way.
+            downloadedSession = openDownloadedSession(image)
+            if (downloadedSession == null) {
+                ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
+            } else {
+                ctdSegSession = null
+            }
 
             comicDetSession?.let { session ->
                 proposals += detectComicDetector(session, image)
+            }
+            downloadedSession?.let { session ->
+                proposals += detectDownloaded(session, image)
             }
             ctdSegSession?.let { session ->
                 proposals += detectCtdSeg(session, image)
             }
 
-            if (comicDetSession == null && ctdSegSession == null) {
+            if (comicDetSession == null && ctdSegSession == null && downloadedSession == null) {
                 textNetSession = openAssetSession(textNetSession, TEXTNET_ASSET, "Detection (TextNet)")
                 textNetSession?.let { session ->
                     proposals += detectTextNet(session, image)
@@ -115,6 +129,95 @@ class OnnxTextDetector(
         val shared = outer.intersection(inner)?.area ?: return false
         val area = inner.area.coerceAtLeast(1L)
         return shared.toFloat() / area.toFloat() >= 0.6f
+    }
+
+    /**
+     * Opens the optional detector when the reader downloaded it. The file is keyed by its size so
+     * a download that lands while a page is being read is picked up on the next page instead of
+     * being read as a half-written graph.
+     */
+    private fun openDownloadedSession(image: ArgbImage): OnnxAccelerator.ManagedSession? {
+        val store = detectorModelStore ?: return null
+        if (!store.isInstalled()) {
+            downloadedSession?.let { runCatching { it.close() } }
+            downloadedSession = null
+            downloadedKey = null
+            return null
+        }
+        val file = store.modelFile
+        val key = "${file.absolutePath}:${file.length()}:${accelerator.mode}"
+        if (downloadedSession != null && downloadedKey == key) return downloadedSession
+        downloadedSession?.let { runCatching { it.close() } }
+        downloadedSession = runCatching {
+            accelerator.openFromFile(
+                modelName = DetectorModelStore.LABEL,
+                filePath = file.absolutePath,
+                preferGpuForAuto = false,
+            )
+        }.getOrNull()
+        downloadedKey = if (downloadedSession != null) key else null
+        return downloadedSession
+    }
+
+    private fun detectDownloaded(
+        opened: OnnxAccelerator.ManagedSession,
+        image: ArgbImage,
+    ): List<TextProposal> {
+        val proposals = ArrayList<TextProposal>()
+        val shape = longArrayOf(1L, 3L, ComicTextDetectorCodec.INPUT.toLong(), ComicTextDetectorCodec.INPUT.toLong())
+
+        for (segment in ComicTextDetectorCodec.segments(image.width, image.height)) {
+            val slice = if (segment.top == 0 && segment.bottom == image.height) image else image.crop(segment)
+            val packed = ComicTextDetectorCodec.packInput(slice)
+
+            runCatching {
+                OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(packed.data), shape).use { tensor ->
+                    opened.session.run(mapOf("images" to tensor)).use { result ->
+                        val blocksTensor = result.get("blk").orElse(null) as? OnnxTensor
+                        if (blocksTensor != null) {
+                            val blockShape = blocksTensor.info.shape
+                            val rows = blockShape[1].toInt()
+                            val stride = blockShape[2].toInt()
+                            val data = FloatArray(rows * stride)
+                            blocksTensor.floatBuffer.rewind()
+                            blocksTensor.floatBuffer.get(data)
+                            for (proposal in ComicTextDetectorCodec.extractBlocks(
+                                blocks = data,
+                                count = rows,
+                                packed = packed,
+                                sourceWidth = slice.width,
+                                sourceHeight = slice.height,
+                            )) {
+                                proposals += proposal.copy(box = proposal.box.translated(segment.left, segment.top))
+                            }
+                        }
+
+                        // The mask is the only half that can say how far a line is turned, so a
+                        // graph that answers with one still contributes its angles.
+                        val segTensor = result.get("seg").orElse(null) as? OnnxTensor
+                        if (segTensor != null) {
+                            val segShape = segTensor.info.shape
+                            val outH = segShape[2].toInt()
+                            val outW = segShape[3].toInt()
+                            val seg = FloatArray(outH * outW)
+                            segTensor.floatBuffer.rewind()
+                            segTensor.floatBuffer.get(seg)
+                            for (proposal in ComicTextDetectorCodec.extractLines(
+                                segProb = seg,
+                                width = outW,
+                                height = outH,
+                                packed = packed,
+                                sourceWidth = slice.width,
+                                sourceHeight = slice.height,
+                            )) {
+                                proposals += proposal.copy(box = proposal.box.translated(segment.left, segment.top))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return proposals
     }
 
     private fun detectComicDetector(
@@ -264,9 +367,12 @@ class OnnxTextDetector(
         synchronized(lock) {
             runCatching { comicDetSession?.close() }
             runCatching { ctdSegSession?.close() }
+            runCatching { downloadedSession?.close() }
             runCatching { textNetSession?.close() }
             comicDetSession = null
             ctdSegSession = null
+            downloadedSession = null
+            downloadedKey = null
             textNetSession = null
         }
     }
