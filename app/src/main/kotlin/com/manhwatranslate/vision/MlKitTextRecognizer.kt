@@ -152,7 +152,11 @@ class MlKitTextRecognizer : TileRecognizer {
 
     private fun plausibility(text: String, script: SourceScript): Float {
         val letters = text.count { it.isLetter() }
-        if (letters == 0) return 0f
+        if (letters == 0) {
+            // Punctuation or numeric bubbles ("?!", "...", "100%") have no letters but are real regions.
+            if (text.none { !it.isWhitespace() }) return 0f
+            return if (script == SourceScript.LATIN || script == SourceScript.AUTO) 0.45f else 0.30f
+        }
         var matching = 0
         for (char in text) {
             if (!char.isLetter()) continue

@@ -56,16 +56,26 @@ object PaddleOnnxCodec {
         val scaleY = targetH.toFloat() / image.height.toFloat()
 
         for (y in 0 until targetH) {
-            val sy = ((y + 0.5f) / scaleY - 0.5f).roundToInt().coerceIn(0, image.height - 1)
-            val srcRow = sy * image.width
+            val fy = ((y + 0.5f) / scaleY - 0.5f).coerceIn(0f, (image.height - 1).toFloat())
+            val y0 = fy.toInt()
+            val y1 = (y0 + 1).coerceAtMost(image.height - 1)
+            val wy = fy - y0
+            val row0 = y0 * image.width
+            val row1 = y1 * image.width
             val dstRow = y * targetW
             for (x in 0 until targetW) {
-                val sx = ((x + 0.5f) / scaleX - 0.5f).roundToInt().coerceIn(0, image.width - 1)
-                val pixel = image.pixels[srcRow + sx]
+                val fx = ((x + 0.5f) / scaleX - 0.5f).coerceIn(0f, (image.width - 1).toFloat())
+                val x0 = fx.toInt()
+                val x1 = (x0 + 1).coerceAtMost(image.width - 1)
+                val wx = fx - x0
+                val p00 = image.pixels[row0 + x0]
+                val p10 = image.pixels[row0 + x1]
+                val p01 = image.pixels[row1 + x0]
+                val p11 = image.pixels[row1 + x1]
                 // PP-OCR DBNet expects BGR order normalized with ImageNet mean/std.
-                val b = Colors.blue(pixel) / 255f
-                val g = Colors.green(pixel) / 255f
-                val r = Colors.red(pixel) / 255f
+                val b = bilerpChannel(p00, p10, p01, p11, wx, wy, 0) / 255f
+                val g = bilerpChannel(p00, p10, p01, p11, wx, wy, 8) / 255f
+                val r = bilerpChannel(p00, p10, p01, p11, wx, wy, 16) / 255f
                 val idx = dstRow + x
                 out[idx] = (b - DET_MEAN[0]) / DET_STD[0]
                 out[plane + idx] = (g - DET_MEAN[1]) / DET_STD[1]
@@ -73,6 +83,24 @@ object PaddleOnnxCodec {
             }
         }
         return DetInput(out, targetW, targetH, scaleX, scaleY)
+    }
+
+    private fun bilerpChannel(
+        p00: Int,
+        p10: Int,
+        p01: Int,
+        p11: Int,
+        wx: Float,
+        wy: Float,
+        shift: Int,
+    ): Float {
+        val c00 = (p00 ushr shift) and 0xFF
+        val c10 = (p10 ushr shift) and 0xFF
+        val c01 = (p01 ushr shift) and 0xFF
+        val c11 = (p11 ushr shift) and 0xFF
+        val top = c00 + (c10 - c00) * wx
+        val bottom = c01 + (c11 - c01) * wx
+        return top + (bottom - top) * wy
     }
 
     /**
@@ -177,21 +205,29 @@ object PaddleOnnxCodec {
         for ((batchIdx, crop) in crops.withIndex()) {
             val w = scaledWidths[batchIdx]
             val baseOffset = batchIdx * sampleSize
+            val scaleX = crop.width.toFloat() / w.toFloat()
+            val scaleY = crop.height.toFloat() / targetHeight.toFloat()
             for (y in 0 until targetHeight) {
-                val sy = ((y + 0.5f) * crop.height / targetHeight - 0.5f)
-                    .roundToInt()
-                    .coerceIn(0, crop.height - 1)
-                val srcRow = sy * crop.width
+                val fy = ((y + 0.5f) * scaleY - 0.5f).coerceIn(0f, (crop.height - 1).toFloat())
+                val y0 = fy.toInt()
+                val y1 = (y0 + 1).coerceAtMost(crop.height - 1)
+                val wy = fy - y0
+                val row0 = y0 * crop.width
+                val row1 = y1 * crop.width
                 val dstRow = y * batchWidth
                 for (x in 0 until w) {
-                    val sx = ((x + 0.5f) * crop.width / w - 0.5f)
-                        .roundToInt()
-                        .coerceIn(0, crop.width - 1)
-                    val pixel = crop.pixels[srcRow + sx]
+                    val fx = ((x + 0.5f) * scaleX - 0.5f).coerceIn(0f, (crop.width - 1).toFloat())
+                    val x0 = fx.toInt()
+                    val x1 = (x0 + 1).coerceAtMost(crop.width - 1)
+                    val wx = fx - x0
+                    val p00 = crop.pixels[row0 + x0]
+                    val p10 = crop.pixels[row0 + x1]
+                    val p01 = crop.pixels[row1 + x0]
+                    val p11 = crop.pixels[row1 + x1]
                     val idx = baseOffset + dstRow + x
-                    out[idx] = (Colors.blue(pixel) / 255f - 0.5f) / 0.5f
-                    out[idx + plane] = (Colors.green(pixel) / 255f - 0.5f) / 0.5f
-                    out[idx + 2 * plane] = (Colors.red(pixel) / 255f - 0.5f) / 0.5f
+                    out[idx] = (bilerpChannel(p00, p10, p01, p11, wx, wy, 0) / 255f - 0.5f) / 0.5f
+                    out[idx + plane] = (bilerpChannel(p00, p10, p01, p11, wx, wy, 8) / 255f - 0.5f) / 0.5f
+                    out[idx + 2 * plane] = (bilerpChannel(p00, p10, p01, p11, wx, wy, 16) / 255f - 0.5f) / 0.5f
                 }
             }
         }

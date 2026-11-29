@@ -300,7 +300,7 @@ class WebImageBridge(
                 onFinished(report())
             }
         } finally {
-            translateNanos.addAndGet(System.currentTimeMillis() - started)
+            translateNanos.addAndGet((System.currentTimeMillis() - started) * 1_000_000L)
         }
     }
 
@@ -400,12 +400,20 @@ class WebImageBridge(
         val cookie = withContext(Dispatchers.Main) {
             runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
         }
+        val attempts = listOf(
+            true to USER_AGENT,
+            false to USER_AGENT,
+            true to DESKTOP_USER_AGENT,
+        )
         return withContext(Dispatchers.IO) {
             downloadGate.withPermit {
-                fetch(url, cookie, referer = true, USER_AGENT)
-                    ?: fetch(url, cookie, referer = false, USER_AGENT)
-                    ?: fetch(url, cookie, referer = true, DESKTOP_USER_AGENT)
-                    ?: Fetched(null, "máy chủ ảnh từ chối tải (hotlink hoặc cần đăng nhập)")
+                var last = Fetched(null, "máy chủ ảnh từ chối tải (hotlink hoặc cần đăng nhập)")
+                for ((referer, agent) in attempts) {
+                    val attempt = fetch(url, cookie, referer = referer, agent = agent)
+                    if (attempt.bytes != null) return@withPermit attempt
+                    if (attempt.reason != null) last = attempt
+                }
+                last
             }
         }
     }
@@ -423,7 +431,7 @@ class WebImageBridge(
         cookie: String?,
         referer: Boolean,
         agent: String,
-    ): Fetched? = runCatching {
+    ): Fetched = runCatching {
         val builder = Request.Builder().url(url).header("User-Agent", agent)
         if (referer && pageUrl.isNotBlank()) builder.header("Referer", pageUrl)
         cookie?.let { builder.header("Cookie", it) }

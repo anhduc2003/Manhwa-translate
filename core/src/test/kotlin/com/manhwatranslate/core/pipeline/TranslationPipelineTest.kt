@@ -750,4 +750,43 @@ class TranslationPipelineTest {
             )
         }
     }
+
+    @Test
+    fun `textSizeScale enlarges text when autoSizeFromOriginal is enabled and disabling it uses roomier size`() {
+        val pipeline = pipeline()
+        val bubble = RectI(80, 80, 360, 280)
+        val region = TextRegion(
+            id = 0,
+            box = bubble,
+            lines = listOf(TextLine(RectI(120, 160, 320, 185), "HELLO")),
+            text = "HELLO",
+            originalTextSizePx = 22f,
+        )
+        val normal = pipeline.layoutFor(region, "Xin chào", PipelineOptions(script = SourceScript.LATIN))
+        val scaledUp = pipeline.layoutFor(
+            region,
+            "Xin chào",
+            PipelineOptions(
+                script = SourceScript.LATIN,
+                render = com.manhwatranslate.core.render.RenderStyle(textSizeScale = 1.6f),
+            ),
+        )
+        assertTrue(
+            scaledUp.textSizePx > normal.textSizePx + 4f,
+            "textSizeScale=1.6 (${scaledUp.textSizePx}) should be clearly larger than 1.0 (${normal.textSizePx})",
+        )
+
+        val autoOff = pipeline.layoutFor(
+            region,
+            "Xin chào",
+            PipelineOptions(
+                script = SourceScript.LATIN,
+                render = com.manhwatranslate.core.render.RenderStyle(autoSizeFromOriginal = false),
+            ),
+        )
+        assertTrue(
+            autoOff.textSizePx > normal.textSizePx + 6f,
+            "autoSizeFromOriginal=false (${autoOff.textSizePx}) should expand past ${normal.textSizePx}",
+        )
+    }
 }

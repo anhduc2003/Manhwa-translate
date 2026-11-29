@@ -90,6 +90,11 @@ object RegionMerger {
         }
         val confidence = listOfNotNull(a.confidence, b.confidence).average().takeIf { !it.isNaN() }
         val dominant = if (a.letterCount >= b.letterCount) a else b
+        val (uprightW, uprightH) = if (dominant.rotationDegrees != 0f) {
+            mergeUprightBounds(a, b, dominant.rotationDegrees)
+        } else {
+            0 to 0
+        }
         return TextRegion(
             id = a.id,
             box = box,
@@ -98,10 +103,36 @@ object RegionMerger {
             script = if (a.script == com.manhwatranslate.core.model.SourceScript.AUTO) b.script else a.script,
             confidence = confidence?.toFloat(),
             rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = dominant.uprightWidthPx,
-            uprightHeightPx = dominant.uprightHeightPx,
+            uprightWidthPx = uprightW,
+            uprightHeightPx = uprightH,
             originalTextColorArgb = dominant.originalTextColorArgb,
         )
+    }
+
+    internal fun mergeUprightBounds(a: TextRegion, b: TextRegion, angleDegrees: Float): Pair<Int, Int> {
+        val rad = Math.toRadians(angleDegrees.toDouble())
+        val cos = kotlin.math.cos(rad)
+        val sin = kotlin.math.sin(rad)
+        var minU = Double.POSITIVE_INFINITY
+        var maxU = Double.NEGATIVE_INFINITY
+        var minV = Double.POSITIVE_INFINITY
+        var maxV = Double.NEGATIVE_INFINITY
+        for (region in listOf(a, b)) {
+            val upright = region.uprightBox()
+            val cx = region.box.centerX.toDouble()
+            val cy = region.box.centerY.toDouble()
+            val hw = upright.width / 2.0
+            val hh = upright.height / 2.0
+            val uCenter = cx * cos + cy * sin
+            val vCenter = -cx * sin + cy * cos
+            minU = minOf(minU, uCenter - hw)
+            maxU = maxOf(maxU, uCenter + hw)
+            minV = minOf(minV, vCenter - hh)
+            maxV = maxOf(maxV, vCenter + hh)
+        }
+        val width = kotlin.math.ceil(maxU - minU).toInt().coerceAtLeast(1)
+        val height = kotlin.math.ceil(maxV - minV).toInt().coerceAtLeast(1)
+        return width to height
     }
 
     fun dedupeLines(lines: List<TextLine>): List<TextLine> {

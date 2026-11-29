@@ -487,7 +487,7 @@ internal fun SettingsContent(
                                 palette = palette,
                                 icon = Icons.Outlined.Info,
                                 title = "Về ứng dụng",
-                                value = "v1.1.3",
+                                value = "v${rememberAppVersionName()}",
                                 boxedIcon = false,
                                 onClick = { activeSheet = SettingsSheet.ABOUT },
                             )
@@ -3022,7 +3022,7 @@ private fun AboutSheet(
         MinimalSettingsCard(palette) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Manhwa Translate v1.1.3",
+                    text = "Manhwa Translate v${rememberAppVersionName()}",
                     color = palette.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -3041,6 +3041,17 @@ private fun AboutSheet(
 // ============================================================================
 // FORMATTERS & LABELS
 // ============================================================================
+
+@Composable
+private fun rememberAppVersionName(): String {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.4.2"
+    }
+}
 
 private fun formatMegabytes(bytes: Long): String =
     String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))

@@ -68,6 +68,73 @@ object SourceLetteringEstimator {
         }
     }
 
+    /**
+     * When an upright-detected region (`rotationDegrees == 0`) has lines that all share a coherent
+     * slant rather than forming an arch, promotes that shared angle to the region's block rotation
+     * and derives tight upright dimensions from the masked ink along that axis.
+     */
+    fun promoteUniformRotation(
+        mask: TextMask,
+        region: TextRegion,
+        lineRotations: List<Float>,
+    ): Pair<TextRegion, List<Float>> {
+        if (region.rotationDegrees != 0f || region.lines.size < 2 || lineRotations.isEmpty()) {
+            return region to lineRotations
+        }
+        val measured = lineRotations.filter { it != 0f }
+        if (measured.size < 2 || measured.size * 2 < region.lines.size) return region to lineRotations
+        if (measured.max() - measured.min() > 5f) return region to lineRotations
+        val mean = (measured.sum() / measured.size.toFloat()).coerceIn(-20f, 20f)
+        if (abs(mean) < 2.5f) return region to lineRotations
+
+        val (uw, uh) = uprightInkExtent(mask, region, mean) ?: return region to lineRotations
+        val residual = lineRotations.map { angle ->
+            if (angle == 0f) 0f else (angle - mean).let { d -> if (abs(d) < MIN_LINE_ANGLE_DEGREES) 0f else d }
+        }
+        val cleanResidual = if (residual.all { it == 0f }) emptyList() else residual
+        val promoted = region.copy(
+            rotationDegrees = mean,
+            uprightWidthPx = uw,
+            uprightHeightPx = uh,
+        )
+        return promoted to cleanResidual
+    }
+
+    private fun uprightInkExtent(mask: TextMask, region: TextRegion, angleDegrees: Float): Pair<Int, Int>? {
+        val rad = Math.toRadians(angleDegrees.toDouble())
+        val cos = kotlin.math.cos(rad)
+        val sin = kotlin.math.sin(rad)
+        val cx = region.box.centerX.toDouble()
+        val cy = region.box.centerY.toDouble()
+        var minU = Double.POSITIVE_INFINITY
+        var maxU = Double.NEGATIVE_INFINITY
+        var minV = Double.POSITIVE_INFINITY
+        var maxV = Double.NEGATIVE_INFINITY
+        var hits = 0
+        for (y in 0 until mask.height) {
+            val py = mask.top + y
+            if (py < region.box.top || py >= region.box.bottom) continue
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                val px = mask.left + x
+                if (px < region.box.left || px >= region.box.right) continue
+                val dx = px - cx
+                val dy = py - cy
+                val u = dx * cos + dy * sin
+                val v = -dx * sin + dy * cos
+                if (u < minU) minU = u
+                if (u > maxU) maxU = u
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
+                hits++
+            }
+        }
+        if (hits < 8) return null
+        val uw = ((maxU - minU).toInt() + 8).coerceIn(12, region.box.width + region.box.height)
+        val uh = ((maxV - minV).toInt() + 8).coerceIn(12, region.box.width + region.box.height)
+        return uw to uh
+    }
+
     /** A line of a turned region has its box in page space; use the block's own line pitch instead. */
     private fun lineAnchor(region: TextRegion, box: RectI): RectI {
         if (region.rotationDegrees == 0f) return box
@@ -93,16 +160,25 @@ object SourceLetteringEstimator {
             var sum = 0
             var top = -1
             var bottom = -1
+            var gaps = 0
+            var gapRun = 0
+            var seenInk = false
             for (y in bounds.top until bounds.bottom) {
-                if (!mask.at(x - mask.left, y - mask.top)) continue
+                if (!mask.at(x - mask.left, y - mask.top)) {
+                    if (seenInk) gapRun++
+                    continue
+                }
+                if (seenInk && gapRun >= 3) gaps++
+                seenInk = true
+                gapRun = 0
                 if (top < 0) top = y
                 bottom = y
                 total++
                 sum += y
             }
-            // A column filled top to bottom belongs to more than one line; skip it rather than
-            // letting two lines average into a slant.
-            val singleLine = total >= 1 && bottom - top < bounds.height - 1
+            // A column spanning top to bottom with a clear blank gap belongs to multiple lines;
+            // skip it rather than averaging stacked lines into a false slant.
+            val singleLine = total >= 1 && (bottom - top < bounds.height - 1 || gaps == 0)
             if (singleLine) {
                 val dx = (x - bounds.left).toDouble()
                 val mean = sum.toDouble() / total

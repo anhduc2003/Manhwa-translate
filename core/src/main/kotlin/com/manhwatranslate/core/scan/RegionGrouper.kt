@@ -112,6 +112,11 @@ object RegionGrouper {
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
         val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val dominant = if (first.box.height >= second.box.height) first else second
+        val (uprightW, uprightH) = if (dominant.rotationDegrees != 0f) {
+            RegionMerger.mergeUprightBounds(first, second, dominant.rotationDegrees)
+        } else {
+            0 to 0
+        }
         return first.copy(
             box = first.box.union(second.box),
             lines = lines,
@@ -119,8 +124,8 @@ object RegionGrouper {
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
             font = dominant.font,
             rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = if (dominant.rotationDegrees != 0f) dominant.uprightWidthPx else 0,
-            uprightHeightPx = if (dominant.rotationDegrees != 0f) dominant.uprightHeightPx else 0,
+            uprightWidthPx = uprightW,
+            uprightHeightPx = uprightH,
         )
     }
 }

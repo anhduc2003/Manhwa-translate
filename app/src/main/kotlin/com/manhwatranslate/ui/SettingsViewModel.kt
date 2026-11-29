@@ -195,7 +195,7 @@ class SettingsViewModel(
                 .onSuccess { name ->
                     container.measurer.setCustomTypeface(container.fontStore.loadTypeface())
                     container.settingsRepository.update {
-                        it.copy(customFontName = name, fontMode = FontMode.CUSTOM)
+                        it.copy(bundledFont = "", customFontName = name, fontMode = FontMode.CUSTOM)
                     }
                     _state.value = _state.value.copy(message = "Đã tải font: $name")
                 }
