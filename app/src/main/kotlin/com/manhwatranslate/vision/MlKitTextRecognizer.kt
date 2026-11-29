@@ -16,6 +16,7 @@ import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.scan.BubbleBoundary
 import com.manhwatranslate.core.scan.ImageTile
+import com.manhwatranslate.core.scan.QuarterTurn
 import com.manhwatranslate.core.scan.RegionSplitter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -57,26 +58,57 @@ class MlKitTextRecognizer : TileRecognizer {
 
     /**
      * Maps a box found in a bitmap back onto the tile it was cropped from. The tile is already
-     * upscaled by [tileScale] before any model sees it, and a re-read crops the bitmap again and
-     * upscales that crop by [upscale], so both steps have to be undone.
+     * upscaled by [tileScale] before any model sees it, and a re-read crops the bitmap again, so
+     * the mapping has to undo every step between the model's pixels and the page.
      */
-    private class Mapper(
-        val originX: Int,
-        val originY: Int,
-        val upscale: Float,
-        val tileScale: Float,
-    ) {
-        fun x(px: Float): Int = ((originX + px / upscale) / tileScale).roundToInt()
-        fun y(py: Float): Int = ((originY + py / upscale) / tileScale).roundToInt()
+    private open class Mapper(val tileScale: Float) {
+        open fun pointX(px: Float, py: Float): Float = px / tileScale
+        open fun pointY(px: Float, py: Float): Float = py / tileScale
+
+        fun rect(left: Float, top: Float, right: Float, bottom: Float): RectI {
+            val xs = floatArrayOf(pointX(left, top), pointX(right, top), pointX(left, bottom), pointX(right, bottom))
+            val ys = floatArrayOf(pointY(left, top), pointY(right, top), pointY(left, bottom), pointY(right, bottom))
+            val l = xs.min().roundToInt()
+            val t = ys.min().roundToInt()
+            val r = xs.max().roundToInt()
+            val b = ys.max().roundToInt()
+            return RectI(l, t, maxOf(r, l + 1), maxOf(b, t + 1))
+        }
+    }
+
+    /** A crop taken from the bitmap at [originX]/[originY] and scaled by [upscale]. */
+    private class LinearMapper(
+        private val originX: Int,
+        private val originY: Int,
+        private val upscale: Float,
+        tileScale: Float,
+    ) : Mapper(tileScale) {
+        override fun pointX(px: Float, py: Float): Float = (originX + px / upscale) / tileScale
+        override fun pointY(px: Float, py: Float): Float = (originY + py / upscale) / tileScale
 
         /** The bitmap column a tile column lands on, undoing both upscales. */
         fun bitmapX(tileX: Int): Float = (tileX * tileScale - originX) * upscale
         fun bitmapY(tileY: Int): Float = (tileY * tileScale - originY) * upscale
-        fun rect(left: Float, top: Float, right: Float, bottom: Float): RectI {
-            val l = x(left)
-            val t = y(top)
-            return RectI(l, t, maxOf(x(right), l + 1), maxOf(y(bottom), t + 1))
-        }
+    }
+
+    /**
+     * A crop turned a quarter turn before it was read. [clockwise] says which way it was turned and
+     * [cropWidth]/[cropHeight] are the crop's size before the turn, so a box found in the turned
+     * copy lands back on the page the right way up.
+     */
+    private class QuarterTurnMapper(
+        private val offsetX: Int,
+        private val offsetY: Int,
+        private val clockwise: Boolean,
+        private val cropWidth: Int,
+        private val cropHeight: Int,
+        tileScale: Float,
+    ) : Mapper(tileScale) {
+        override fun pointX(px: Float, py: Float): Float =
+            (offsetX + QuarterTurn.sourceX(px, py, clockwise, cropWidth)) / tileScale
+
+        override fun pointY(px: Float, py: Float): Float =
+            (offsetY + QuarterTurn.sourceY(px, py, clockwise, cropHeight)) / tileScale
     }
 
     override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
@@ -93,7 +125,7 @@ class MlKitTextRecognizer : TileRecognizer {
                 ).also { original.recycle() }
             }
         }
-        val mapper = Mapper(0, 0, 1f, scale)
+        val mapper = LinearMapper(0, 0, 1f, scale)
         return try {
             val models = if (script.isAuto) {
                 listOf(SourceScript.LATIN, SourceScript.KOREAN, SourceScript.CHINESE, SourceScript.JAPANESE)
@@ -143,6 +175,7 @@ class MlKitTextRecognizer : TileRecognizer {
         val result = client.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
         val readings = ArrayList<Reading>()
         var rereads = 0
+        var quarterTurns = 0
         for ((index, block) in result.textBlocks.withIndex()) {
             if (block.text.isBlank()) continue
             val lines = block.lines.flatMap { splitLineByElements(it, tile, mapper) }
@@ -171,13 +204,29 @@ class MlKitTextRecognizer : TileRecognizer {
             // pass had too few pixels per glyph. Read it again from its own crop, several times
             // larger, and keep that reading when it is better.
             val weak = blockReadings.maxOfOrNull { it.score } ?: 0f
-            if (allowReread && weak < REREAD_SCORE && rereads < MAX_REREADS_PER_TILE &&
-                isSmallBlock(tileBox, tile)
+            val linear = mapper as? LinearMapper
+            if (allowReread && linear != null && weak < REREAD_SCORE &&
+                rereads < MAX_REREADS_PER_TILE && isSmallBlock(tileBox, tile)
             ) {
-                val better = rereadBlock(script, bitmap, mapper, tile, tileBox, weak)
+                val better = rereadBlock(script, bitmap, linear, tile, tileBox, weak)
                 if (better.isNotEmpty()) {
                     blockReadings = better
                     rereads++
+                }
+            }
+
+            // A column of lettering reads as nothing to a reader that expects a level line: a
+            // vertical run of manga dialogue, or a shout turned on its side. Both quarter turns are
+            // tried and the better reading wins, because the page alone cannot say which way the
+            // lettering runs — the turn that produces a reading is the answer.
+            if (allowReread && linear != null && quarterTurns < MAX_QUARTER_TURNS_PER_TILE &&
+                isColumn(tileBox)
+            ) {
+                val current = blockReadings.maxOfOrNull { it.score } ?: 0f
+                val turned = rereadQuarterTurn(script, bitmap, linear, tile, tileBox, current)
+                if (turned.isNotEmpty()) {
+                    blockReadings = turned
+                    quarterTurns++
                 }
             }
             readings += blockReadings
@@ -189,6 +238,77 @@ class MlKitTextRecognizer : TileRecognizer {
         box.height < tile.image.height * 0.25f && box.width < tile.image.width * 0.6f &&
             box.height >= 6 && box.width >= 6
 
+    /** True when a block runs down the page far enough that a level read may find nothing. */
+    private fun isColumn(box: RectI): Boolean =
+        box.width >= 6 && box.height >= 40 && box.height >= box.width * COLUMN_ASPECT
+
+    /**
+     * Reads [box] again turned a quarter turn each way. Lettering that runs down the page — a
+     * vertical line of manga dialogue, a shout drawn on its side — is invisible to a reader that
+     * expects a level line, and which of the two turns levels it is not knowable from the box, so
+     * both are read and the one that comes back with the better reading wins.
+     */
+    private suspend fun rereadQuarterTurn(
+        script: SourceScript,
+        bitmap: Bitmap,
+        mapper: LinearMapper,
+        tile: ImageTile,
+        box: RectI,
+        currentScore: Float,
+    ): List<Reading> {
+        val pad = maxOf(4, minOf(box.width, box.height) / 3)
+        val left = mapper.bitmapX(box.left - pad).roundToInt().coerceIn(0, bitmap.width - 1)
+        val top = mapper.bitmapY(box.top - pad).roundToInt().coerceIn(0, bitmap.height - 1)
+        val right = mapper.bitmapX(box.right + pad).roundToInt().coerceIn(left + 1, bitmap.width)
+        val bottom = mapper.bitmapY(box.bottom + pad).roundToInt().coerceIn(top + 1, bitmap.height)
+        val width = right - left
+        val height = bottom - top
+        if (width < 8 || height < 8) return emptyList()
+        val crop = runCatching { Bitmap.createBitmap(bitmap, left, top, width, height) }.getOrNull()
+            ?: return emptyList()
+
+        var best: List<Reading> = emptyList()
+        var bestScore = currentScore * REREAD_GAIN
+        for (clockwise in booleanArrayOf(true, false)) {
+            val matrix = android.graphics.Matrix().apply { postRotate(if (clockwise) 90f else -90f) }
+            val turned = runCatching {
+                Bitmap.createBitmap(crop, 0, 0, width, height, matrix, true)
+            }.getOrNull() ?: continue
+            val readings = try {
+                recognizeWith(
+                    script = script,
+                    bitmap = turned,
+                    mapper = QuarterTurnMapper(left, top, clockwise, width, height, mapper.tileScale),
+                    tile = tile,
+                    allowReread = false,
+                )
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                emptyList()
+            } finally {
+                runCatching { turned.recycle() }
+            }
+            val score = readings.maxOfOrNull { it.score } ?: 0f
+            if (readings.isNotEmpty() && score > bestScore) {
+                // The turn that levelled the line is the clockwise angle it was drawn at, and a
+                // quarter turn swaps the box's own width and height.
+                val angle = if (clockwise) -90f else 90f
+                best = readings.map { reading ->
+                    reading.copy(
+                        region = reading.region.copy(
+                            rotationDegrees = angle,
+                            uprightWidthPx = reading.region.box.height,
+                            uprightHeightPx = reading.region.box.width,
+                        ),
+                    )
+                }
+                bestScore = score
+            }
+        }
+        runCatching { crop.recycle() }
+        return best
+    }
+
     /**
      * Reads [box] again from its own crop of [bitmap], upscaled until a glyph has enough pixels to
      * be recognised. Returns an empty list when the second look is not clearly better, so the
@@ -197,7 +317,7 @@ class MlKitTextRecognizer : TileRecognizer {
     private suspend fun rereadBlock(
         script: SourceScript,
         bitmap: Bitmap,
-        mapper: Mapper,
+        mapper: LinearMapper,
         tile: ImageTile,
         box: RectI,
         currentScore: Float,
@@ -220,7 +340,13 @@ class MlKitTextRecognizer : TileRecognizer {
         }.getOrNull() ?: return emptyList()
 
         val readings = try {
-            recognizeWith(script, scaled, Mapper(left, top, upscale, mapper.tileScale), tile, allowReread = false)
+            recognizeWith(
+                script,
+                scaled,
+                LinearMapper(left, top, upscale, mapper.tileScale),
+                tile,
+                allowReread = false,
+            )
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             emptyList()
@@ -434,6 +560,12 @@ class MlKitTextRecognizer : TileRecognizer {
 
         /** Bound on extra reads per tile, so a busy page cannot turn into a re-read loop. */
         const val MAX_REREADS_PER_TILE = 6
+
+        /** Bound on quarter-turn reads per tile; each one costs two model runs. */
+        const val MAX_QUARTER_TURNS_PER_TILE = 4
+
+        /** How much taller than wide a block must be before it counts as a column. */
+        const val COLUMN_ASPECT = 1.8f
 
         val CJK_LANGUAGE_CODES = setOf("ko", "zh", "ja")
     }

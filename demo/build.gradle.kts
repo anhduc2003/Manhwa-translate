@@ -62,6 +62,7 @@ tasks.register<JavaExec>("proposals") {
     mainClass.set("com.manhwatranslate.demo.ProposalsMainKt")
     workingDir = rootProject.projectDir
     jvmArgs = listOf("-Xmx3g")
+    (project.findProperty("detector") as String?)?.let { systemProperty("model", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }
