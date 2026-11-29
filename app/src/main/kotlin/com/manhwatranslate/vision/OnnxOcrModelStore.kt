@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
+import ai.onnxruntime.TensorInfo
+import com.manhwatranslate.core.scan.PaddleOnnxCodec
 import com.manhwatranslate.translate.ModelDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,9 +88,54 @@ class OnnxOcrModelStore(
         val pack = packForId(packId)
         if (pack.isBuiltIn) return true
         val dir = dirForPack(pack.id)
-        val recOk = File(dir, REC_FILE).isFile && File(dir, REC_FILE).length() > 0L
-        val dictOk = pack.dictUrl == null || (File(dir, DICT_FILE).isFile && File(dir, DICT_FILE).length() > 0L)
-        return recOk && dictOk
+        // Every pack downloads its detector with its recogniser, so a pack missing one of them is a
+        // download that never finished, not a pack that works.
+        return File(dir, DET_FILE).isFile && File(dir, DET_FILE).length() > 0L &&
+            File(dir, REC_FILE).isFile && File(dir, REC_FILE).length() > 0L &&
+            (pack.dictUrl == null || (File(dir, DICT_FILE).isFile && File(dir, DICT_FILE).length() > 0L))
+    }
+
+    /**
+     * Opens a downloaded pack the way the reader will and says what is wrong with it, or null when
+     * it loads. A pack that arrives truncated, or whose recogniser disagrees with its character
+     * table, otherwise looks installed and every page quietly falls back to the on-device reader:
+     * the model appears chosen and nothing it reads ever reaches the page.
+     */
+    fun verifyPack(packId: String, accelerator: OnnxAccelerator): String? {
+        val pack = packForId(packId)
+        if (pack.isBuiltIn) return null
+        val dir = dirForPack(pack.id)
+        val det = File(dir, DET_FILE)
+        val rec = File(dir, REC_FILE)
+        if (!det.isFile || det.length() < MIN_MODEL_BYTES) {
+            return "Gói thiếu mô hình dò vùng chữ (det.onnx), tải lại gói này"
+        }
+        if (!rec.isFile || rec.length() < MIN_MODEL_BYTES) {
+            return "Gói thiếu mô hình nhận dạng chữ (rec.onnx), tải lại gói này"
+        }
+        val session = runCatching {
+            accelerator.openFromFile(modelName = "OCR Rec (verify)", filePath = rec.absolutePath, preferGpuForAuto = false)
+        }.getOrElse { error ->
+            return "File rec.onnx không mở được: ${error.message ?: error.javaClass.simpleName}"
+        }
+        return try {
+            val classes = (session.session.outputInfo.values.firstOrNull()?.info as? TensorInfo)
+                ?.shape?.lastOrNull()?.toInt() ?: 0
+            val dictFile = File(dir, DICT_FILE).takeIf { it.isFile && it.length() > 0L }
+            val dict = dictFile?.readText(Charsets.UTF_8)?.let(PaddleOnnxCodec::parseDictionary).orEmpty()
+                .ifEmpty {
+                    runCatching { session.session.metadata.customMetadata["character"] }.getOrNull()
+                        ?.let(PaddleOnnxCodec::parseDictionary).orEmpty()
+                }
+            when {
+                dict.isEmpty() -> "Gói không kèm bảng ký tự cho mô hình này"
+                classes > 0 && !PaddleOnnxCodec.dictionaryFits(dict.size, classes) ->
+                    "Bảng ký tự của gói không khớp mô hình (${dict.size} ký tự, mô hình cần $classes lớp)"
+                else -> null
+            }
+        } finally {
+            runCatching { session.close() }
+        }
     }
 
     fun packBytes(packId: String): Long {
@@ -185,6 +232,9 @@ class OnnxOcrModelStore(
     }
 
     companion object {
+        /** Smaller than this a downloaded file cannot be an ONNX model, whatever the server said. */
+        private const val MIN_MODEL_BYTES = 64L * 1024
+
         const val DET_FILE = "det.onnx"
         const val REC_FILE = "rec.onnx"
         const val DICT_FILE = "dict.txt"

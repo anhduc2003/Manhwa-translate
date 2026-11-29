@@ -54,7 +54,16 @@ class OnnxPaddleOcrRecognizer(
                 )
 
             synchronized(lock) {
-                val rec = ensureRecSession(recSource)
+                // A model the device cannot run fails with more than an exception — a missing native
+                // library arrives as an Error — and every caller of a reader expects a translation
+                // failure it can fall back from, not a process that dies mid-page.
+                val rec = runCatching { ensureRecSession(recSource) }.getOrElse { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    throw TranslationException(
+                        "Không mở được mô hình nhận dạng chữ ONNX (${recSource.key}): " +
+                            (error.message ?: error.javaClass.simpleName),
+                    )
+                }
                 if (rec.session.inputNames.size != 1) {
                     throw TranslationException(
                         "File rec.onnx (${recSource.key}) không phải mô hình nhận dạng chữ PP-OCR hợp lệ (${rec.session.inputNames.size} input).",
