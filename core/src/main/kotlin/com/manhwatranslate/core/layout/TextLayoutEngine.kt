@@ -56,6 +56,12 @@ data class TextLayout(
     val lineSpans: List<TextSpan> = emptyList(),
     /** The interior the lines were fitted into. */
     val container: TextContainer? = null,
+    /**
+     * Asset path of the face this block is actually drawn in, once the pipeline has resolved it:
+     * the bundled face for the family and weight, or the reader's own file. Null for a layout the
+     * engine produced on its own, which knows nothing about faces.
+     */
+    val facePath: String? = null,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 

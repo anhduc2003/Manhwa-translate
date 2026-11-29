@@ -124,6 +124,19 @@ class TranslationEngine(
         options: PipelineOptions = settings.toPipelineOptions(),
     ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
 
+    /**
+     * The page image and the face each block on it was set in, from one layout pass. The editor
+     * reads this to name the faces in its header without laying the page out a second time.
+     */
+    fun render(
+        cleaned: ArgbImage,
+        regions: List<TextRegion>,
+        translations: List<RegionTranslation>,
+        settings: AppSettings,
+        options: PipelineOptions = settings.toPipelineOptions(),
+    ): TranslationPipeline.PageRender =
+        createPipeline(settings).render(cleaned, regions, translations, options)
+
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))
 }

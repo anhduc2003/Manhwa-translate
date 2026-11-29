@@ -65,6 +65,38 @@ object ManhwaFonts {
         else -> ""
     }
 
+    /**
+     * A short name for a face asset path, for saying what a page was set in.
+     *
+     * The bundled set is named by the role it plays, because that is what a reader sees on the
+     * page; a face from the library or a file the reader imported is named as it is called, so a
+     * page set in one of those is recognisable as a pinned face rather than an automatic choice.
+     */
+    fun faceName(assetPath: String?): String {
+        val file = assetPath?.substringAfterLast('/') ?: return "không rõ"
+        return when (file) {
+            SANS_REGULAR, SANS_ITALIC, SANS_BOLD, SANS_BOLD_ITALIC, SANS_BLACK -> "thoại"
+            SERIF_REGULAR, SERIF_ITALIC -> "kể chuyện"
+            DISPLAY -> "tiêu đề"
+            else -> file.substringBeforeLast('.')
+        }
+    }
+
+    /**
+     * How a page's blocks are set, grouped by face and counted: `thoại ×14, tiêu đề ×3, BlahBlah ×1`.
+     *
+     * A header has one line and a page can have eighteen regions, so the blocks are grouped by the
+     * face they came out in, most common first. Grouping is what answers the question a report
+     * asks — did the app choose, or is something pinned on this page — without listing every block.
+     */
+    fun faceTally(faces: Collection<String?>): String =
+        faces
+            .groupingBy { faceName(it) }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .joinToString(", ") { entry -> "${entry.key} ×${entry.value}" }
+
     /** The face the settings screen shows as a sample of [family]. */
     fun sampleAsset(family: FontFamilyKind): String? = assetFor(family, heavy = false, italic = false)
 }
