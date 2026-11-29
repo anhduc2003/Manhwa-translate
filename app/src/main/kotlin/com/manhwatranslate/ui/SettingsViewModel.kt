@@ -15,9 +15,11 @@ import com.manhwatranslate.translate.ModelDownloadState
 import com.manhwatranslate.translate.ModelDownloader
 import com.manhwatranslate.translate.OnnxNmtModelStore
 import com.manhwatranslate.vision.OnnxOcrModelStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 data class SettingsUiState(
@@ -318,6 +320,23 @@ class SettingsViewModel(
                     )
                 }
             }.onSuccess {
+                // The pack is chosen only once it opens: a download that arrived truncated, or a
+                // recogniser that disagrees with its character table, would otherwise be selected
+                // and every page would quietly fall back to the on-device reader.
+                val problem = withContext(Dispatchers.IO) {
+                    container.onnxOcrModelStore.verifyPack(pack.id, container.onnxAccelerator)
+                }
+                if (problem != null) {
+                    container.onnxOcrModelStore.deletePack(pack.id)
+                    _state.value = _state.value.copy(
+                        downloadingOnnxPackId = null,
+                        onnxDownloadStage = "",
+                        onnxDownloadProgress = DownloadProgress(),
+                        installedOnnxPacks = readInstalledOnnxPacks(),
+                        message = "Gói ${pack.label} không dùng được: $problem",
+                    )
+                    return@launch
+                }
                 container.settingsRepository.update {
                     it.copy(
                         ocrProvider = OcrProviderType.PADDLE_ONNX,

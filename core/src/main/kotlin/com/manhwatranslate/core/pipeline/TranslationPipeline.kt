@@ -114,6 +114,39 @@ private const val PAGE_SIZE_PULL_MIN = 0.9f
 private const val PAGE_SIZE_PULL_MAX = 1.1f
 
 /**
+ * How much taller than the original lettering's band a block may be before it counts as leaving
+ * the band. Vietnamese diacritics reach above the caps and below the baseline, so the band gets
+ * this much room on both sides before the layout falls back to the whole bubble.
+ */
+private const val BAND_ALLOWANCE = 0.30f
+
+/**
+ * A read this unsure is not a reading of the page: the recogniser guessed at something it could
+ * not spell out, most often a sound effect drawn by hand.
+ */
+private const val LOW_READ_CONFIDENCE = 0.85f
+
+/**
+ * Letters a low-confidence read needs before it is taken for dialogue anyway. A sentence that the
+ * recogniser was unsure of still reads as a sentence; a scrap of five letters under the same
+ * confidence is a mark it spelled out of a drawing.
+ */
+private const val SHORT_READ_LETTERS = 6
+
+/** Size difference below which two blocks in one bubble already read as the same size. */
+private const val SIZE_MATCH_TOLERANCE_PX = 0.5f
+
+/** Share of the smaller interior two containers must overlap to count as one bubble. */
+private const val SHARED_BUBBLE_SHARE = 0.6f
+
+/**
+ * Vertical gap two interiors may leave and still be one bubble cut into regions: the fitted
+ * interior of each region tiles the bubble, while two separate bubbles always pay their shared
+ * wall plus the clearance kept on both sides.
+ */
+private const val TILED_GAP_PX = 4f
+
+/**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
  * it, draw the translation back into the same bubbles with a font matched to the original.
  */
@@ -562,6 +595,8 @@ class TranslationPipeline(
         options: PipelineOptions,
         cleaned: ArgbImage?,
         pageLetteringPx: Float? = null,
+        avoid: List<RectI> = emptyList(),
+        pinnedSizePx: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
@@ -595,26 +630,53 @@ class TranslationPipeline(
         }
         val maxSize = minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
             style.textSizeScale.coerceAtLeast(0.2f)
+        val minSize = style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f)
+        // A block sharing its bubble with another is set at the size they agreed on, inside the
+        // readable range this block's own lettering allows.
+        val pinned = pinnedSizePx?.coerceIn(minSize, maxSize)
         val layoutStyle = LayoutStyle(
-            minTextSizePx = style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f),
-            maxTextSizePx = maxSize,
+            minTextSizePx = minSize,
+            maxTextSizePx = pinned ?: maxSize,
             lineSpacing = style.lineSpacing,
             maxLines = style.maxLines,
             font = font,
-            strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
+            strokeWidthFactor = maxOf(region.strokeWidthFactor, style.strokeWidthFactor),
             preferredLines = region.lines.size,
             alignment = BubbleLayoutAnalyzer.inferAlignment(region),
             sourceLinePitchPx = sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = measuredSize ?: 0f,
+            preferredSizePx = pinned ?: (measuredSize ?: 0f),
             capBandCenterYPx = capBandCenterY(region),
         )
-        val layout = if (container != null) {
-            layoutEngine.layout(drawable, container, layoutStyle)
-        } else {
-            layoutEngine.layout(drawable, expanded, layoutStyle)
+        val layout = when {
+            container == null -> layoutEngine.layout(drawable, expanded, layoutStyle, avoid)
+            else -> {
+                // First try to keep the whole block inside the band the original lettering
+                // occupied, so a translation needing one more line does not grow past the region
+                // the reader saw. A translation the band cannot hold uses the bubble as before.
+                val banded = bandContainer(container, region)
+                    ?.let { layoutEngine.layout(drawable, it, layoutStyle, avoid) }
+                if (banded != null && banded.fits) banded else layoutEngine.layout(drawable, container, layoutStyle, avoid)
+            }
         }
         return layout.copy(facePath = face)
+    }
+
+    /**
+     * The interior cut down to the original lettering's vertical band: the band's own height plus
+     * [BAND_ALLOWANCE] on both sides, centred on the cap band. Horizontal extent keeps the
+     * container's row spans, so the bubble's width is used exactly as before. Null when the
+     * region has no measurable band.
+     */
+    private fun bandContainer(
+        container: com.manhwatranslate.core.layout.TextContainer,
+        region: TextRegion,
+    ): com.manhwatranslate.core.layout.TextContainer? {
+        val center = capBandCenterY(region) ?: return null
+        val height = region.uprightBox().height.toFloat()
+        if (height <= 0f) return null
+        val half = height * (1f + BAND_ALLOWANCE) / 2f
+        return container.rowsBetween(center - half, center + half)
     }
 
     /**
@@ -1071,16 +1133,21 @@ class TranslationPipeline(
     ): PreparedPage {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
+        val furniture = CreditFilter.pageFurniture(detected)
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                CreditFilter.isPageCredit(region) -> skipped += region
+                region.id in furniture -> skipped += region
+                // A mark with no word in it — "!", "?", a lone numeral — has nothing to translate.
+                // Erasing it and setting it again at a guessed size only leaves an empty bubble.
+                region.text.none { it.isLetter() } -> skipped += region
+                isUnsureScrap(region) -> skipped += region
                 analysis.isSoundEffect -> skipped += region
                 else -> kept += region
             }
         }
         if (skipped.isNotEmpty()) {
-            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
+            warnings += "Bỏ qua ${skipped.size} vùng không phải lời thoại"
         }
 
         val working = page.copy()
@@ -1123,6 +1190,16 @@ class TranslationPipeline(
         }
         applyColorize(working, measured, warnings, options.render)
         return PreparedPage(measured, skipped, working, pagePixels)
+    }
+
+    /**
+     * A few letters the recogniser was not sure of: on a page whose dialogue reads at 0.96 and up,
+     * a five-letter guess at 0.81 is a hand-drawn sound effect spelled out as Latin letters, and
+     * translating it would replace the artist's mark with a word nobody wrote.
+     */
+    private fun isUnsureScrap(region: TextRegion): Boolean {
+        val confidence = region.confidence ?: return false
+        return confidence < LOW_READ_CONFIDENCE && region.text.count { it.isLetter() } < SHORT_READ_LETTERS
     }
 
     /**
@@ -1245,8 +1322,9 @@ class TranslationPipeline(
         faces: MutableMap<Int, String?>? = null,
     ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
-        val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
+        val placed = ArrayList<RectI>()
+        val blocks = ArrayList<PlannedBlock>(regions.size)
         for (region in regions) {
             val translation = byId[region.id]
             val text = when {
@@ -1258,21 +1336,127 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
-            faces?.put(region.id, layout.facePath)
-            items += RenderItem(
+            // Two blocks drawn over each other read as one garbled line, so every block is laid
+            // out knowing the areas the earlier blocks took. Turned lettering draws in its own
+            // frame, so it neither avoids nor blocks the level blocks.
+            val avoid = if (region.rotationDegrees == 0f) placed.toList() else emptyList()
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, avoid)
+            val placedIndex = if (region.rotationDegrees == 0f && layout.lines.isNotEmpty()) {
+                placed += placedRectOf(layout)
+                placed.lastIndex
+            } else {
+                null
+            }
+            blocks += PlannedBlock(region, text, layout, placedIndex)
+        }
+        harmoniseSizes(blocks, placed, cleaned, options, pageLetteringPx)
+        return blocks.map { block ->
+            val layout = block.layout
+            faces?.put(block.region.id, layout.facePath)
+            RenderItem(
                 layout = layout,
                 style = options.render,
-                rotationDegrees = region.rotationDegrees,
-                originalTextColorArgb = region.originalTextColorArgb,
-                lineTextColors = sourceLineColors(region, layout.lines.size),
-                strokeWidthFactor = region.strokeWidthFactor,
-                lettering = region.lettering,
-                sourceTextSizePx = region.originalTextSizePx,
-                lineRotationsDegrees = region.lineAnglesDegrees,
+                rotationDegrees = block.region.rotationDegrees,
+                originalTextColorArgb = block.region.originalTextColorArgb,
+                lineTextColors = sourceLineColors(block.region, layout.lines.size),
+                strokeWidthFactor = block.region.strokeWidthFactor,
+                lettering = block.region.lettering,
+                sourceTextSizePx = block.region.originalTextSizePx,
+                lineRotationsDegrees = block.region.lineAnglesDegrees,
             )
         }
-        return items
+    }
+
+    /** One region's layout, kept with the text it was laid from and its place on the page. */
+    private data class PlannedBlock(
+        val region: TextRegion,
+        val text: String,
+        val layout: com.manhwatranslate.core.layout.TextLayout,
+        /** Index into the page's placed rects, when this block occupies one. */
+        val placedIndex: Int?,
+    )
+
+    /** The area the drawn block covers, the same measure the placed list keeps for deconfliction. */
+    private fun placedRectOf(layout: com.manhwatranslate.core.layout.TextLayout): RectI =
+        layout.drawnRect(layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) })
+
+    /**
+     * Regions the splitter cut out of one bubble must read as one block, so every region of a
+     * shared bubble is set at one size: the smallest the group chose, which each block can reach
+     * inside the readable range its own lettering allows — a median or the largest would clamp
+     * against the smaller block's own cap and leave the sizes visibly apart. Re-laid blocks are
+     * placed against everything else on the page again, so a block that moves never lands on a
+     * neighbour.
+     */
+    private fun harmoniseSizes(
+        blocks: MutableList<PlannedBlock>,
+        placed: MutableList<RectI>,
+        cleaned: ArgbImage,
+        options: PipelineOptions,
+        pageLetteringPx: Float?,
+    ) {
+        val groups = ArrayList<MutableList<Int>>()
+        for (index in blocks.indices) {
+            val group = groups.firstOrNull { members ->
+                members.any { other ->
+                    containersShare(blocks[index].layout.container, blocks[other].layout.container)
+                }
+            } ?: mutableListOf<Int>().also { groups += it }
+            group += index
+        }
+        for (group in groups) {
+            if (group.size < 2) continue
+            val common = group.minOf { blocks[it].layout.textSizePx }
+            for (index in group) {
+                val block = blocks[index]
+                if (kotlin.math.abs(block.layout.textSizePx - common) <= SIZE_MATCH_TOLERANCE_PX) continue
+                val avoid = if (block.region.rotationDegrees == 0f) {
+                    placed.filterIndexed { position, _ -> position != block.placedIndex }
+                } else {
+                    emptyList()
+                }
+                val relaid = layoutFor(
+                    region = block.region,
+                    text = block.text,
+                    options = options,
+                    cleaned = cleaned,
+                    pageLetteringPx = pageLetteringPx,
+                    avoid = avoid,
+                    pinnedSizePx = common,
+                )
+                if (block.placedIndex != null && relaid.lines.isNotEmpty()) {
+                    placed[block.placedIndex] = placedRectOf(relaid)
+                }
+                blocks[index] = block.copy(layout = relaid)
+            }
+        }
+    }
+
+    /**
+     * True when two interiors sit in one bubble: either they cover mostly the same rows, or they
+     * tile it — the interior the analyzer fits is centred on each region's own lettering, so the
+     * regions of one bubble come out as adjoining slices of it rather than as one shared box.
+     */
+    private fun containersShare(
+        first: com.manhwatranslate.core.layout.TextContainer?,
+        second: com.manhwatranslate.core.layout.TextContainer?,
+    ): Boolean {
+        if (first == null || second == null) return false
+        val a = first.bounds
+        val b = second.bounds
+        val left = maxOf(a.left, b.left)
+        val right = minOf(a.right, b.right)
+        val horizontal = (right - left).toFloat()
+        val narrower = minOf(a.width, b.width).toFloat()
+        if (horizontal <= 0f || narrower <= 0f || horizontal / narrower < SHARED_BUBBLE_SHARE) return false
+        val gap = maxOf(a.top - b.bottom, b.top - a.bottom).toFloat()
+        if (gap <= TILED_GAP_PX) return true
+        val top = maxOf(a.top, b.top)
+        val bottom = minOf(a.bottom, b.bottom)
+        if (bottom <= top) return false
+        val shared = (bottom - top).toFloat() * horizontal
+        val smallest = minOf(a.area, b.area).toFloat()
+        return shared >= smallest * SHARED_BUBBLE_SHARE
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
