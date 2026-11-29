@@ -283,27 +283,69 @@ class TextEraser(
         return Colors.opaque((r / count).roundToInt(), (g / count).roundToInt(), (b / count).roundToInt())
     }
 
-    /** Pixel-to-pixel variation of the clean paper just outside the mask. */
+    /** Pixel-to-pixel variation of the clean paper in the ring just outside the mask. */
     private fun ringGrain(target: ArgbImage, mask: TextMask): Float {
+        val distance = ringDistance(mask, RING_FAR + 1)
         var sum = 0f
         var count = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
-                if (mask.at(x, y)) continue
-                if (!nearMask(mask, x, y, mask.width, mask.height, RING_FAR)) continue
-                if (nearMask(mask, x, y, mask.width, mask.height, RING_NEAR)) continue
+                val d = distance[y * mask.width + x]
+                if (d < RING_NEAR + 1 || d > RING_FAR) continue
                 val here = target.get(mask.left + x, mask.top + y)
-                if (x + 1 < mask.width && !mask.at(x + 1, y)) {
-                    sum += Colors.distance(here, target.get(mask.left + x + 1, mask.top + y))
-                    count++
+                if (x + 1 < mask.width) {
+                    val next = distance[y * mask.width + x + 1]
+                    if (next >= RING_NEAR + 1 && next <= RING_FAR) {
+                        sum += Colors.distance(here, target.get(mask.left + x + 1, mask.top + y))
+                        count++
+                    }
                 }
-                if (y + 1 < mask.height && !mask.at(x, y + 1)) {
-                    sum += Colors.distance(here, target.get(mask.left + x, mask.top + y + 1))
-                    count++
+                if (y + 1 < mask.height) {
+                    val next = distance[(y + 1) * mask.width + x]
+                    if (next >= RING_NEAR + 1 && next <= RING_FAR) {
+                        sum += Colors.distance(here, target.get(mask.left + x, mask.top + y + 1))
+                        count++
+                    }
                 }
             }
         }
         return if (count > 0) sum / count else 0f
+    }
+
+    /**
+     * City-block distance from every pixel of the mask's box to the nearest masked pixel, saturated
+     * at [limit]. One separable pass each way, so measuring a ring costs the box rather than the box
+     * times a window.
+     */
+    private fun ringDistance(mask: TextMask, limit: Int): IntArray {
+        val width = mask.width
+        val height = mask.height
+        val distance = IntArray(width * height) { limit }
+        for (index in mask.data.indices) {
+            if (mask.data[index].toInt() != 0) distance[index] = 0
+        }
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 1 until width) {
+                val previous = distance[row + x - 1] + 1
+                if (previous < distance[row + x]) distance[row + x] = previous
+            }
+            for (x in width - 2 downTo 0) {
+                val next = distance[row + x + 1] + 1
+                if (next < distance[row + x]) distance[row + x] = next
+            }
+        }
+        for (x in 0 until width) {
+            for (y in 1 until height) {
+                val previous = distance[(y - 1) * width + x] + 1
+                if (previous < distance[y * width + x]) distance[y * width + x] = previous
+            }
+            for (y in height - 2 downTo 0) {
+                val next = distance[(y + 1) * width + x] + 1
+                if (next < distance[y * width + x]) distance[y * width + x] = next
+            }
+        }
+        return distance
     }
 
     private fun eraseSolid(target: ArgbImage, mask: TextMask, surface: BackgroundSurface?): Int {
