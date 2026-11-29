@@ -77,20 +77,27 @@ class AppContainer(context: Context) {
     val colorizeModelStore = com.manhwatranslate.vision.ColorizeModelStore(appContext)
 
     /**
-     * The colorization graph, once it is on the device. It is never downloaded from a page render:
-     * a page that suddenly waits on 66 MB is worse than a page that stays grey, so the store is
-     * asked for the cached file only and a missing graph simply leaves colorize out.
+     * The colorization graph, unpacked from the APK's assets in the background at startup.
+     *
+     * The graph ships inside the app, so there is nothing to download and nothing to ask the user
+     * for: the store copies it out of `assets/onnx/colorizer-fp16.onnx` once per install, and every
+     * grayscale page after that is coloured with no prompt and no setting. A page rendered while the
+     * copy is still running stays grey, and a copy that fails to verify leaves colorize out rather
+     * than failing the page.
      */
-    private val colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? by lazy {
-        colorizeModelStore.cached()?.let { file ->
-            runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
-        }
-    }
+    @Volatile
+    private var colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null
     val onnxNmtModelStore = OnnxNmtModelStore(appContext)
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
 
     init {
+        appScope.launch {
+            val file = colorizeModelStore.ensure() ?: return@launch
+            colorizeModel = runCatching {
+                com.manhwatranslate.vision.OnnxColorizerModel(file)
+            }.getOrNull()
+        }
         // The reader can pick any face from the bundled pack; load it once so a page never
         // redraws with a different lettering than the one chosen in the settings.
         appScope.launch {
