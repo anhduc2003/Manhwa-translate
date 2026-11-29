@@ -249,7 +249,9 @@ class WebImageBridge(
             } catch (error: OutOfMemoryError) {
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
                 onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
-            } catch (error: Exception) {
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
                 val reason = error.message ?: "lỗi dịch ảnh"
                 android.util.Log.d("WebImageBridge", "lỗi ảnh ${image.index}: ${image.src} — $reason")
                 reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"

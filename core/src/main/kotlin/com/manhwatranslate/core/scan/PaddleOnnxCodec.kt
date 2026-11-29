@@ -203,6 +203,19 @@ object PaddleOnnxCodec {
      * (`one token per line`) and bundled JSON `{"charDict":[...]}` dictionaries
      * (`tiny_rec_dict.json` / `small_rec_dict.json`).
      */
+    /**
+     * Whether a character table can drive a CTC head with [classes] outputs. The head carries the
+     * blank class, and a PP-OCR model trained with `use_space_char` adds the space class, so a
+     * matching table is one to four entries shorter than the model's classes — the wider end leaves
+     * room for a table that also lists the blank and the space itself. A table that disagrees
+     * decodes every step against the wrong character, which reads as a model that does not work.
+     */
+    fun dictionaryFits(dictSize: Int, classes: Int): Boolean =
+        classes <= 0 || (classes - dictSize) in MIN_CTC_EXTRA_CLASSES..MAX_CTC_EXTRA_CLASSES
+
+    private const val MIN_CTC_EXTRA_CLASSES = 1
+    private const val MAX_CTC_EXTRA_CLASSES = 4
+
     fun parseDictionary(raw: String): List<String> {
         val trimmed = raw.trimStart()
         if (trimmed.startsWith("{")) {
