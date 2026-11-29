@@ -138,6 +138,33 @@ class TranslationPipelineTest {
     }
 
     @Test
+    fun `a low-confidence region is read again from its own crop`() {
+        val note = RectI(340, 320, 620, 360)
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                val local = RectI(note.left - tile.rect.left, note.top - tile.rect.top, note.right - tile.rect.left, note.bottom - tile.rect.top)
+                val fromCrop = tile.rect.width < 900
+                val text = if (fromCrop) "I SURPRISED YOU" else "OSDINS"
+                val confidence = if (fromCrop) 0.95f else 0.5f
+                return listOf(
+                    TextRegion(
+                        id = 0,
+                        box = local,
+                        lines = listOf(TextLine(local, text)),
+                        text = text,
+                        script = SourceScript.LATIN,
+                        confidence = confidence,
+                    ),
+                )
+            }
+        }
+        val result = runBlocking {
+            pipeline(ocr).process(grainyBubble(), PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 900))
+        }
+        assertEquals(listOf("I SURPRISED YOU"), result.regions.map { it.text })
+    }
+
+    @Test
     fun `tilted passes run only on tiles the detector finds lettering in`() {
         val widths = ArrayList<Int>()
         val ocr = object : TileRecognizer {

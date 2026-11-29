@@ -87,6 +87,9 @@ data class PipelineOptions(
  */
 private const val ORIGINAL_SIZE_ALLOWANCE = 1.15f
 
+private const val LOW_CONFIDENCE = 0.7f
+private const val REREAD_MIN_PADDING = 8
+
 /**
  * How far a bubble's size may be pulled toward the page's typical size. Bubbles of similar
  * lettering end up the same size, but a whisper or a shout keeps its own scale.
@@ -762,7 +765,8 @@ class TranslationPipeline(
         } else {
             refined
         }
-        val split = RegionSplitter.split(page, RegionGrouper.group(page, withMissed, grouperOptions), splitterOptions)
+        val reread = rereadLowConfidence(page, withMissed, options)
+        val split = RegionSplitter.split(page, RegionGrouper.group(page, reread, grouperOptions), splitterOptions)
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
@@ -776,6 +780,34 @@ class TranslationPipeline(
             ),
         )
         return grouped
+    }
+
+    /**
+     * Reads again, from a padded crop of its own box, every region the first pass was unsure of.
+     * Read on the whole tile, small italic notes come back as garbage; on their own crop the same
+     * lettering reads correctly. The re-read replaces the region only when it is more confident.
+     */
+    private suspend fun rereadLowConfidence(
+        page: ArgbImage,
+        regions: List<TextRegion>,
+        options: PipelineOptions,
+    ): List<TextRegion> = regions.map { region ->
+        val confidence = region.confidence ?: return@map region
+        if (confidence >= LOW_CONFIDENCE) return@map region
+        val padding = maxOf(REREAD_MIN_PADDING, region.box.height / 2)
+        val rect = region.box.expanded(padding).clamped(page.width, page.height) ?: return@map region
+        val tile = ImageTile(index = 0, rect = rect, image = page.crop(rect))
+        val reread = try {
+            activeRecognizer.recognize(tile, scriptFor(options))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            return@map region
+        }
+        val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
+            ?: return@map region
+        if ((best.confidence ?: 0f) <= confidence) return@map region
+        best.translated(rect.left, rect.top).copy(id = region.id)
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
