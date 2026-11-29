@@ -38,6 +38,8 @@ data class EditorUiState(
     val busy: Boolean = false,
     val busyLabel: String = "",
     val message: String? = null,
+    /** The face the current settings put on the page, named in the header. */
+    val faceLabel: String = "",
 )
 
 sealed interface EditorEvent {
@@ -86,6 +88,7 @@ class EditorViewModel(
                 _state.value = _state.value.copy(
                     loading = false,
                     page = page,
+                    faceLabel = faceLabelFor(settings),
                     groupPages = container.projectStore.groupOf(page.groupId),
                     image = result.toImageBitmap(),
                     imageVersion = _state.value.imageVersion + 1,
