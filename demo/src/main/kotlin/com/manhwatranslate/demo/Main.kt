@@ -96,9 +96,15 @@ fun main(args: Array<String>) {
         beforeTotal += before
         afterTotal += after
         val percent = if (before == 0) 0f else after * 100f / before
-        println("  #${region.id} ${region.box} mực ${before} -> ${after} (${"%.1f".format(percent)}%)")
+        val page = result.pagePixelsInMask[region.id] ?: 0
+        println(
+            "  #${region.id} ${region.box} mực ${before} -> ${after} (${"%.1f".format(percent)}%)" +
+                "  giấy nền còn trong mặt nạ $page",
+        )
     }
     println("Tổng mực trong khung chữ: $beforeTotal -> $afterTotal")
+    val pageTotal = result.pagePixelsInMask.values.sum()
+    println("Giấy nền bị mặt nạ phủ lên (đã trừ khỏi mặt nạ): $pageTotal px ở ${result.pagePixelsInMask.size} vùng")
 
     println()
     println("Chữ đã đặt vào bong bóng:")

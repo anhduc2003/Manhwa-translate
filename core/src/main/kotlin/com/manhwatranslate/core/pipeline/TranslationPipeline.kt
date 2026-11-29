@@ -169,6 +169,7 @@ class TranslationPipeline(
         val regions: List<TextRegion>,
         val skipped: List<TextRegion>,
         val cleaned: ArgbImage,
+        val pagePixelsInMask: Map<Int, Int> = emptyMap(),
     )
 
     /**
@@ -284,6 +285,7 @@ class TranslationPipeline(
         val skipped = ArrayList<TextRegion>()
         val warnings = ArrayList<String>()
         val works = ArrayList<BandWork>()
+        val pagePixelsInMask = LinkedHashMap<Int, Int>()
         var nextId = 0
 
         bands.forEachIndexed { index, band ->
@@ -310,6 +312,11 @@ class TranslationPipeline(
             val prepared = prepare(slice, detected, options, warnings)
             cleaned.blit(prepared.cleaned.crop(RectI(0, coreTop, page.width, coreBottom)), 0, band.first)
             val numbered = prepared.regions.map { it.copy(id = nextId++) }
+            // Bands renumber their regions, so the page-level report carries the ids the caller sees.
+            val renumbered = prepared.regions.mapIndexed { index, region -> region.id to numbered[index].id }.toMap()
+            for ((oldId, count) in prepared.pagePixelsInMask) {
+                renumbered[oldId]?.let { pagePixelsInMask[it] = count }
+            }
             works += BandWork(band, contextTop, contextBottom, numbered, prepared.skipped)
             regions += numbered.map { it.translated(0, contextTop) }
             skipped += prepared.skipped.map { it.translated(0, contextTop) }
@@ -331,6 +338,7 @@ class TranslationPipeline(
                 skipped = skipped,
                 warnings = warnings.distinct(),
                 elapsedMillis = System.currentTimeMillis() - started,
+                pagePixelsInMask = pagePixelsInMask,
             )
         }
 
@@ -386,6 +394,7 @@ class TranslationPipeline(
             skipped = skipped,
             warnings = warnings.distinct(),
             elapsedMillis = System.currentTimeMillis() - started,
+            pagePixelsInMask = pagePixelsInMask,
         )
     }
 
@@ -496,6 +505,7 @@ class TranslationPipeline(
             skipped = prepared.skipped,
             warnings = warnings,
             elapsedMillis = System.currentTimeMillis() - started,
+            pagePixelsInMask = prepared.pagePixelsInMask,
         )
     }
 
@@ -1060,8 +1070,10 @@ class TranslationPipeline(
             filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
+        val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
             val mask = maskBuilder.build(page, region)
+            if (mask != null && mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
             val lettering = mask?.let { estimateLettering(page, region, it, options) }
             val updated = region.copy(
                 lines = if (mask != null) {
@@ -1091,7 +1103,7 @@ class TranslationPipeline(
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
         }
         applyColorize(working, measured, warnings, options.render)
-        return PreparedPage(measured, skipped, working)
+        return PreparedPage(measured, skipped, working, pagePixels)
     }
 
     /**

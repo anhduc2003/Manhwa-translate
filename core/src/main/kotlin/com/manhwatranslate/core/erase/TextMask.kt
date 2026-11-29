@@ -23,6 +23,15 @@ class TextMask(
     /** Every ink colour measured in the region, primary first: black, white and a caption colour. */
     val inkColours: List<Int> = emptyList(),
     /**
+     * Page paper the mask still covers inside a page plate.
+     *
+     * Non-zero means the mask is asking the fill to paint page with the region's paper — the caption
+     * that went dark over its own page. It is reported rather than fixed: the builder already takes
+     * that page out, and what is left here is what its plate test declined to touch, so a page that
+     * reports anything above a few pixels is one to look at.
+     */
+    val pagePixelsInMask: Int = 0,
+    /**
      * The container the lettering sits in, when the region has one: the outline that must never be
      * painted over and the area it encloses. Share [left]/[top] with this mask.
      */
