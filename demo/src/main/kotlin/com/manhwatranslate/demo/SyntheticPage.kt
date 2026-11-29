@@ -125,6 +125,8 @@ class SyntheticPage(private val measurer: AwtTextMeasurer) {
             )
         }
 
+        texts += styledTitle(graphics, RectI(470, 1000, 930, 1185), "Fallen King", 58f, withText)
+
         graphics.dispose()
         return Page(image, texts)
     }
@@ -206,6 +208,58 @@ class SyntheticPage(private val measurer: AwtTextMeasurer) {
         val inner = bounds.expanded(-30)
         val textLines = drawTextLines(graphics, inner, lines, fontSize, Color(0xF4, 0xF4, 0xF4), 1.2f, withText)
         return groundTruth(textLines, inverted = true)
+    }
+
+    /**
+     * A chapter title the way manhwa draws them: ink that runs through a gradient, a hard outline
+     * and a shadow thrown to one side. It exists so the style measurement is exercised end to end.
+     */
+    private fun styledTitle(
+        graphics: Graphics2D,
+        bounds: RectI,
+        text: String,
+        fontSize: Float,
+        withText: Boolean,
+    ): GroundTruthText {
+        val font = measurer.font(fontSize, bold = true)
+        graphics.font = font
+        val metrics = font.getLineMetrics(text, graphics.fontRenderContext)
+        val width = measurer.measureWidth(text, fontSize, BoldFont)
+        val left = bounds.centerX - width / 2f
+        val baseline = bounds.centerY + (metrics.ascent - metrics.descent) / 2f
+        val line = TextLine(
+            box = RectI(
+                left.toInt(),
+                (baseline - metrics.ascent).toInt(),
+                (left + width).toInt() + 1,
+                (baseline + metrics.descent).toInt(),
+            ),
+            text = text,
+        )
+        if (!withText) return groundTruth(listOf(line), inverted = true)
+
+        val shape = font.createGlyphVector(graphics.fontRenderContext, text).getOutline(left, baseline)
+        val offset = fontSize * 0.11f
+        val cast = java.awt.geom.AffineTransform
+            .getTranslateInstance(offset.toDouble(), offset.toDouble())
+            .createTransformedShape(shape)
+        graphics.color = Color(0x2B, 0x2B, 0x33, 34)
+        for (step in 6 downTo 1) {
+            graphics.stroke = BasicStroke(step * 2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            graphics.draw(cast)
+        }
+        graphics.color = Color(0x2B, 0x2B, 0x33, 120)
+        graphics.fill(cast)
+
+        graphics.color = Color(0x10, 0x10, 0x14)
+        graphics.stroke = BasicStroke(fontSize * 0.055f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        graphics.draw(shape)
+        graphics.paint = GradientPaint(
+            0f, baseline - metrics.ascent, Color(0xFF, 0xE2, 0x8A),
+            0f, baseline + metrics.descent, Color(0xFF, 0x7A, 0x2E),
+        )
+        graphics.fill(shape)
+        return groundTruth(listOf(line), inverted = true)
     }
 
     private fun soundEffect(graphics: Graphics2D, bounds: RectI, text: String, withText: Boolean): GroundTruthText {

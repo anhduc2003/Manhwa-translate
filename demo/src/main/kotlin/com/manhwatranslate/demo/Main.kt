@@ -4,11 +4,14 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.InkGradient
 import com.manhwatranslate.core.layout.LetteringMetrics
+import com.manhwatranslate.core.layout.ShadowStyle
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TranslationPipeline
+import com.manhwatranslate.core.render.RenderPalette
 import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.runBlocking
@@ -64,6 +67,11 @@ fun main(args: Array<String>) {
     writePng(result.cleanedImage, sfx, "08-sfx-erased.png", outputDir)
     writePng(result.image, sfx, "09-sfx-after.png", outputDir)
 
+    val title = RectI(440, 1040, 960, 1145)
+    writePng(source, title, "10-title-before.png", outputDir)
+    writePng(result.cleanedImage, title, "11-title-erased.png", outputDir)
+    writePng(result.image, title, "12-title-after.png", outputDir)
+
     println()
     println("Vùng chữ: ${result.regions.size}")
     result.regions.forEach { region ->
@@ -103,6 +111,12 @@ fun main(args: Array<String>) {
     var overflowTotal = 0
     var raggedTotal = 0f
     var sizeTotal = 0f
+    var errorTotal = 0f
+    var gradients = 0
+    var styledTotal = 0
+    var fallbackTotal = 0
+    val pageLetteringPx = result.regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
+        .let { if (it.isEmpty()) null else it[it.size / 2] }
     for ((index, stat) in stats.withIndex()) {
         val region = result.regions.getOrNull(index)
         overflowTotal += stat.overflows
@@ -114,14 +128,63 @@ fun main(args: Array<String>) {
                 "cỡ ${"%.1f".format(stat.textSizePx)}px, ${stat.lineCount} dòng, " +
                 "lệch ${"%.2f".format(stat.raggedness)}",
         )
+        if (region == null) continue
+        val layout = layouts[index]
+        val palette = RenderPalette.forBlock(
+            result.cleanedImage,
+            layout,
+            options.render,
+            if (region.lines.any { it.originalTextColorArgb != 0 }) 0 else region.originalTextColorArgb,
+            region.lettering,
+        )
+        // What the source had, what the palette decided to draw with it, and what actually landed
+        // on the page — three different things, and only the middle one is a choice.
+        val painted = LetteringMetrics.drawnInk(result.cleanedImage, result.image, layout, measurer)
+        val sourceStops = region.lettering?.gradient?.stops?.map { it.argb }
+            ?: listOfNotNull((region.lettering?.ink ?: region.originalTextColorArgb).takeIf { it != 0 })
+        val chosenStops = palette.gradient?.stops?.map { it.argb } ?: listOfNotNull(palette.text.takeIf { it != 0 })
+        val error = if (sourceStops.size == chosenStops.size) {
+            sourceStops.zip(chosenStops).maxOf { (source, chosen) -> Colors.distance(source, chosen) }
+        } else {
+            val chosen = palette.gradient?.meanArgb ?: palette.text
+            Colors.distance(sourceStops.firstOrNull() ?: 0, chosen)
+        }
+        errorTotal += error
+        styledTotal++
+        if (palette.gradient != null) gradients++
+        if (palette.fellBackToAutoContrast) fallbackTotal++
+        println(
+            "      màu ${stops(region.lettering?.gradient) ?: hex(sourceStops.firstOrNull() ?: 0)}" +
+                " → ${stops(palette.gradient) ?: hex(palette.text)} lệch ${"%.0f".format(error)}, " +
+                "viền ${if (palette.measuredOutline == 0) "—" else hex(palette.measuredOutline)} → ${hex(palette.stroke)}, " +
+                "bóng ${shadowText(region.lettering?.shadow)}, vẽ ${hex(painted)}" +
+                if (palette.fellBackToAutoContrast) ", phải đổi vì không đọc được" else "",
+        )
     }
     val count = stats.size.coerceAtLeast(1)
     println(
         "Tổng: tràn $overflowTotal, lệch trung bình ${"%.3f".format(raggedTotal / count)}, " +
             "cỡ trung bình ${"%.1f".format(sizeTotal / count)}px",
     )
+    println(
+        "Màu: sai lệch trung bình ${"%.0f".format(errorTotal / styledTotal.coerceAtLeast(1))}, " +
+            "$gradients/${styledTotal.coerceAtLeast(1)} khối có dốc màu, " +
+            "$fallbackTotal khối phải dùng màu an toàn",
+    )
     println("Ảnh đã ghi vào ${outputDir.absolutePath}")
 }
+
+private fun shadowText(shadow: ShadowStyle?): String = if (shadow == null) {
+    "—"
+} else {
+    "%+,.0fx%+,.0f mờ %.0f %s".format(shadow.offsetX, shadow.offsetY, shadow.spreadPx, hex(shadow.argb))
+}
+
+private fun stops(gradient: InkGradient?): String? =
+    gradient?.stops?.joinToString("-") { hex(it.argb) }
+
+private fun hex(argb: Int): String =
+    if (argb == 0) "—" else "#%06X".format(argb and 0xFFFFFF)
 
 private fun writePng(image: ArgbImage, rect: RectI, name: String, dir: File) {
     val crop = image.crop(rect)

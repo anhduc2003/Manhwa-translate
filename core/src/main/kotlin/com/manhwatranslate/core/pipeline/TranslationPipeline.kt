@@ -17,6 +17,8 @@ import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.LayoutStyle
+import com.manhwatranslate.core.layout.LetteringStyle
+import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
@@ -1004,7 +1006,7 @@ class TranslationPipeline(
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
                 originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
                 strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
-                hasShadow = lettering?.hasShadow,
+                lettering = lettering?.style,
                 lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
             )
             measured += updated
@@ -1059,7 +1061,7 @@ class TranslationPipeline(
         val font: FontSpec,
         val sizePx: Float,
         val strokeWidthFactor: Float,
-        val hasShadow: Boolean,
+        val style: LetteringStyle,
         val lineRotations: List<Float>,
     )
 
@@ -1097,7 +1099,9 @@ class TranslationPipeline(
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
-            hasShadow = SourceLetteringEstimator.hasDropShadow(page, mask),
+            // The style is measured over the text itself, not over the whole erased box: the
+            // bubble's own border and tail are artwork, not lettering.
+            style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
             lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
         )
     }
@@ -1154,7 +1158,7 @@ class TranslationPipeline(
                 originalTextColorArgb = region.originalTextColorArgb,
                 lineTextColors = sourceLineColors(region, layout.lines.size),
                 strokeWidthFactor = region.strokeWidthFactor,
-                shadowEnabled = region.hasShadow,
+                lettering = region.lettering,
                 lineRotationsDegrees = region.lineAnglesDegrees,
             )
         }

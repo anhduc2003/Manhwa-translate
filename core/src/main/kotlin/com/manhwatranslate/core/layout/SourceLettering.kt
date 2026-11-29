@@ -3,18 +3,15 @@ package com.manhwatranslate.core.layout
 import com.manhwatranslate.core.erase.InkMetrics
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.geometry.RectI
-import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.TextRegion
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.sqrt
 
-/** What the artwork says about how its lettering was drawn. */
+/** What the artwork says about how its lettering was framed: its weight and its per-line tilt. */
 data class SourceLetteringStyle(
     /** Outline thickness as a share of the drawn text size. */
     val strokeWidthFactor: Float,
-    val hasShadow: Boolean,
     /** Rotation of each line around its own centre, in the block's own frame. */
     val lineRotationsDegrees: List<Float>,
 )
@@ -36,12 +33,6 @@ object SourceLetteringEstimator {
     private const val MAX_STROKE_FACTOR = 0.10f
     private const val MAX_BIASED_FACTOR = 0.16f
 
-    /** A second ink under this share of the letter pixels is JPEG noise, not a shadow. */
-    private const val MIN_SECONDARY_SHARE = 0.08f
-
-    /** A shadow sits down and to the right of the glyph it belongs to. */
-    private const val MIN_SHADOW_OFFSET_PX = 1.2f
-
     /** Below this the angle is measurement noise on level lettering, not a slant. */
     private const val MIN_LINE_ANGLE_DEGREES = 1.5f
     private const val MAX_LINE_ANGLE_DEGREES = 15f
@@ -58,44 +49,6 @@ object SourceLetteringEstimator {
         val measured = (metrics.strokeWidthPx / (2f * estimatedSizePx)).coerceIn(MIN_STROKE_FACTOR, MAX_STROKE_FACTOR)
         val bias = if (styleFactor > 0f) styleFactor / DEFAULT_STROKE_FACTOR else 1f
         return (measured * bias).coerceIn(0f, MAX_BIASED_FACTOR)
-    }
-
-    /**
-     * True when the original lettering carried a drop shadow: a second ink covering a real share
-     * of the letters whose centre of mass sits down and to the right of the first one. An outline
-     * drawn evenly around the glyphs has no offset and is not a shadow.
-     */
-    fun hasDropShadow(page: ArgbImage, mask: TextMask): Boolean {
-        val secondary = mask.secondaryInkArgb
-        if (secondary == 0 || mask.inkArgb == 0) return false
-        var primaryCount = 0
-        var secondaryCount = 0
-        var primaryX = 0.0
-        var primaryY = 0.0
-        var secondaryX = 0.0
-        var secondaryY = 0.0
-        for (y in 0 until mask.height) {
-            for (x in 0 until mask.width) {
-                if (!mask.at(x, y)) continue
-                val pixel = page.get(mask.left + x, mask.top + y)
-                if (Colors.distance(pixel, secondary) < Colors.distance(pixel, mask.inkArgb)) {
-                    secondaryCount++
-                    secondaryX += x
-                    secondaryY += y
-                } else {
-                    primaryCount++
-                    primaryX += x
-                    primaryY += y
-                }
-            }
-        }
-        val total = primaryCount + secondaryCount
-        if (primaryCount == 0 || secondaryCount < total * MIN_SECONDARY_SHARE) return false
-        val dx = (secondaryX / secondaryCount - primaryX / primaryCount)
-        val dy = (secondaryY / secondaryCount - primaryY / primaryCount)
-        return dx > MIN_SHADOW_OFFSET_PX * 0.5f &&
-            dy > MIN_SHADOW_OFFSET_PX * 0.5f &&
-            sqrt(dx * dx + dy * dy) > MIN_SHADOW_OFFSET_PX
     }
 
     /**

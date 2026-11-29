@@ -3,6 +3,7 @@ package com.manhwatranslate.core.render
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
+import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.TextLayout
 
 /** How translated text is drawn. */
@@ -39,8 +40,8 @@ data class RenderItem(
      * style's own value, which is what a caller that has not measured anything gets.
      */
     val strokeWidthFactor: Float = 0f,
-    /** Drop shadow measured on the source lettering; null keeps the style's own setting. */
-    val shadowEnabled: Boolean? = null,
+    /** How the source lettering was drawn; null keeps the style's own defaults. */
+    val lettering: LetteringStyle? = null,
     /** Rotation each line adds on top of [rotationDegrees], measured from its own source line. */
     val lineRotationsDegrees: List<Float> = emptyList(),
 )
