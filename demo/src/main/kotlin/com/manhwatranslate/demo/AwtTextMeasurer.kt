@@ -61,9 +61,14 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
     fun font(sizePx: Float, bold: Boolean): Font =
         font(sizePx, FontSpec(weight = if (bold) FontWeightLevel.BOLD else FontWeightLevel.REGULAR))
 
+    /**
+     * Advance width, matching what `Paint.measureText` gives on Android. The visual bounds of a
+     * line drop its side bearings and count a space as nothing, which would make the layout think
+     * a line is narrower than it draws.
+     */
     override fun measureWidth(text: String, sizePx: Float, font: FontSpec): Float {
         if (text.isEmpty()) return 0f
-        return TextLayout(text, font(sizePx, font), context).bounds.width.toFloat()
+        return font(sizePx, font).getStringBounds(text, context).width.toFloat()
     }
 
     override fun lineHeight(sizePx: Float, font: FontSpec): Float {
@@ -82,7 +87,7 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
         val awtFont = font(sizePx, font)
         while (low <= high) {
             val mid = (low + high) / 2
-            val width = TextLayout(text.substring(0, mid), awtFont, context).bounds.width.toFloat()
+            val width = awtFont.getStringBounds(text.substring(0, mid), context).width.toFloat()
             if (width <= maxWidth) {
                 best = mid
                 low = mid + 1
