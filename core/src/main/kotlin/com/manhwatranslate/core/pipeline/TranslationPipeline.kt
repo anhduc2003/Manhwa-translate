@@ -530,7 +530,25 @@ class TranslationPipeline(
         regions: List<TextRegion>,
         translations: List<RegionTranslation>,
         options: PipelineOptions,
-    ): ArgbImage = compose(cleaned, regions, translations, options) {}
+    ): ArgbImage = render(cleaned, regions, translations, options).image
+
+    /**
+     * The drawn page and the face every block on it was set in, from one layout pass.
+     *
+     * The image is what [recompose] returns; the faces are the same decision the compositor drew
+     * with, keyed by region id, so a report can say which face a page came out in without
+     * re-deriving the layout or guessing from the settings.
+     */
+    fun render(
+        cleaned: ArgbImage,
+        regions: List<TextRegion>,
+        translations: List<RegionTranslation>,
+        options: PipelineOptions,
+    ): PageRender {
+        val faces = LinkedHashMap<Int, String?>()
+        val items = planItems(cleaned, regions, translations, options, faces)
+        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces)
+    }
 
     fun layoutFor(
         region: TextRegion,
@@ -591,11 +609,12 @@ class TranslationPipeline(
             preferredSizePx = measuredSize ?: 0f,
             capBandCenterYPx = capBandCenterY(region),
         )
-        return if (container != null) {
+        val layout = if (container != null) {
             layoutEngine.layout(drawable, container, layoutStyle)
         } else {
             layoutEngine.layout(drawable, expanded, layoutStyle)
         }
+        return layout.copy(facePath = face)
     }
 
     /**
@@ -1200,6 +1219,12 @@ class TranslationPipeline(
         return compositor.compose(cleaned.copy(), items)
     }
 
+    /** The drawn page and the face each block was set in, keyed by region id. */
+    data class PageRender(
+        val image: ArgbImage,
+        val faces: Map<Int, String?>,
+    )
+
     /**
      * The blocks the pipeline draws for this page, in the same order and with the same measured
      * sizes [compose] uses. Reports and previews read this instead of re-deriving the layout.
@@ -1217,6 +1242,7 @@ class TranslationPipeline(
         regions: List<TextRegion>,
         translations: List<RegionTranslation>,
         options: PipelineOptions,
+        faces: MutableMap<Int, String?>? = null,
     ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
@@ -1233,6 +1259,7 @@ class TranslationPipeline(
             }
             if (text.isBlank()) continue
             val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
+            faces?.put(region.id, layout.facePath)
             items += RenderItem(
                 layout = layout,
                 style = options.render,

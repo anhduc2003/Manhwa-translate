@@ -9,9 +9,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
+import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
@@ -84,13 +86,13 @@ class EditorViewModel(
             loaded.onSuccess { cleanedImage ->
                 cleaned = cleanedImage
                 val result = composeResult(page, cleanedImage)
-                composed = result
+                composed = result.image
                 _state.value = _state.value.copy(
                     loading = false,
                     page = page,
-                    faceLabel = faceLabelFor(settings),
+                    faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
                     groupPages = container.projectStore.groupOf(page.groupId),
-                    image = result.toImageBitmap(),
+                    image = result.image.toImageBitmap(),
                     imageVersion = _state.value.imageVersion + 1,
                     showOriginal = false,
                 )
@@ -103,8 +105,8 @@ class EditorViewModel(
         }
     }
 
-    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): ArgbImage =
-        container.engine.recompose(
+    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): TranslationPipeline.PageRender =
+        container.engine.render(
             cleaned = cleanedImage,
             regions = page.regions,
             translations = page.translations,
@@ -259,9 +261,10 @@ class EditorViewModel(
         val cleanedImage = cleaned ?: return
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = label)
-            val composedImage = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.Default) {
                 composeResult(page, cleanedImage)
             }
+            val composedImage = result.image
             composed = composedImage
             withContext(Dispatchers.IO) {
                 container.projectStore.updatePage(page, composedImage)
@@ -274,6 +277,7 @@ class EditorViewModel(
             _state.value = _state.value.copy(
                 busy = false,
                 page = page,
+                faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
                 image = display,
                 imageVersion = _state.value.imageVersion + 1,
                 message = null,
