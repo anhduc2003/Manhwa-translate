@@ -72,6 +72,35 @@ class InkStyleTest {
     }
 
     @Test
+    fun `tone and artwork inside an upright line do not make it italic`() {
+        // What a real bubble's mask carries besides the letters: screen tone, shading and the
+        // odd fragment of artwork. None of it may turn an upright line into a leaning one.
+        val width = 140
+        val height = 40
+        val data = mask(width, height)
+        for (row in 0 until height) {
+            val shift = Math.round(row * 0.0f)
+            for (stem in intArrayOf(10, 30, 50, 70, 90)) {
+                for (x in stem + shift until stem + shift + 3) data[row * width + x] = 1
+            }
+        }
+        // Speckle everywhere, plus two solid fragments of artwork in the band.
+        var seed = 12345
+        for (row in 0 until height) {
+            for (x in 0 until width) {
+                seed = seed * 1103515245 + 12345
+                if (((seed ushr 16) and 0x7fff) % 100 < 6) data[row * width + x] = 1
+            }
+        }
+        for (row in 4 until 12) for (x in 110 until 135) data[row * width + x] = 1
+        for (row in 28 until 36) for (x in 5 until 20) data[row * width + x] = 1
+
+        val metrics = InkAnalyzer.analyze(data, width, height)
+
+        assertEquals(0f, metrics.slant, 0.1f, "an upright line with tone read as ${metrics.slant}")
+    }
+
+    @Test
     fun `an empty mask measures nothing`() {
         val metrics = InkAnalyzer.analyze(ByteArray(40 * 20), 40, 20)
 

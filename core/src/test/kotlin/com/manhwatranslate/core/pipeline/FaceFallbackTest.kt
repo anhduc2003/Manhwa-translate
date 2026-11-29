@@ -4,6 +4,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
 import com.manhwatranslate.core.layout.FontFamilyKind
+import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.model.SourceScript
@@ -73,6 +74,25 @@ class FaceFallbackTest {
         val drawn = layout.lines.joinToString(" ")
         assertTrue(drawn.contains("..."), "the ellipsis was not settled on something drawable: $drawn")
         assertFalse(drawn.contains('…'), "the display face cannot draw U+2026 but it was laid out anyway: $drawn")
+    }
+
+    @Test
+    fun `a pinned library face is drawn as picked, whatever the estimator measured`() {
+        // Settings -> font mode Custom plus a library face pins that file on every bubble: the
+        // family becomes CUSTOM, the renderer draws the picked asset, and neither the estimated
+        // family nor the estimated slant chooses anything. A reader who saved such a preference
+        // before this release gets the face they picked, italic file and all, which is exactly the
+        // look a real phone reported. This test pins the bypass so the settings path cannot drift
+        // into the estimator's hands unnoticed.
+        val picked = FontLibrary.faces.first { it.italic }
+        val options = PipelineOptions(
+            render = RenderStyle(fontMode = FontMode.CUSTOM, facePath = picked.assetPath),
+        )
+
+        val layout = pipeline().layoutFor(region(FontFamilyKind.SANS), "Đừng động vào cô ấy", options)
+
+        assertEquals(FontFamilyKind.CUSTOM, layout.font.family)
+        assertTrue(layout.font.tracking >= 0f, "a pinned face was tightened to ${layout.font.tracking}em")
     }
 
     @Test

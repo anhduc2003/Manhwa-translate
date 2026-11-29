@@ -178,6 +178,10 @@ fun main(args: Array<String>) {
             "$gradients/${styledTotal.coerceAtLeast(1)} khối có dốc màu, " +
             "$fallbackTotal khối phải đổi vì không đọc được, $standardTotal khối dùng màu tiêu chuẩn",
     )
+    println()
+    println("Kiểu chữ của từng mặt chữ gốc (em, và khoảng cách chữ app sẽ đặt):")
+    reportFaceAdvances(measurer)
+
     println("Ảnh đã ghi vào ${outputDir.absolutePath}")
 }
 
@@ -210,4 +214,37 @@ private fun inkPixels(image: ArgbImage, rect: RectI): Int {
     values.sort()
     val background = values[values.size / 2]
     return values.count { kotlin.math.abs(it - background) > 60f }
+}
+
+/**
+ * What each bundled face's own advance is, and what tracking the pipeline would apply to it.
+ *
+ * [FontTracking] aims every face at one advance so a page does not read tight in one face and
+ * spaced out in the next; printing the raw number next to the correction is how that target is
+ * kept honest instead of saturating the clamp on every face.
+ */
+private fun reportFaceAdvances(measurer: AwtTextMeasurer) {
+    val probe = "Đừng động vào cô ấy"
+    for (family in com.manhwatranslate.core.layout.FontFamilyKind.entries) {
+        for (weight in listOf(
+            com.manhwatranslate.core.layout.FontWeightLevel.REGULAR,
+            com.manhwatranslate.core.layout.FontWeightLevel.BOLD,
+            com.manhwatranslate.core.layout.FontWeightLevel.BLACK,
+        )) {
+            for (italic in listOf(false, true)) {
+                val spec = com.manhwatranslate.core.layout.FontSpec(family, weight, italic, tracking = 0f)
+                val asset = com.manhwatranslate.core.layout.ManhwaFonts.assetFor(family, weight, italic)
+                    ?: continue
+                val width = measurer.measureWidth(probe, 100f, spec)
+                if (width <= 0f) continue
+                val advance = width / probe.length / 100f
+                val tracking = com.manhwatranslate.core.layout.FontTracking.em(measurer, spec)
+                println(
+                    "  %-10s %-8s %-7s advance=%.3fem tracking=%+.3fem".format(
+                        family, weight, if (italic) "italic" else "upright", advance, tracking,
+                    ),
+                )
+            }
+        }
+    }
 }
