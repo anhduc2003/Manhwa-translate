@@ -67,14 +67,20 @@ class RenderPaletteTest {
             0xFF2E8B57.toInt() to 0xFF2E8B57.toInt(),
             0xFF6A4C93.toInt() to 0xFF6A4C93.toInt(),
             0xFFB03A2E.toInt() to 0xFFB03A2E.toInt(),
-            // Navy dialogue in navy reads as lettering nobody removed.
+            // At the boundary: moderate chroma inside the blue band is the page's own ink, and it
+            // has to go black even though it is a pleasant blue.
             0xFF2B488C.toInt() to standard,
+            0xFF2C569E.toInt() to standard,
             0xFF2C3E8C.toInt() to standard,
-            0xFF1E5FD0.toInt() to standard,
             0xFF3A6EA5.toInt() to standard,
             0xFF7A8FA8.toInt() to standard,
             0xFF404040.toInt() to standard,
             0xFF111111.toInt() to standard,
+            // Moderate chroma just past the band is a purple somebody meant.
+            0xFF6C4A94.toInt() to 0xFF6C4A94.toInt(),
+            0xFF70489A.toInt() to 0xFF70489A.toInt(),
+            // Unmistakable chroma wins over the hue band, so a royal blue stays royal blue.
+            0xFF1E5FD0.toInt() to 0xFF1E5FD0.toInt(),
         )
         for ((source, expected) in table) {
             assertEquals(
@@ -84,6 +90,18 @@ class RenderPaletteTest {
                     "chroma ${Colors.chroma(source)}, hue ${Colors.hueDegrees(source)}",
             )
         }
+    }
+
+    @Test
+    fun `the boundary between page ink and chosen ink is measured, not assumed`() {
+        // The two sides of the decision, named: a blue dark enough to be the page's own lettering
+        // and a purple light enough to be grey-ish but meant. Their chroma is what separates them,
+        // and it sits far apart — 45 against 47 with the hue band between.
+        assertTrue(Colors.chroma(0xFF2C569E.toInt()) < 50f, "the borderline blue is moderate chroma")
+        assertTrue(Colors.chroma(0xFF1E5FD0.toInt()) > 60f, "the royal blue is unmistakable chroma")
+        assertEquals(RenderStyle().textColor, inkFor(0xFF2C569E.toInt()))
+        assertEquals(0xFF1E5FD0.toInt(), inkFor(0xFF1E5FD0.toInt()))
+        assertEquals(0xFF6C4A94.toInt(), inkFor(0xFF6C4A94.toInt()))
     }
 
     @Test

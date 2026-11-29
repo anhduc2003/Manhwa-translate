@@ -58,9 +58,19 @@ object RenderPalette {
     private const val MIN_INK_CHROMA = 35f
 
     /**
+     * Past this chroma the colour is unmistakable whatever its hue — a royal blue at 68 is a choice
+     * to letter in blue, while navy at 43 is the page's own ink. The veto only has to cover the
+     * moderate range, which is where grey-blue and navy sit.
+     */
+    private const val SURE_INK_CHROMA = 55f
+
+    /**
      * Lab hues, in degrees, that read as the source's blue rather than as a chosen colour: navy,
      * indigo and steel blue land at 265–295, while a purple the artist meant sits past 305 and a
      * green at 150. Blue dialogue drawn in blue reads as lettering nobody removed.
+     *
+     * This band only applies to moderate chroma. It is a soft edge on purpose: a colour near it is
+     * a colour nobody can name, and the person's complaint puts those on the standard ink.
      */
     private const val BLUE_HUE_FROM = 245f
     private const val BLUE_HUE_TO = 302f
@@ -178,7 +188,9 @@ object RenderPalette {
 
     private fun isStylisedInk(argb: Int): Boolean {
         if (argb == 0) return false
-        if (Colors.chroma(argb) < MIN_INK_CHROMA) return false
+        val chroma = Colors.chroma(argb)
+        if (chroma < MIN_INK_CHROMA) return false
+        if (chroma >= SURE_INK_CHROMA) return true
         val hue = Colors.hueDegrees(argb)
         return hue < BLUE_HUE_FROM || hue > BLUE_HUE_TO
     }
