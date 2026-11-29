@@ -38,6 +38,7 @@ import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.RegionGrouper
 import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
+import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
@@ -935,7 +936,11 @@ class TranslationPipeline(
         val kept = ArrayList<TextRegion>()
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
-            if (analysis.isSoundEffect) skipped += region else kept += region
+            when {
+                CreditFilter.isPageCredit(region) -> skipped += region
+                analysis.isSoundEffect -> skipped += region
+                else -> kept += region
+            }
         }
         if (skipped.isNotEmpty()) {
             warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
