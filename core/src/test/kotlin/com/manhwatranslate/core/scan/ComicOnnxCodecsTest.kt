@@ -39,9 +39,12 @@ class ComicOnnxCodecsTest {
         )
         val scores = floatArrayOf(0.9f, 0.85f, 0.8f)
         val extracted = ComicDetectorCodec.extractBoxes(labels, boxes, scores, 200, 100, scoreThreshold = 0.4f)
-        assertEquals(2, extracted.size)
-        assertEquals(RectI(20, 20, 80, 80), extracted[0])
-        assertTrue(extracted[1].left >= 110 && extracted[1].right <= 190)
+        assertEquals(2, extracted.text.size)
+        assertEquals(RectI(20, 20, 80, 80), extracted.text[0])
+        assertTrue(extracted.text[1].left >= 110 && extracted.text[1].right <= 190)
+        // Both bubbles come back whole, so a line inside one can be reported as the bubble itself.
+        assertEquals(2, extracted.bubbles.size)
+        assertEquals(RectI(10, 10, 90, 90), extracted.bubbles[0])
     }
 
     @Test
