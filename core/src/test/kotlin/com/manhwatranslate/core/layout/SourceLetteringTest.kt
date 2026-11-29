@@ -205,4 +205,40 @@ class SourceLetteringTest {
         val roomy = engine.layout("Ngắn thôi", RectI(0, 0, 240, 140), LayoutStyle(maxTextSizePx = 26f))
         assertEquals(0, LetteringMetrics.of(roomy, FakeMonospaceMeasurer()).overflows)
     }
+
+    @Test
+    fun `promoteUniformRotation promotes consistent multi-line slant to block rotation`() {
+        val image = blank()
+        val data = ByteArray(width * height)
+        bar(image, data, 140.0, 70.0, 11.0)
+        bar(image, data, 140.0, 120.0, 11.0)
+        val region = TextRegion(
+            id = 0,
+            box = RectI(75, 45, 205, 145),
+            lines = listOf(
+                TextLine(RectI(78, 52, 202, 88), "MOT"),
+                TextLine(RectI(78, 102, 202, 138), "HAI"),
+            ),
+            text = "MOT HAI",
+        )
+        val textMask = mask(data)
+        val perLine = SourceLetteringEstimator.lineRotations(textMask, region)
+        val (promoted, residual) = SourceLetteringEstimator.promoteUniformRotation(textMask, region, perLine)
+        assertTrue(abs(promoted.rotationDegrees - 11f) < 2.5f, "promoted=${promoted.rotationDegrees}")
+        assertTrue(promoted.uprightHeightPx in 40..90, "uprightHeightPx=${promoted.uprightHeightPx}")
+        assertTrue(residual.all { it == 0f }, "residual=$residual")
+    }
+
+    @Test
+    fun `lineRotations measures a tight slanted line whose ends touch box top and bottom`() {
+        val image = blank()
+        val data = ByteArray(width * height)
+        bar(image, data, 150.0, 100.0, 12.0, length = 110, thickness = 4)
+        // Tight vertical bounds: ends of the tilted bar reach top and bottom of the line box.
+        val box = RectI(92, 84, 208, 116)
+        val region = TextRegion(0, box, listOf(TextLine(box, "SLANT")), "SLANT")
+        val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+        assertEquals(1, rotations.size)
+        assertTrue(abs(rotations[0] - 12f) < 3.5f, "got ${rotations[0]}")
+    }
 }

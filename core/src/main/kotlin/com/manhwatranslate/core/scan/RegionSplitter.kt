@@ -62,10 +62,16 @@ object RegionSplitter {
         if (groups.size == 1) return listOf(region)
         return groups.map { group ->
             val box = group.map { it.box }.reduce { left, right -> left.union(right) }
+            val uprightHeight = if (region.rotationDegrees != 0f && region.uprightHeightPx > 0) {
+                ((region.uprightHeightPx * group.size.toFloat()) / lines.size).toInt().coerceAtLeast(12)
+            } else {
+                region.uprightHeightPx
+            }
             region.copy(
                 box = box,
                 lines = group,
                 text = group.joinToString(" ") { it.text }.trim(),
+                uprightHeightPx = uprightHeight,
             )
         }
     }

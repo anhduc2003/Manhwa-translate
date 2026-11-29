@@ -42,7 +42,7 @@ data class EraseOptions(
      * of the whole page overrunning; regions that arrive after it is spent take the geometric fill
      * and say so in [EraseStats.budgetExhausted].
      */
-    val modelBudgetMillis: Long = 600,
+    val modelBudgetMillis: Long = 3000,
 )
 
 data class EraseStats(

@@ -122,16 +122,16 @@ object HeatmapRegions {
         return size + 1
     }
 
-    fun mergeOverlapping(boxes: List<RectI>): List<RectI> {
+    fun mergeOverlapping(boxes: List<RectI>, minContainment: Float = 0.35f): List<RectI> {
         val merged = ArrayList<RectI>(boxes.size)
         for (box in boxes) {
             var current = box
             var index = merged.size - 1
             while (index >= 0) {
                 val other = merged[index]
-                if (current.left <= other.right && other.left <= current.right &&
-                    current.top <= other.bottom && other.top <= current.bottom
-                ) {
+                val shared = current.intersection(other)?.area ?: 0L
+                val smaller = minOf(current.area, other.area).coerceAtLeast(1L)
+                if (shared > 0L && shared.toFloat() / smaller.toFloat() >= minContainment) {
                     current = current.union(other)
                     merged.removeAt(index)
                 }

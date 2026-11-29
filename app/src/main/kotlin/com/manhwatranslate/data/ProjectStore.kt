@@ -106,16 +106,23 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         page
     }
 
-    suspend fun updatePage(page: SavedPage, cleaned: com.manhwatranslate.core.image.ArgbImage) =
-        withContext(Dispatchers.IO) {
-            val dir = directoryOf(page.id)
+    suspend fun updatePage(
+        page: SavedPage,
+        cleaned: com.manhwatranslate.core.image.ArgbImage? = null,
+        rendered: com.manhwatranslate.core.image.ArgbImage? = cleaned,
+    ) = withContext(Dispatchers.IO) {
+        val dir = directoryOf(page.id)
+        if (cleaned != null) {
             imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned))
-            writeThumbnail(cleaned, File(dir, page.fileNameThumb))
-            writeRecord(page)
-            val updated = _pages.value.map { if (it.id == page.id) page else it }
-            persistIndex(updated)
-            _pages.value = updated
         }
+        if (rendered != null) {
+            writeThumbnail(rendered, File(dir, page.fileNameThumb))
+        }
+        writeRecord(page)
+        val updated = _pages.value.map { if (it.id == page.id) page else it }
+        persistIndex(updated)
+        _pages.value = updated
+    }
 
     fun load(id: String): SavedPage? = _pages.value.firstOrNull { it.id == id }
 

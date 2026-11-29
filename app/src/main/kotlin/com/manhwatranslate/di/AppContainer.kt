@@ -242,7 +242,7 @@ class AppContainer(context: Context) {
      * answers, offline included. Automatic mode already runs the free sources, so only the
      * on-device model is left behind it.
      */
-    private fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
+    fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
         settings.provider == TranslationProviderType.ONNX_NMT -> emptyList()
         settings.provider == TranslationProviderType.LOCAL_LLM -> emptyList()

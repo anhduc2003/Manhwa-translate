@@ -153,7 +153,7 @@ class OnnxPaddleOcrRecognizer(
                                         box = boxInPage,
                                         lines = listOf(TextLine(boxInPage, cleanText)),
                                         text = cleanText,
-                                        script = script,
+                                        script = inferScript(cleanText, script),
                                         confidence = decoded.confidence,
                                     )
                                 }
@@ -161,6 +161,19 @@ class OnnxPaddleOcrRecognizer(
                         }
                     }
                     offset += batchCrops.size
+                }
+                if (script.isAuto && !dictSupportsHangul(dict) && crops.size >= 2) {
+                    val avgConfidence = if (regions.isEmpty()) 0f else {
+                        regions.mapNotNull { it.confidence }.average().toFloat()
+                    }
+                    if (regions.isEmpty() ||
+                        (regions.size * 2 < crops.size && avgConfidence < 0.65f) ||
+                        avgConfidence < 0.55f
+                    ) {
+                        throw TranslationException(
+                            "Gói ONNX tích hợp sẵn không đọc rõ chữ (có thể là tiếng Hàn); tự chuyển sang bộ đọc chữ trên máy.",
+                        )
+                    }
                 }
                 regions
             }
@@ -296,6 +309,26 @@ class OnnxPaddleOcrRecognizer(
 
     private fun dictSupportsHangul(dict: List<String>): Boolean = dict.any { token ->
         token.any { ch -> ch.code in 0xAC00..0xD7AF }
+    }
+
+    private fun inferScript(text: String, fallback: SourceScript): SourceScript {
+        if (!fallback.isAuto) return fallback
+        var hasHan = false
+        var hasLatin = false
+        for (ch in text) {
+            val code = ch.code
+            when {
+                code in 0xAC00..0xD7AF || code in 0x1100..0x11FF -> return SourceScript.KOREAN
+                code in 0x3040..0x30FF -> return SourceScript.JAPANESE
+                code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF -> hasHan = true
+                ch.isLetter() && code < 0x250 -> hasLatin = true
+            }
+        }
+        return when {
+            hasHan -> SourceScript.CHINESE
+            hasLatin -> SourceScript.LATIN
+            else -> fallback
+        }
     }
 
     private fun resolveRecHeight(rec: OnnxAccelerator.ManagedSession): Int {

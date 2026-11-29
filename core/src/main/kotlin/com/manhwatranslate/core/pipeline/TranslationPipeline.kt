@@ -622,18 +622,27 @@ class TranslationPipeline(
         } else {
             pageLetteringPx ?: ownSize
         }
+        val scale = style.textSizeScale.coerceAtLeast(0.2f)
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
         } else {
             Float.MAX_VALUE
         }
-        val maxSize = minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
-            style.textSizeScale.coerceAtLeast(0.2f)
-        val minSize = style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f)
+        val maxSize = minOf(
+            style.maxTextSizePx * maxOf(1f, scale),
+            maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize)) * scale,
+        )
+        val minSize = style.minTextSizePx * scale
         // A block sharing its bubble with another is set at the size they agreed on, inside the
         // readable range this block's own lettering allows.
         val pinned = pinnedSizePx?.coerceIn(minSize, maxSize)
+        val preferredSize = when {
+            pinned != null -> pinned
+            options.render.autoSizeFromOriginal && measuredSize != null ->
+                (measuredSize * scale * ORIGINAL_SIZE_ALLOWANCE).coerceAtMost(maxSize)
+            else -> 0f
+        }
         val layoutStyle = LayoutStyle(
             minTextSizePx = minSize,
             maxTextSizePx = pinned ?: maxSize,
@@ -645,7 +654,7 @@ class TranslationPipeline(
             alignment = BubbleLayoutAnalyzer.inferAlignment(region),
             sourceLinePitchPx = sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = pinned ?: (measuredSize ?: 0f),
+            preferredSizePx = preferredSize,
             capBandCenterYPx = capBandCenterY(region),
         )
         val layout = when {
@@ -780,7 +789,7 @@ class TranslationPipeline(
             // finds no lettering in has no slanted line to recover, so it is skipped too.
             val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
             if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted) {
-                raw += readTilted(tile, options, pageOffsetY)
+                raw += readTilted(tile, options)
             }
         }
         return dedupe(raw)
@@ -794,7 +803,6 @@ class TranslationPipeline(
     private suspend fun readTilted(
         tile: ImageTile,
         options: PipelineOptions,
-        pageOffsetY: Int,
     ): List<TextRegion> {
         if (options.rotationAngles.isEmpty()) return emptyList()
         val found = ArrayList<TextRegion>()
@@ -828,7 +836,7 @@ class TranslationPipeline(
                     uprightHeightPx = region.box.height,
                 )
                     .translated(tile.rect.left, tile.rect.top)
-                found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
+                found += mapped
             }
         }
         return found
@@ -1024,7 +1032,8 @@ class TranslationPipeline(
         proposals.forEachIndexed { index, box ->
             val crop = box.expanded(EXTRA_PADDING).clamped(page.width, page.height) ?: return@forEachIndexed
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
-            val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
+            val cropImage = page.crop(crop)
+            val tile = ImageTile(index, crop.translated(0, pageOffsetY), cropImage)
             val regions = try {
                 activeRecognizer.recognize(tile, scriptFor(options))
             } catch (error: Throwable) {
@@ -1032,7 +1041,16 @@ class TranslationPipeline(
                 emptyList()
             }
             val mapped = if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
-            found += mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
+            val usable = mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
+            if (usable.isNotEmpty()) {
+                found += usable
+            } else if (options.rotationAngles.isNotEmpty()) {
+                val tilted = readTilted(ImageTile(index, crop, cropImage), options)
+                    .filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
+                if (tilted.isNotEmpty()) {
+                    found += tilted.maxBy { it.letterCount }
+                }
+            }
         }
         return found
     }
@@ -1161,17 +1179,18 @@ class TranslationPipeline(
             val mask = maskBuilder.build(page, region)
             if (mask != null && mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
             val lettering = mask?.let { estimateLettering(page, region, it, options) }
-            val updated = region.copy(
+            val oriented = lettering?.region ?: region
+            val updated = oriented.copy(
                 lines = if (mask != null) {
-                    region.lines.map { line ->
+                    oriented.lines.map { line ->
                         line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
                     }
                 } else {
-                    region.lines
+                    oriented.lines
                 },
-                font = lettering?.font ?: region.font,
-                originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
-                originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
+                font = lettering?.font ?: oriented.font,
+                originalTextSizePx = lettering?.sizePx ?: oriented.originalTextSizePx,
+                originalTextColorArgb = mask?.inkArgb ?: oriented.originalTextColorArgb,
                 strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
                 lettering = lettering?.style,
                 lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
@@ -1207,7 +1226,7 @@ class TranslationPipeline(
      * artwork backgrounds are skipped so non-letter details do not trigger an aggressive wipe.
      */
     private fun residualInkRatio(image: ArgbImage, mask: TextMask): Float {
-        if (mask.surfaceError > 14f || mask.backgroundContrast > 12f) return 0f
+        if (mask.surfaceError > 24f || mask.backgroundContrast > 28f) return 0f
         val surface = mask.surface
         val roi = mask.roiMask
         var total = 0
@@ -1236,6 +1255,7 @@ class TranslationPipeline(
 
     /** Lettering measured off the artwork: face, size, and how its outline and shadow were drawn. */
     private data class EstimatedLettering(
+        val region: TextRegion,
         val font: FontSpec,
         val sizePx: Float,
         val strokeWidthFactor: Float,
@@ -1258,8 +1278,10 @@ class TranslationPipeline(
             FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
             FontMode.CUSTOM -> FontFamilyKind.CUSTOM
         }
+        val rawRotations = SourceLetteringEstimator.lineRotations(mask, region)
+        val (oriented, lineRotations) = SourceLetteringEstimator.promoteUniformRotation(mask, region, rawRotations)
         val result = FontEstimator.estimate(
-            region = region,
+            region = oriented,
             metrics = mask.metrics,
             preferredFamily = preferred,
             maxSizePx = options.render.maxTextSizePx,
@@ -1274,13 +1296,14 @@ class TranslationPipeline(
             styleFactor = options.render.strokeWidthFactor,
         )
         return EstimatedLettering(
+            region = oriented,
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
             // The style is measured over the text itself, not over the whole erased box: the
             // bubble's own border and tail are artwork, not lettering.
-            style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
-            lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
+            style = LetteringStyler.measure(page, mask, oriented.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
+            lineRotations = lineRotations,
         )
     }
 
