@@ -2,6 +2,7 @@ package com.manhwatranslate.core.model
 
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.layout.FontSpec
+import com.manhwatranslate.core.layout.LetteringStyle
 import kotlinx.serialization.Serializable
 
 /** A single recognized text line inside a region. */
@@ -46,8 +47,11 @@ data class TextRegion(
      * strokes were. Zero means the caller keeps its own setting.
      */
     val strokeWidthFactor: Float = 0f,
-    /** Whether the original lettering carried a drop shadow; null when the artwork did not say. */
-    val hasShadow: Boolean? = null,
+    /**
+     * How the original lettering was drawn — fill colour, gradient, outline ring and drop shadow —
+     * measured from the artwork. Null when the page did not say.
+     */
+    val lettering: LetteringStyle? = null,
     /**
      * Rotation each line adds to the block, in degrees, measured from that line's own ink. A
      * curved shout or a slanted caption keeps the shape of its source lines this way.

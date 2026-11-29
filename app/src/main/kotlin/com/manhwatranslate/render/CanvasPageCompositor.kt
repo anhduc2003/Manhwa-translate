@@ -3,11 +3,16 @@ package com.manhwatranslate.render
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.layout.LetteringStyler
+import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.TextPalette
 
 /**
  * Draws translations onto the erased page. The page is uploaded into a Bitmap once, every
@@ -39,6 +44,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             layout,
             style,
             if (hasLineColors) 0 else item.originalTextColorArgb,
+            item.lettering,
         )
         val turned = item.rotationDegrees
         if (turned != 0f) {
@@ -68,7 +74,23 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
 
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val strokeWidth = layout.textSizePx * strokeFactor * palette.strokeScale
-        val shadow = item.shadowEnabled ?: style.shadowEnabled
+        // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
+        val measuredShadow = item.lettering?.shadow
+        val shadowColour = when {
+            measuredShadow != null -> Color.argb(
+                255,
+                Color.red(measuredShadow.argb),
+                Color.green(measuredShadow.argb),
+                Color.blue(measuredShadow.argb),
+            )
+            item.lettering != null -> Color.TRANSPARENT
+            style.shadowEnabled -> palette.shadow
+            else -> Color.TRANSPARENT
+        }
+        val shadowRadius = (measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
+            .coerceAtMost(layout.textSizePx * 0.35f)
+        val shadowDx = measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
+        val shadowDy = measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
@@ -82,15 +104,10 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
                 canvas.rotate(lineTurn, left + width / 2f, baseline - layout.capHeightPx / 2f)
             }
 
-            if (shadow && palette.shadow != Color.TRANSPARENT) {
+            if (shadowColour != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL
                 paint.color = linePalette.text
-                paint.setShadowLayer(
-                    maxOf(1f, layout.textSizePx * 0.06f),
-                    layout.textSizePx * 0.03f,
-                    layout.textSizePx * 0.05f,
-                    linePalette.shadow,
-                )
+                paint.setShadowLayer(maxOf(1f, shadowRadius), shadowDx, shadowDy, shadowColour)
                 canvas.drawText(line, left, baseline, paint)
                 paint.clearShadowLayer()
             }
@@ -106,10 +123,34 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
 
             paint.style = Paint.Style.FILL
             paint.color = linePalette.text
+            paint.shader = gradientShader(linePalette, layout, left, width, baseline)
             canvas.drawText(line, left, baseline, paint)
+            paint.shader = null
             if (lineTurn != 0f) canvas.restore()
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()
+    }
+
+    /**
+     * The source's measured gradient, mapped onto this line by the shared helper in core so the
+     * Android canvas and the demo harness draw the same thing.
+     */
+    private fun gradientShader(
+        palette: TextPalette,
+        layout: TextLayout,
+        left: Float,
+        width: Float,
+        baseline: Float,
+    ): Shader? {
+        val gradient = palette.gradient ?: return null
+        if (gradient.stops.size < 2) return null
+        val axis = LetteringStyler.gradientAxis(gradient, layout, left, width, baseline)
+        if (axis.lengthSquared < 0.5f) return null
+        val colors = gradient.stops.map { it.argb }.toIntArray()
+        val positions = gradient.stops.map { it.position.coerceIn(0f, 1f) }.toFloatArray()
+        return runCatching {
+            LinearGradient(axis.x0, axis.y0, axis.x1, axis.y1, colors, positions, Shader.TileMode.CLAMP)
+        }.getOrNull()
     }
 }

@@ -9,6 +9,8 @@ import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.math.abs
@@ -83,27 +85,60 @@ class SourceLetteringTest {
         assertEquals(0.09f, SourceLetteringEstimator.strokeFactor(InkMetrics.Empty, 30f, 0.09f))
     }
 
+    /** A disc of [radius] px at ([cx], [cy]) in [ink], marked in the mask when asked. */
+    private fun disc(
+        image: ArgbImage,
+        data: ByteArray?,
+        cx: Int,
+        cy: Int,
+        radius: Int,
+        ink: Int,
+    ) {
+        for (y in cy - radius..cy + radius) {
+            for (x in cx - radius..cx + radius) {
+                if (x !in 0 until width || y !in 0 until height) continue
+                val dx = x - cx
+                val dy = y - cy
+                if (dx * dx + dy * dy > radius * radius) continue
+                image.set(x, y, ink)
+                data?.set(y * width + x, 1)
+            }
+        }
+    }
+
     @Test
     fun `a second ink offset down and right reads as a drop shadow`() {
         val image = blank()
         val data = ByteArray(width * height)
-        val shadow = Colors.opaque(90, 90, 96)
-        bar(image, data, 150.0, 100.0, 0.0, ink = Colors.opaque(20, 20, 24))
-        // The same shape again, a few pixels down and to the right, in a second ink.
-        val offsetMask = ByteArray(width * height)
-        bar(image, offsetMask, 154.0, 105.0, 0.0, ink = shadow)
-        for (index in offsetMask.indices) if (offsetMask[index].toInt() != 0) data[index] = 1
-        assertTrue(SourceLetteringEstimator.hasDropShadow(image, mask(data, secondary = shadow)))
+        // Letters with an outline, and the same letters again a few pixels down and right.
+        disc(image, null, 154, 106, 34, Colors.opaque(120, 120, 126))
+        disc(image, null, 150, 100, 34, Colors.opaque(20, 20, 24))
+        disc(image, data, 150, 100, 34, Colors.opaque(20, 20, 24))
+        for (y in 70..142) {
+            for (x in 112..192) {
+                if (Colors.distance(image.get(x, y), Colors.opaque(255, 255, 255)) >= 40f) data[y * width + x] = 1
+            }
+        }
+        val style = LetteringStyler.measure(image, mask(data))
+        val drop = style.shadow
+        assertNotNull(drop, "the offset copy should be measured as a shadow, got $style")
+        assertTrue(drop!!.offsetX > 1f && drop.offsetY > 1f, "shadow read at ${drop.offsetX}, ${drop.offsetY}")
+        assertTrue(
+            Colors.distance(drop.argb, Colors.opaque(120, 120, 126)) < 60f,
+            "shadow colour read as ${Integer.toHexString(drop.argb)}",
+        )
     }
 
     @Test
     fun `an outline drawn evenly around the letters is not a shadow`() {
         val image = blank()
         val data = ByteArray(width * height)
-        val outline = Colors.opaque(200, 40, 40)
-        bar(image, data, 150.0, 100.0, 0.0, ink = Colors.opaque(20, 20, 24))
-        bar(image, data, 150.0, 100.0, 0.0, thickness = 9, ink = outline)
-        assertFalse(SourceLetteringEstimator.hasDropShadow(image, mask(data, secondary = outline)))
+        disc(image, data, 150, 100, 40, Colors.opaque(200, 40, 40))
+        disc(image, data, 150, 100, 26, Colors.opaque(20, 20, 24))
+        val style = LetteringStyler.measure(image, mask(data))
+        assertNull(style.shadow, "an even ring is an outline, not a shadow, got $style")
+        assertEquals(Colors.opaque(200, 40, 40), style.outline)
+        assertEquals(Colors.opaque(20, 20, 24), style.ink)
     }
 
     @Test

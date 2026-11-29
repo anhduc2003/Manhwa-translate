@@ -2,14 +2,21 @@ package com.manhwatranslate.demo
 
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.LetteringStyler
+import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.TextPalette
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Graphics2D
+import java.awt.LinearGradientPaint
+import java.awt.MultipleGradientPaint
+import java.awt.Paint
 import java.awt.RenderingHints
 import java.awt.geom.AffineTransform
+import java.awt.geom.Point2D
 
 /** Java2D twin of the Android compositor, used to verify the layout math off-device. */
 class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
@@ -48,10 +55,31 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
         val context = graphics.fontRenderContext
         val alpha = (style.opacity.coerceIn(0f, 1f) * 255).toInt()
         val hasLineColors = item.lineTextColors.any { it != 0 }
-        val palette = RenderPalette.forBlock(page, layout, style, if (hasLineColors) 0 else item.originalTextColorArgb)
+        val palette = RenderPalette.forBlock(
+            page,
+            layout,
+            style,
+            if (hasLineColors) 0 else item.originalTextColorArgb,
+            item.lettering,
+        )
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
-        val shadow = item.shadowEnabled ?: style.shadowEnabled
+        // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
+        val measuredShadow = item.lettering?.shadow
+        val shadowColour = when {
+            measuredShadow != null -> Color(
+                Colors.red(measuredShadow.argb),
+                Colors.green(measuredShadow.argb),
+                Colors.blue(measuredShadow.argb),
+                255,
+            )
+            item.lettering != null -> null
+            style.shadowEnabled -> Color(0, 0, 0, 60)
+            else -> null
+        }
+        val shadowOffsetX = measuredShadow?.offsetX ?: 1.5f
+        val shadowOffsetY = measuredShadow?.offsetY ?: 2.0f
+        val shadowSpread = (measuredShadow?.spreadPx ?: 0f).coerceAtMost(layout.textSizePx * 0.35f)
 
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
@@ -75,9 +103,18 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 null
             }
 
-            if (shadow) {
-                val drop = AffineTransform.getTranslateInstance(1.5, 2.0).createTransformedShape(shape)
-                graphics.color = Color(0, 0, 0, 60)
+            if (shadowColour != null) {
+                val drop = AffineTransform.getTranslateInstance(
+                    shadowOffsetX.toDouble(),
+                    shadowOffsetY.toDouble(),
+                ).createTransformedShape(shape)
+                graphics.color = shadowColour
+                if (shadowSpread > 0.6f) {
+                    // Java2D has no shadow blur, so the measured spread becomes a soft edge of the
+                    // same colour: a wide round stroke under the fill.
+                    graphics.stroke = BasicStroke(shadowSpread * 2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                    graphics.draw(drop)
+                }
                 graphics.fill(drop)
             }
             if (outlineWidth > 0.8f) {
@@ -85,10 +122,40 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 graphics.stroke = BasicStroke(outlineWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 graphics.draw(shape)
             }
-            graphics.color = withAlpha(linePalette.text, alpha)
+            graphics.paint = paintFor(linePalette, layout, left, width, baseline, alpha)
             graphics.fill(shape)
             if (previous != null) graphics.transform = previous
         }
+    }
+
+    /**
+     * The fill paint: the source's measured gradient when there was one, otherwise the flat ink.
+     * The geometry comes from the same helper the Android compositor uses, so the two cannot drift.
+     */
+    private fun paintFor(
+        palette: TextPalette,
+        layout: TextLayout,
+        left: Float,
+        width: Float,
+        baseline: Float,
+        alpha: Int,
+    ): Paint {
+        val gradient = palette.gradient
+        val flat = withAlpha(palette.text, alpha)
+        if (gradient == null || gradient.stops.size < 2) return flat
+        val axis = LetteringStyler.gradientAxis(gradient, layout, left, width, baseline)
+        if (axis.lengthSquared < 0.5f) return flat
+        val fractions = gradient.stops.map { it.position.coerceIn(0f, 1f) }.toFloatArray()
+        val colors = gradient.stops.map { withAlpha(it.argb, alpha) }.toTypedArray()
+        return runCatching {
+            LinearGradientPaint(
+                Point2D.Float(axis.x0, axis.y0),
+                Point2D.Float(axis.x1, axis.y1),
+                fractions,
+                colors,
+                MultipleGradientPaint.CycleMethod.NO_CYCLE,
+            )
+        }.getOrElse { flat }
     }
 
     private fun withAlpha(argb: Int, alpha: Int): Color =

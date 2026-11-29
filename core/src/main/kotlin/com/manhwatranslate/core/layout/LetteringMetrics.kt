@@ -1,6 +1,8 @@
 package com.manhwatranslate.core.layout
 
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.image.Colors
 
 /**
  * How one block of translated text actually sits in its container.
@@ -31,11 +33,68 @@ data class LetteringStats(
 object LetteringMetrics {
 
     /**
+     * The colour the translation was actually drawn with, read back off the page.
+     *
+     * Only pixels that differ from the erased page count: that difference is the drawn lettering.
+     * The most common of those colours is the fill, so comparing it with the ink measured on the
+     * source is a real check of whether the colour came out right, not of whether the code meant
+     * to keep it.
+     */
+    fun drawnInk(
+        cleaned: ArgbImage,
+        rendered: ArgbImage,
+        layout: TextLayout,
+        measurer: TextMeasurer,
+    ): Int {
+        if (layout.lines.isEmpty()) return 0
+        val counts = HashMap<Int, Int>()
+        val sums = HashMap<Int, LongArray>()
+        for ((index, line) in layout.lines.withIndex()) {
+            if (line.isEmpty()) continue
+            val width = measurer.measureWidth(line, layout.textSizePx, layout.font)
+            if (width <= 0f) continue
+            val left = layout.leftFor(width, index).toInt()
+            val baseline = layout.baselineFor(index).toInt()
+            val top = (baseline - layout.capHeightPx).toInt()
+            val step = kotlin.math.max(1, layout.textSizePx.toInt() / 6)
+            var y = top
+            while (y <= baseline) {
+                var x = left
+                while (x <= left + width.toInt()) {
+                    if (x in 0 until cleaned.width && y in 0 until cleaned.height) {
+                        val drawn = rendered.get(x, y)
+                        if (Colors.distance(drawn, cleaned.get(x, y)) > 48f) {
+                            val key = ((Colors.red(drawn) shr 3) shl 10) or
+                                ((Colors.green(drawn) shr 3) shl 5) or
+                                (Colors.blue(drawn) shr 3)
+                            counts[key] = (counts[key] ?: 0) + 1
+                            val sum = sums.getOrPut(key) { LongArray(3) }
+                            sum[0] += Colors.red(drawn)
+                            sum[1] += Colors.green(drawn)
+                            sum[2] += Colors.blue(drawn)
+                        }
+                    }
+                    x += step
+                }
+                y += step
+            }
+        }
+        val best = counts.maxByOrNull { it.value } ?: return 0
+        val sum = sums[best.key] ?: return 0
+        val n = best.value.coerceAtLeast(1)
+        return Colors.opaque(
+            (sum[0] / n).toInt(),
+            (sum[1] / n).toInt(),
+            (sum[2] / n).toInt(),
+        )
+    }
+
+    /**
      * Lines whose drawn glyphs touch the artwork they are set in: every point along the line's box
      * that is far from the paper under the block counts as an outline. This is the check that does
      * not trust the container — it looks at the pixels the text will cover.
      */
-    fun outlineTouches(page: com.manhwatranslate.core.image.ArgbImage, layout: TextLayout, measurer: TextMeasurer): Int {
+    fun outlineTouches(page: ArgbImage, layout: TextLayout, measurer: TextMeasurer): Int {
         if (layout.lines.isEmpty()) return 0
         var touches = 0
         for ((index, line) in layout.lines.withIndex()) {
@@ -52,7 +111,7 @@ object LetteringMetrics {
     }
 
     private fun boxTouchesInk(
-        page: com.manhwatranslate.core.image.ArgbImage,
+        page: ArgbImage,
         left: Float,
         top: Float,
         right: Float,
@@ -68,14 +127,14 @@ object LetteringMetrics {
         var x = l
         while (x <= r - 1) {
             for (y in intArrayOf(t, b - 1)) {
-                if (com.manhwatranslate.core.image.Colors.distance(page.get(x, y), paper) >= 70f) return true
+                if (Colors.distance(page.get(x, y), paper) >= 70f) return true
             }
             x += stepX
         }
         var y = t
         while (y <= b - 1) {
             for (col in intArrayOf(l, r - 1)) {
-                if (com.manhwatranslate.core.image.Colors.distance(page.get(col, y), paper) >= 70f) return true
+                if (Colors.distance(page.get(col, y), paper) >= 70f) return true
             }
             y += stepY
         }
