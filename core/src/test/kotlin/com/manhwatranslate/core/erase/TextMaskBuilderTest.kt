@@ -184,6 +184,40 @@ class TextMaskBuilderTest {
         )
     }
 
+    /**
+     * The distinction the container rests on: paper with an edge inside the crop is a container
+     * whose interior is a local bound, while paper that reaches every edge is the page itself and
+     * has no container at all. A future refactor that collapses the two is what this pins.
+     */
+    @Test
+    fun `paper reaching some crop edges is a container and paper reaching all of them is not`() {
+        val box = RectI(120, 70, 320, 110)
+        val region = TextRegion(0, box, listOf(TextLine(box, "caption")), "caption")
+
+        // A panel that runs out of the crop top and bottom, closed left and right.
+        val panel = ArgbImage.filled(400, 200, Colors.opaque(255, 255, 255))
+        for (y in 0 until 200) {
+            for (x in 120 until 320) {
+                if (y in 80 until 96 && (x - 124) % 12 < 7) {
+                    panel.set(x, y, Colors.opaque(243, 243, 243))
+                } else {
+                    panel.set(x, y, Colors.opaque(20, 22, 28))
+                }
+            }
+        }
+        val panelFrame = requireNotNull(builder.build(panel, region)?.frame) {
+            "a panel with an edge inside the crop is a container"
+        }
+        assertTrue(panelFrame.openToEdge, "it runs out of the crop, so its interior is a local bound")
+
+        // The same text on paper that reaches every crop edge: that is the page, not a container.
+        val page = ArgbImage.filled(400, 200, Colors.opaque(250, 250, 250))
+        for (y in 80 until 96) {
+            for (x in 124 until 300) if ((x - 124) % 12 < 7) page.set(x, y, Colors.opaque(20, 20, 20))
+        }
+        assertNull(builder.build(page, region)?.frame, "paper reaching every edge is the page")
+    }
+
     /** The same box on plain paper has no container: the paper runs out of the crop. */
     @Test
     fun `text on plain paper answers with no container rather than a guess`() {

@@ -102,6 +102,11 @@ class GlyphSegmenter(private val options: Options = Options()) {
         /**
          * True when the enclosed area leaks to the edge of the crop, which means the text sits in
          * an open panel rather than a closed container, and [interior] is a local bound only.
+         *
+         * A caller laying text out inside a container must read this: `openToEdge = true` means
+         * [interior] and [interiorBounds] are a bound local to this crop and **not** the container's
+         * extent, so they must not be treated as closed — the container continues past the crop. A
+         * layout that needs a closed shape has to fall back to its own bound in that case.
          */
         val openToEdge: Boolean,
     )
