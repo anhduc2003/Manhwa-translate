@@ -32,6 +32,7 @@ data class TextLayout(
     val font: FontSpec,
     val fits: Boolean,
     val alignment: TextAlignment = TextAlignment.CENTER,
+    val capHeightPx: Float = 0f,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
@@ -41,9 +42,13 @@ data class TextLayout(
         TextAlignment.RIGHT -> box.right - lineWidthPx - padding
     }
 
+    /**
+     * Puts the visible capitals of the block, from the first cap top to the last baseline, at the
+     * vertical centre of [box]. Centring the line box instead leaves the text high on the bubble.
+     */
     fun baselineFor(lineIndex: Int): Float {
-        val blockTop = box.top + (box.height - blockHeightPx) / 2f
-        val firstBaseline = blockTop + textSizePx * 0.82f
+        val lastIndex = (lines.size - 1).coerceAtLeast(0)
+        val firstBaseline = box.centerY + (capHeightPx - lastIndex * lineHeightPx) / 2f
         return firstBaseline + lineIndex * lineHeightPx
     }
 
@@ -179,6 +184,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             font = font,
             fits = fits,
             alignment = style.alignment,
+            capHeightPx = measurer.capHeight(size, font),
         )
     }
 

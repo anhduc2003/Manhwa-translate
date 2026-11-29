@@ -124,6 +124,17 @@ class TextLayoutEngineTest {
     }
 
     @Test
+    fun `the capitals of a block are centred vertically in its box`() {
+        val box = RectI(0, 0, 200, 300)
+        for (text in listOf("NGẮN", "Một câu dài hơn để xuống nhiều dòng hơn nữa")) {
+            val layout = engine.layout(text, box, LayoutStyle(maxTextSizePx = 40f))
+            val top = layout.baselineFor(0) - layout.capHeightPx
+            val bottom = layout.baselineFor(layout.lines.lastIndex)
+            assertEquals(box.centerY.toFloat(), (top + bottom) / 2f, 0.01f, "block of \"$text\" is off centre")
+        }
+    }
+
+    @Test
     fun `wrapped Vietnamese lines are balanced without exceeding the bubble width`() {
         val lines = engine.wrap("Mình cứ nghĩ mọi chuyện sẽ kết thúc như thế này", 10f, 100f)
 
