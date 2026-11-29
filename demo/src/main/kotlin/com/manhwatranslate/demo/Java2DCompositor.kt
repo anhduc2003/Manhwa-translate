@@ -49,21 +49,36 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
         val alpha = (style.opacity.coerceIn(0f, 1f) * 255).toInt()
         val hasLineColors = item.lineTextColors.any { it != 0 }
         val palette = RenderPalette.forBlock(page, layout, style, if (hasLineColors) 0 else item.originalTextColorArgb)
-        val outlineWidth = layout.textSizePx * style.strokeWidthFactor * palette.strokeScale * 2f
+        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
+        val shadow = item.shadowEnabled ?: style.shadowEnabled
 
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val baseline = layout.baselineFor(index)
             val glyphs = font.createGlyphVector(context, line)
             val width = glyphs.logicalBounds.width.toFloat()
-            val left = layout.leftFor(width)
+            val left = layout.leftFor(width, index)
             val shape = glyphs.getOutline(left, baseline)
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
+            val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
+            val previous = if (lineTurn != 0f) {
+                // A non-horizontal source line keeps its own angle inside the block.
+                graphics.transform.also {
+                    graphics.rotate(
+                        Math.toRadians(lineTurn.toDouble()),
+                        (left + width / 2f).toDouble(),
+                        (baseline - layout.capHeightPx / 2f).toDouble(),
+                    )
+                }
+            } else {
+                null
+            }
 
-            if (style.shadowEnabled) {
-                val shadow = AffineTransform.getTranslateInstance(1.5, 2.0).createTransformedShape(shape)
+            if (shadow) {
+                val drop = AffineTransform.getTranslateInstance(1.5, 2.0).createTransformedShape(shape)
                 graphics.color = Color(0, 0, 0, 60)
-                graphics.fill(shadow)
+                graphics.fill(drop)
             }
             if (outlineWidth > 0.8f) {
                 graphics.color = withAlpha(linePalette.stroke, alpha)
@@ -72,6 +87,7 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             }
             graphics.color = withAlpha(linePalette.text, alpha)
             graphics.fill(shape)
+            if (previous != null) graphics.transform = previous
         }
     }
 

@@ -41,6 +41,18 @@ data class TextRegion(
     val uprightHeightPx: Int = 0,
     /** Measured ink colour of the original lettering (0 when unknown). */
     val originalTextColorArgb: Int = 0,
+    /**
+     * Outline weight, as a share of the drawn text size, measured from how thick the original
+     * strokes were. Zero means the caller keeps its own setting.
+     */
+    val strokeWidthFactor: Float = 0f,
+    /** Whether the original lettering carried a drop shadow; null when the artwork did not say. */
+    val hasShadow: Boolean? = null,
+    /**
+     * Rotation each line adds to the block, in degrees, measured from that line's own ink. A
+     * curved shout or a slanted caption keeps the shape of its source lines this way.
+     */
+    val lineAnglesDegrees: List<Float> = emptyList(),
 ) {
     val lineBoxes: List<RectI> get() = lines.map { it.box }
     val isBlank: Boolean get() = text.isBlank()
@@ -60,6 +72,9 @@ data class TextRegion(
         box = box.translated(dx, dy),
         lines = lines.map { it.copy(box = it.box.translated(dx, dy)) },
     )
+
+    /** Rotation for one line of the block: its own measured angle, or none when it is level. */
+    fun lineRotation(lineIndex: Int): Float = lineAnglesDegrees.getOrNull(lineIndex) ?: 0f
 }
 
 @Serializable

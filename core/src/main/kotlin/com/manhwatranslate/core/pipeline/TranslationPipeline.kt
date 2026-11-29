@@ -17,6 +17,7 @@ import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.LayoutStyle
+import com.manhwatranslate.core.layout.SourceLetteringEstimator
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
 import com.manhwatranslate.core.model.PageProcessingResult
@@ -512,11 +513,12 @@ class TranslationPipeline(
         val style = options.render
         val baseBox = region.uprightBox()
         val expanded = expandedBox(baseBox, options.boxExpansion)
-        val targetBox = if (cleaned != null) {
-            BubbleLayoutAnalyzer.constrainToContainer(cleaned, baseBox, expanded, region.rotationDegrees)
+        val container = if (cleaned != null) {
+            BubbleLayoutAnalyzer.interior(cleaned, baseBox, expanded, region.rotationDegrees)
         } else {
-            expanded
+            null
         }
+        val targetBox = container?.bounds ?: expanded
         val font = fontFor(region, style)
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
@@ -544,8 +546,43 @@ class TranslationPipeline(
             strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
             preferredLines = region.lines.size,
             alignment = BubbleLayoutAnalyzer.inferAlignment(region),
+            sourceLinePitchPx = sourceLinePitch(region),
+            sourceTextSizePx = ownSize ?: 0f,
+            preferredSizePx = measuredSize ?: 0f,
+            capBandCenterYPx = capBandCenterY(region),
         )
-        return layoutEngine.layout(text, targetBox, layoutStyle)
+        return if (container != null) {
+            layoutEngine.layout(text, container, layoutStyle)
+        } else {
+            layoutEngine.layout(text, expanded, layoutStyle)
+        }
+    }
+
+    /**
+     * Baseline-to-baseline distance of the original lettering, from the recognised line boxes.
+     * Zero when there is only one line or the boxes do not describe a plausible pitch.
+     */
+    private fun sourceLinePitch(region: TextRegion): Float {
+        if (region.lines.size < 2) return 0f
+        val centers = region.lines.map { it.box.centerY }.sorted()
+        val deltas = centers.zipWithNext { first, second -> (second - first).toFloat() }.filter { it > 0f }
+        if (deltas.isEmpty()) return 0f
+        val median = deltas.sorted()[deltas.size / 2]
+        val average = region.box.height.toFloat() / region.lines.size
+        return if (median > average * 2.4f) 0f else median
+    }
+
+    /**
+     * Vertical centre of the lettering the region replaces. The block is centred on it so a
+     * translation drawn into an off-centre interior still sits where the original words were.
+     */
+    private fun capBandCenterY(region: TextRegion): Float? {
+        if (region.rotationDegrees != 0f || region.lines.isEmpty()) return null
+        val top = region.lines.minOf { it.box.top }
+        val bottom = region.lines.maxOf { it.box.bottom }
+        val box = region.uprightBox()
+        val center = (top + bottom) / 2f
+        return if (center > box.top && center < box.bottom) center else null
     }
 
     private fun fontFor(region: TextRegion, style: RenderStyle): FontSpec {
@@ -954,7 +991,7 @@ class TranslationPipeline(
         val measured = ArrayList<TextRegion>(kept.size)
         for (region in kept) {
             val mask = maskBuilder.build(page, region)
-            val lettering = mask?.let { estimateLettering(region, it, options) }
+            val lettering = mask?.let { estimateLettering(page, region, it, options) }
             val updated = region.copy(
                 lines = if (mask != null) {
                     region.lines.map { line ->
@@ -966,6 +1003,9 @@ class TranslationPipeline(
                 font = lettering?.font ?: region.font,
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
                 originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
+                strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
+                hasShadow = lettering?.hasShadow,
+                lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
             )
             measured += updated
             if (mask != null) {
@@ -1011,10 +1051,17 @@ class TranslationPipeline(
         return leftover.toFloat() / total.toFloat()
     }
 
-    /** Lettering measured off the artwork: the face to draw with and the size it was drawn at. */
-    private data class EstimatedLettering(val font: FontSpec, val sizePx: Float)
+    /** Lettering measured off the artwork: face, size, and how its outline and shadow were drawn. */
+    private data class EstimatedLettering(
+        val font: FontSpec,
+        val sizePx: Float,
+        val strokeWidthFactor: Float,
+        val hasShadow: Boolean,
+        val lineRotations: List<Float>,
+    )
 
     private fun estimateLettering(
+        page: ArgbImage,
         region: TextRegion,
         mask: TextMask,
         options: PipelineOptions,
@@ -1038,7 +1085,18 @@ class TranslationPipeline(
         val font = result.font
             .copy(weight = options.render.fontWeightOverride ?: result.font.weight)
             .let { it.copy(tracking = FontTracking.em(measurer, it)) }
-        return EstimatedLettering(font = font, sizePx = result.estimatedTextSizePx)
+        val stroke = SourceLetteringEstimator.strokeFactor(
+            metrics = mask.metrics,
+            estimatedSizePx = result.estimatedTextSizePx,
+            styleFactor = options.render.strokeWidthFactor,
+        )
+        return EstimatedLettering(
+            font = font,
+            sizePx = result.estimatedTextSizePx,
+            strokeWidthFactor = stroke,
+            hasShadow = SourceLetteringEstimator.hasDropShadow(page, mask),
+            lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
+        )
     }
 
     private fun compose(
@@ -1048,6 +1106,29 @@ class TranslationPipeline(
         options: PipelineOptions,
         onPlanned: (Int) -> Unit,
     ): ArgbImage {
+        val items = planItems(cleaned, regions, translations, options)
+        onPlanned(items.size)
+        return compositor.compose(cleaned.copy(), items)
+    }
+
+    /**
+     * The blocks the pipeline draws for this page, in the same order and with the same measured
+     * sizes [compose] uses. Reports and previews read this instead of re-deriving the layout.
+     */
+    fun layoutsFor(
+        cleaned: ArgbImage,
+        regions: List<TextRegion>,
+        translations: List<RegionTranslation>,
+        options: PipelineOptions,
+    ): List<com.manhwatranslate.core.layout.TextLayout> =
+        planItems(cleaned, regions, translations, options).map { it.layout }
+
+    private fun planItems(
+        cleaned: ArgbImage,
+        regions: List<TextRegion>,
+        translations: List<RegionTranslation>,
+        options: PipelineOptions,
+    ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
@@ -1069,10 +1150,12 @@ class TranslationPipeline(
                 rotationDegrees = region.rotationDegrees,
                 originalTextColorArgb = region.originalTextColorArgb,
                 lineTextColors = sourceLineColors(region, layout.lines.size),
+                strokeWidthFactor = region.strokeWidthFactor,
+                shadowEnabled = region.hasShadow,
+                lineRotationsDegrees = region.lineAnglesDegrees,
             )
         }
-        onPlanned(items.size)
-        return compositor.compose(cleaned.copy(), items)
+        return items
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {

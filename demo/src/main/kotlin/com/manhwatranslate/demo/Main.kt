@@ -4,6 +4,7 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.LetteringMetrics
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.pipeline.PipelineOptions
@@ -90,6 +91,35 @@ fun main(args: Array<String>) {
         println("  #${region.id} ${region.box} mực ${before} -> ${after} (${"%.1f".format(percent)}%)")
     }
     println("Tổng mực trong khung chữ: $beforeTotal -> $afterTotal")
+
+    println()
+    println("Chữ đã đặt vào bong bóng:")
+    val layouts = pipeline.layoutsFor(result.cleanedImage, result.regions, result.translations, options)
+    val stats = layouts.mapIndexed { index, layout ->
+        val measured = LetteringMetrics.of(layout, measurer)
+        val drawn = LetteringMetrics.outlineTouches(result.cleanedImage, layout, measurer)
+        measured.copy(overflows = maxOf(measured.overflows, drawn))
+    }
+    var overflowTotal = 0
+    var raggedTotal = 0f
+    var sizeTotal = 0f
+    for ((index, stat) in stats.withIndex()) {
+        val region = result.regions.getOrNull(index)
+        overflowTotal += stat.overflows
+        raggedTotal += stat.raggedness
+        sizeTotal += stat.textSizePx
+        println(
+            "  #${region?.id ?: index} khung ${stat.box} dùng ${"%.0f".format(stat.usedShare * 100)}% " +
+                "lòng ${"%.0f".format(stat.interiorShare * 100)}%, tràn ${stat.overflows}, " +
+                "cỡ ${"%.1f".format(stat.textSizePx)}px, ${stat.lineCount} dòng, " +
+                "lệch ${"%.2f".format(stat.raggedness)}",
+        )
+    }
+    val count = stats.size.coerceAtLeast(1)
+    println(
+        "Tổng: tràn $overflowTotal, lệch trung bình ${"%.3f".format(raggedTotal / count)}, " +
+            "cỡ trung bình ${"%.1f".format(sizeTotal / count)}px",
+    )
     println("Ảnh đã ghi vào ${outputDir.absolutePath}")
 }
 

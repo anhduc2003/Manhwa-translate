@@ -16,6 +16,23 @@ data class LayoutStyle(
     /** Line count of the original lettering; the translation aims for the same shape. */
     val preferredLines: Int = 0,
     val alignment: TextAlignment = TextAlignment.CENTER,
+    /**
+     * Baseline-to-baseline distance of the original lettering, in pixels. The block keeps the
+     * source pitch instead of guessing a multiplier, so loosely set lettering stays loose.
+     */
+    val sourceLinePitchPx: Float = 0f,
+    /** Size the original lettering was measured at, which [sourceLinePitchPx] was measured with. */
+    val sourceTextSizePx: Float = 0f,
+    /**
+     * Size the translation should be set at: the source lettering's own size, after the page's
+     * median pulled it into line. Zero falls back to [maxTextSizePx].
+     */
+    val preferredSizePx: Float = 0f,
+    /**
+     * Centre of the original cap band. The translated block is centred on the lettering it
+     * replaces rather than on the box, which is what keeps text off a bubble's chin.
+     */
+    val capBandCenterYPx: Float? = null,
 )
 
 /**
@@ -33,13 +50,29 @@ data class TextLayout(
     val fits: Boolean,
     val alignment: TextAlignment = TextAlignment.CENTER,
     val capHeightPx: Float = 0f,
+    /** Vertical centre of the cap band, after the box pulled it back inside. */
+    val anchorY: Float? = null,
+    /** Row span each line was fitted into, in draw order. Empty when the box was a plain rectangle. */
+    val lineSpans: List<TextSpan> = emptyList(),
+    /** The interior the lines were fitted into. */
+    val container: TextContainer? = null,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
-    fun leftFor(lineWidthPx: Float): Float = when (alignment) {
-        TextAlignment.LEFT -> box.left + padding
-        TextAlignment.CENTER -> box.left + (box.width - lineWidthPx) / 2f
-        TextAlignment.RIGHT -> box.right - lineWidthPx - padding
+    fun leftFor(lineWidthPx: Float, lineIndex: Int = 0): Float {
+        val span = lineSpans.getOrNull(lineIndex)
+        if (span != null && span.width > 0f) {
+            return when (alignment) {
+                TextAlignment.LEFT -> span.left
+                TextAlignment.CENTER -> span.centerX - lineWidthPx / 2f
+                TextAlignment.RIGHT -> span.right - lineWidthPx
+            }
+        }
+        return when (alignment) {
+            TextAlignment.LEFT -> box.left + padding
+            TextAlignment.CENTER -> box.left + (box.width - lineWidthPx) / 2f
+            TextAlignment.RIGHT -> box.right - lineWidthPx - padding
+        }
     }
 
     /**
@@ -48,7 +81,8 @@ data class TextLayout(
      */
     fun baselineFor(lineIndex: Int): Float {
         val lastIndex = (lines.size - 1).coerceAtLeast(0)
-        val firstBaseline = box.centerY + (capHeightPx - lastIndex * lineHeightPx) / 2f
+        val center = anchorY ?: box.centerY.toFloat()
+        val firstBaseline = center + (capHeightPx - lastIndex * lineHeightPx) / 2f
         return firstBaseline + lineIndex * lineHeightPx
     }
 
@@ -68,28 +102,43 @@ data class TextLayout(
 }
 
 /**
- * Fits translated text back into the space the original text occupied.
+ * Fits translated text into the space the original lettering occupied.
  *
- * The engine searches for the largest font size at which the wrapped text still fits the
- * region, then wraps greedily at word boundaries (any character for CJK), falling back to a
- * hard character break when a single word is wider than the box.
+ * The engine scores whole layouts instead of filling each line greedily: every break opportunity
+ * is a search state, a line costs the square of the room it leaves, and single-word lines,
+ * orphans and inserted hyphens cost extra. That balances the block instead of leaving one full
+ * line above a stub. Each line is fitted into its own span of the container, so a line near a
+ * bubble's chin is shorter than one through its waist.
  */
 class TextLayoutEngine(private val measurer: TextMeasurer) {
 
     private companion object {
-        /** How much smaller than the largest fit the text may go to keep the original line count (one line when unknown). */
+        /** How much smaller than the source size the text may go to keep the original line count. */
         const val SHAPE_MATCH_SCALE = 0.75f
 
-        /** Below this share of the original size the line-count limit is allowed to give way. */
-        const val ROOMY_SIZE_RATIO = 0.85f
-        const val ROOMY_GAIN = 1.1f
+        /** What one line away from the original shape is worth against a share of the source size. */
+        const val SHAPE_WEIGHT = 0.18f
+
+        /** A line costs a little on its own, so a block of fewer lines wins when it is as even. */
+        const val LINE_COST = 0.08f
+        const val LAST_LINE_WEIGHT = 0.55f
+        const val WIDOW_PENALTY = 0.45f
+        const val ORPHAN_PENALTY = 0.6f
+        const val SHORT_LAST_PENALTY = 0.35f
+        const val HYPHEN_PENALTY = 1.2f
+        const val SPAN_ITERATIONS = 4
+
+        /** Descenders are drawn below the cap band, so the line has to fit that much lower too. */
+        const val DESCENDER_SHARE = 0.16f
     }
 
-    fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout {
+    fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout =
+        layout(text, TextContainer.rectangle(box, paddingFor(box, style)), style)
+
+    fun layout(text: String, container: TextContainer, style: LayoutStyle): TextLayout {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
-        val padding = maxOf(style.minPaddingPx, minOf(box.width, box.height) * style.paddingFactor)
-        val availableWidth = (box.width - 2 * padding).coerceAtLeast(4f)
-        val availableHeight = (box.height - 2 * padding).coerceAtLeast(4f)
+        val box = container.bounds
+        val padding = container.paddingPx
         val font = style.font
 
         if (normalized.isEmpty()) {
@@ -103,233 +152,529 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
                 font = font,
                 fits = true,
                 alignment = style.alignment,
+                container = container,
             )
         }
 
         val hardFloor = maxOf(4f, style.minTextSizePx * style.minTextSizeRatio)
         val absoluteFloor = 6f
-        val shapeLimit = if (style.preferredLines > 0) {
-            minOf(style.maxLines, style.preferredLines + 1)
-        } else {
-            style.maxLines
+        val preferred = style.preferredLines.coerceAtLeast(0)
+        val targetLines = maxOf(1, preferred)
+        val shapeLimit = if (preferred > 0) minOf(style.maxLines, preferred + 1) else style.maxLines
+        val topSize = style.maxTextSizePx.coerceAtLeast(hardFloor)
+
+        val ideal = (if (style.preferredSizePx > 0f) style.preferredSizePx else topSize).coerceAtMost(topSize)
+        val caches = HashMap<Int, MeasureCache>()
+
+        fun cacheFor(size: Float): MeasureCache = caches.getOrPut(size.toBits()) { MeasureCache(size, font) }
+        // One solution per line count: for each, the largest size that still fits in that many
+        // lines. Which of them wins is a single score, so the block ends up close to the size the
+        // source was set at and close to its shape, and only leaves both when the text needs it.
+        fun pool(allowHyphen: Boolean, limit: Int): Map<Int, Solution> {
+            val out = LinkedHashMap<Int, Solution>()
+            // Line counts far from the source shape cannot win the score, so they are not solved
+            // for. One line is always tried: a short translation belongs on one line.
+            val first = if (preferred > 0) maxOf(1, targetLines - 2) else 1
+            val last = if (preferred > 0) minOf(limit, targetLines + 3) else limit
+            for (lines in first..last) {
+                val solution = bestForLines(normalized, lines, allowHyphen, container, style, hardFloor, ideal, ::cacheFor)
+                if (solution != null) out[lines] = solution
+            }
+            if (first > 1) {
+                bestForLines(normalized, 1, allowHyphen, container, style, hardFloor, ideal, ::cacheFor)?.let { out[1] = it }
+            }
+            return out
         }
 
-        fun largestFit(wholeWords: Boolean, lineLimit: Int = shapeLimit): Pair<Float, List<String>>? {
-            var candidate = style.maxTextSizePx
-            while (true) {
-                val width = lineWidth(candidate, availableWidth, style)
-                val wrapped = wrap(normalized, candidate, width, font)
-                val height = measurer.lineHeight(candidate, font) * style.lineSpacing * wrapped.size
-                if (wrapped.size <= lineLimit && height <= availableHeight &&
-                    (!wholeWords || wordsFit(normalized, candidate, width, font))
-                ) {
-                    return candidate to wrapped
-                }
-                if (candidate <= hardFloor) return null
-                candidate -= 1f
-            }
-        }
+        fun score(lines: Int, size: Float): Float =
+            ((ideal - size) / ideal).coerceAtLeast(0f) + SHAPE_WEIGHT * kotlin.math.abs(lines - targetLines)
 
         // A word cut across two lines reads as a typo, so a smaller size that keeps every word
         // whole wins over a larger one that has to break one.
-        var found = largestFit(wholeWords = true) ?: largestFit(wholeWords = false)
-        // Keeping the original line count must not cost the lettering its size: when that makes the
-        // text clearly smaller than the original and the box has the height for more lines, take them.
-        if (style.preferredLines > 0 && found != null && found.first < style.maxTextSizePx * ROOMY_SIZE_RATIO) {
-            val roomier = largestFit(wholeWords = true, lineLimit = style.maxLines)
-            if (roomier != null && roomier.first >= found.first * ROOMY_GAIN) found = roomier
-        }
-        var size = found?.first ?: style.maxTextSizePx
-        var lines = found?.second ?: emptyList()
-        var fits = found != null
+        var candidates = pool(allowHyphen = false, limit = style.maxLines)
+        if (candidates.isEmpty()) candidates = pool(allowHyphen = true, limit = style.maxLines)
 
-        val targetLines = maxOf(1, style.preferredLines)
-        if (fits && lines.size > targetLines) {
-            val floor = maxOf(hardFloor, size * SHAPE_MATCH_SCALE)
-            var trial = size
-            while (trial > floor) {
-                trial -= 1f
-                val trialLines = wrap(normalized, trial, lineWidth(trial, availableWidth, style), font)
-                val trialHeight = measurer.lineHeight(trial, font) * style.lineSpacing * trialLines.size
-                if (trialLines.size <= targetLines && trialHeight <= availableHeight) {
-                    size = trial
-                    lines = trialLines
-                    break
-                }
+        if (candidates.isNotEmpty()) {
+            // Matching the source shape may cost some size, but not much: a block set a quarter
+            // smaller than the lettering around it reads as a mistake, not as a match.
+            val close = candidates.filterValues { it.size >= ideal * SHAPE_MATCH_SCALE }
+            val ranked = if (close.isNotEmpty()) close else candidates
+            val chosen = ranked.entries.minWith(
+                compareBy({ score(it.key, it.value.size) }, { it.value.size }),
+            ).value
+            return build(chosen, container, style, fits = true)
+        }
+
+        // Nothing fits at a readable size: keep the text at the floor and let the compositor scale it.
+        var size = hardFloor
+        var loose: Solution? = null
+        while (size >= absoluteFloor) {
+            val attempt = attemptAt(
+                normalized,
+                size,
+                allowHyphen = true,
+                lineLimit = Int.MAX_VALUE,
+                container = container,
+                style = style,
+                ignoreHeight = true,
+            )
+            if (attempt != null && attempt.lines.size <= style.maxLines) {
+                loose = attempt
+                break
+            }
+            size -= 1f
+        }
+        val fallback = loose ?: attemptAt(
+            normalized,
+            absoluteFloor,
+            allowHyphen = true,
+            lineLimit = Int.MAX_VALUE,
+            container = container,
+            style = style,
+            ignoreHeight = true,
+        )
+        return if (fallback != null) {
+            build(fallback, container, style, fits = false)
+        } else {
+            val whole = normalized.replace('\n', ' ')
+            build(
+                Solution(
+                    size = absoluteFloor,
+                    lines = listOf(SolutionLine(0, 1, whole)),
+                    pitch = measurer.lineHeight(absoluteFloor, font),
+                    capHeight = measurer.capHeight(absoluteFloor, font),
+                    anchor = box.centerY.toFloat(),
+                    spans = listOf(TextSpan(box.left.toFloat(), box.right.toFloat())),
+                ),
+                container,
+                style,
+                fits = false,
+            )
+        }
+    }
+
+    /** Largest size that arrives at exactly [lines] lines inside the container. */
+    private fun bestForLines(
+        text: String,
+        lines: Int,
+        allowHyphen: Boolean,
+        container: TextContainer,
+        style: LayoutStyle,
+        hardFloor: Float,
+        topSize: Float,
+        cacheFor: (Float) -> MeasureCache,
+    ): Solution? {
+        var best: Solution? = null
+        var low = kotlin.math.ceil(hardFloor).toInt()
+        var high = kotlin.math.floor(topSize).toInt()
+        while (low <= high) {
+            val middle = (low + high) / 2
+            val attempt = attemptAt(
+                text,
+                middle.toFloat(),
+                allowHyphen,
+                lineLimit = lines,
+                container = container,
+                style = style,
+                exactLines = lines,
+                cache = cacheFor(middle.toFloat()),
+            )
+            if (attempt != null) {
+                best = attempt
+                low = middle + 1
+            } else {
+                high = middle - 1
             }
         }
+        return best
+    }
 
-        if (!fits) {
-            size = hardFloor
-            while (true) {
-                lines = wrap(normalized, size, lineWidth(size, availableWidth, style), font)
-                val height = measurer.lineHeight(size, font) * style.lineSpacing * lines.size
-                if ((lines.size <= style.maxLines && height <= availableHeight) || size <= absoluteFloor) {
-                    fits = lines.size <= style.maxLines && height <= availableHeight
-                    break
+    /**
+     * Text metrics for one block at one size. Each size is asked about every piece once and then
+     * reused across the line counts the search tries, which is what keeps the search off the
+     * measurer's back: shaping a line is the expensive part of laying text out.
+     */
+    private inner class MeasureCache(private val sizePx: Float, private val font: FontSpec) {
+        private val cache = HashMap<Int, FloatArray>()
+
+        fun widths(pieces: List<TextPiece>): FloatArray =
+            cache.getOrPut(pieces.size * 31 + pieces.hashCode()) {
+                FloatArray(pieces.size) { measurer.measureWidth(pieces[it].text, sizePx, font) }
+            }
+
+        fun space(): Float = cache.getOrPut(CacheKeys.SPACE_KEY) { floatArrayOf(measurer.measureWidth(" ", sizePx, font)) }[0]
+
+        fun dash(): Float = cache.getOrPut(CacheKeys.DASH_KEY) { floatArrayOf(measurer.measureWidth("-", sizePx, font)) }[0]
+    }
+
+    private object CacheKeys {
+        const val SPACE_KEY = -1
+        const val DASH_KEY = -2
+    }
+
+    /** Wrapping at one size with one width, kept for callers that only want line breaking. */
+    fun wrap(text: String, sizePx: Float, maxWidth: Float, font: FontSpec = FontSpec.Default): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val out = ArrayList<String>()
+        for (paragraph in text.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+            val trimmed = paragraph.trim()
+            if (trimmed.isEmpty()) continue
+            val pieces = VietnameseLineBreaker.pieces(trimmed, hyphenate = false)
+            if (pieces.isEmpty()) continue
+            val builder = LineBuilder(pieces, sizePx, font, MeasureCache(sizePx, font))
+            val spans = Array(maxOf(1, pieces.size)) { TextSpan(0f, maxWidth) }
+            val solved = builder.solve(spans, lineLimit = Int.MAX_VALUE)
+            out += if (solved == null) {
+                VietnameseLineBreaker.forceSplit(trimmed) { remaining ->
+                    measurer.breakIndex(remaining, sizePx, font, maxWidth)
                 }
-                size -= 1f
+            } else {
+                solved.map { builder.text(it.start, it.end - 1) }
             }
         }
+        if (out.isEmpty() && text.isNotBlank()) out += text.trim()
+        return out
+    }
 
-        val lineHeight = measurer.lineHeight(size, font)
-        val blockHeight = lineHeight * style.lineSpacing * lines.size
+    private data class SolutionLine(val start: Int, val end: Int, val text: String, val width: Float = 0f)
+
+    private data class Solution(
+        val size: Float,
+        val lines: List<SolutionLine>,
+        val pitch: Float = 0f,
+        val capHeight: Float = 0f,
+        val anchor: Float = 0f,
+        val spans: List<TextSpan> = emptyList(),
+    )
+
+    private data class Placement(val pitch: Float, val capHeight: Float, val anchor: Float)
+
+    private fun build(solution: Solution, container: TextContainer, style: LayoutStyle, fits: Boolean): TextLayout {
+        val font = style.font
+        val count = solution.lines.size.coerceAtLeast(1)
+        val pitch = solution.pitch.takeIf { it > 0f } ?: measurer.lineHeight(solution.size, font)
+        val capHeight = solution.capHeight.takeIf { it > 0f } ?: measurer.capHeight(solution.size, font)
         return TextLayout(
-            lines = lines,
-            textSizePx = size,
-            lineHeightPx = lineHeight * style.lineSpacing,
-            blockHeightPx = blockHeight,
-            box = box,
-            padding = padding,
+            lines = solution.lines.map { it.text },
+            textSizePx = solution.size,
+            lineHeightPx = pitch,
+            blockHeightPx = pitch * count,
+            box = container.bounds,
+            padding = container.paddingPx,
             font = font,
             fits = fits,
             alignment = style.alignment,
-            capHeightPx = measurer.capHeight(size, font),
+            capHeightPx = capHeight,
+            anchorY = solution.anchor,
+            lineSpans = solution.spans,
+            container = container,
         )
     }
 
-    private fun wordsFit(text: String, sizePx: Float, maxWidth: Float, font: FontSpec): Boolean =
-        text.split(Regex("\\s+")).all { word -> measurer.measureWidth(word, sizePx, font) <= maxWidth || word.any { it.isCjkChar() } }
+    private fun paddingFor(box: RectI, style: LayoutStyle): Float =
+        maxOf(style.minPaddingPx, minOf(box.width, box.height) * style.paddingFactor)
 
-    /** Wrapping width for one size, leaving room for the outline that will be drawn later. */
-    private fun lineWidth(sizePx: Float, availableWidth: Float, style: LayoutStyle): Float =
-        (availableWidth - sizePx * style.strokeWidthFactor * 2f).coerceAtLeast(4f)
-
-    fun wrap(text: String, sizePx: Float, maxWidth: Float, font: FontSpec = FontSpec.Default): List<String> {
-        if (text.isEmpty()) return emptyList()
-        val hardLines = text.split('\n')
-        val result = ArrayList<String>()
-        for (hardLine in hardLines) {
-            result += wrapParagraph(hardLine, sizePx, maxWidth, font)
+    private fun placement(
+        size: Float,
+        count: Int,
+        box: RectI,
+        style: LayoutStyle,
+        font: FontSpec,
+        ignoreHeight: Boolean,
+    ): Placement? {
+        val capHeight = measurer.capHeight(size, font)
+        val natural = measurer.lineHeight(size, font)
+        val sourceScaled = if (style.sourceLinePitchPx > 0f && style.sourceTextSizePx > 0f) {
+            style.sourceLinePitchPx * size / style.sourceTextSizePx
+        } else {
+            natural * style.lineSpacing
         }
-        return result
+        val pitch = sourceScaled.coerceIn(natural * 0.95f, natural * 1.85f)
+        if (!ignoreHeight && pitch * count > box.height + 0.5f) return null
+        val band = (count - 1) * pitch + capHeight
+        val wanted = style.capBandCenterYPx ?: box.centerY.toFloat()
+        val minCenter = box.top + band / 2f
+        val maxCenter = box.bottom - band / 2f
+        val anchor = if (minCenter > maxCenter) (box.top + box.bottom) / 2f else wanted.coerceIn(minCenter, maxCenter)
+        return Placement(pitch, capHeight, anchor)
     }
 
-    private fun wrapParagraph(paragraph: String, sizePx: Float, maxWidth: Float, font: FontSpec): List<String> {
-        val trimmed = paragraph.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val tokens = tokenize(trimmed)
-        val lines = ArrayList<String>()
-        var current = StringBuilder()
+    /** Per-line spans for a block of [count] lines, reduced by the outline drawn around it. */
+    private fun spansFor(count: Int, placement: Placement, container: TextContainer, style: LayoutStyle, size: Float): Array<TextSpan> {
+        val inset = size * style.strokeWidthFactor
+        val blockTop = placement.anchor - ((count - 1) * placement.pitch + placement.capHeight) / 2f
+        return Array(count) { index ->
+            val glyphTop = blockTop + index * placement.pitch
+            val glyphBottom = glyphTop + placement.capHeight + size * DESCENDER_SHARE
+            val span = container.spanBetween(glyphTop, glyphBottom)
+            TextSpan(span.left + inset, span.right - inset)
+        }
+    }
 
-        fun flush() {
-            if (current.isNotEmpty()) {
-                lines += current.toString().trim()
-                current = StringBuilder()
+    private fun attemptAt(
+        text: String,
+        size: Float,
+        allowHyphen: Boolean,
+        lineLimit: Int,
+        container: TextContainer,
+        style: LayoutStyle,
+        ignoreHeight: Boolean = false,
+        exactLines: Int? = null,
+        cache: MeasureCache? = null,
+    ): Solution? {
+        if (size <= 0f) return null
+        val box = container.bounds
+        val font = style.font
+        val paragraphs = text.split('\n')
+            .filter { it.isNotBlank() }
+            .map {
+                if (allowHyphen) {
+                    VietnameseLineBreaker.pieces(it.trim(), hyphenate = true)
+                } else {
+                    VietnameseLineBreaker.pieces(it.trim())
+                }
+            }
+            .filter { it.isNotEmpty() }
+        if (paragraphs.isEmpty()) return null
+        val totalPieces = paragraphs.sumOf { it.size }
+
+        if (exactLines == null) {
+            val limit = lineLimit.coerceAtMost(maxOf(1, totalPieces))
+            val single = placement(size, 1, box, style, font, ignoreHeight) ?: return null
+            val fitsHeight = if (ignoreHeight) limit else maxOf(1, kotlin.math.floor(box.height / single.pitch).toInt())
+            val preferred = style.preferredLines.takeIf { it > 0 } ?: limit
+            var assumed = minOf(limit, preferred).coerceAtLeast(1).coerceAtMost(fitsHeight)
+            var solved: List<SolutionLine>? = null
+            var iteration = 0
+            while (iteration++ < SPAN_ITERATIONS) {
+                val candidate = placement(size, assumed, box, style, font, ignoreHeight)
+                if (candidate == null) {
+                    if (assumed <= 1) return null
+                    assumed -= 1
+                    continue
+                }
+                val spans = spansFor(assumed, candidate, container, style, size)
+                val lines = solve(paragraphs, size, font, spans, lineLimit, cache = cache) ?: return null
+                if (lines.size > lineLimit) return null
+                solved = lines
+                if (lines.size == assumed) break
+                assumed = lines.size.coerceAtLeast(1)
+            }
+            val lines = solved ?: return null
+            return validated(lines, size, container, style, font, ignoreHeight)
+        }
+
+        val placement = placement(size, exactLines, box, style, font, ignoreHeight) ?: return null
+        val spans = spansFor(exactLines, placement, container, style, size)
+        val lines = solve(paragraphs, size, font, spans, exactLines, exact = true, cache = cache ?: MeasureCache(size, font)) ?: return null
+        if (lines.size != exactLines) return null
+        return validated(lines, size, container, style, font, ignoreHeight)
+    }
+
+    /** Accepts a solution only when every line really fits the span it will be drawn in. */
+    private fun validated(
+        lines: List<SolutionLine>,
+        size: Float,
+        container: TextContainer,
+        style: LayoutStyle,
+        font: FontSpec,
+        ignoreHeight: Boolean,
+    ): Solution? {
+        val exact = placement(size, lines.size, container.bounds, style, font, ignoreHeight) ?: return null
+        val blockTop = exact.anchor - ((lines.size - 1) * exact.pitch + exact.capHeight) / 2f
+        val inset = size * style.strokeWidthFactor
+        val spans = ArrayList<TextSpan>(lines.size)
+        for ((index, line) in lines.withIndex()) {
+            val glyphTop = blockTop + index * exact.pitch
+            val glyphBottom = glyphTop + exact.capHeight + size * DESCENDER_SHARE
+            val span = container.spanBetween(glyphTop, glyphBottom)
+            val usable = TextSpan(span.left + inset, span.right - inset)
+            if (usable.width < 1f || line.width > usable.width + 0.01f) return null
+            spans += usable
+        }
+        return Solution(
+            size = size,
+            lines = lines,
+            pitch = exact.pitch,
+            capHeight = exact.capHeight,
+            anchor = exact.anchor,
+            spans = spans,
+        )
+    }
+
+    private fun solve(
+        paragraphs: List<List<TextPiece>>,
+        size: Float,
+        font: FontSpec,
+        spans: Array<TextSpan>,
+        lineLimit: Int,
+        exact: Boolean = false,
+        cache: MeasureCache? = null,
+    ): List<SolutionLine>? {
+        val metrics = cache ?: MeasureCache(size, font)
+        val lines = ArrayList<SolutionLine>()
+        for ((index, paragraph) in paragraphs.withIndex()) {
+            val builder = LineBuilder(paragraph, size, font, metrics)
+            val last = index == paragraphs.lastIndex
+            val budget = if (lineLimit == Int.MAX_VALUE) Int.MAX_VALUE else lineLimit - lines.size
+            if (budget <= 0) return null
+            val solved = if (exact && last) {
+                // The last paragraph has to take the lines that are left, so the block ends up the
+                // size that was asked for.
+                builder.solve(spans, budget, offset = lines.size, exactLines = budget) ?: return null
+            } else {
+                builder.solve(spans, budget, offset = lines.size) ?: return null
+            }
+            lines += solved
+            if (lineLimit != Int.MAX_VALUE && lines.size > lineLimit) return null
+        }
+        return lines
+    }
+
+    /**
+     * Breaks one paragraph into lines by dynamic programming.
+     *
+     * State is (line, piece index); a transition is one line. The cost of a line is the square of
+     * the share of its span it leaves empty, so a block that spreads its slack evenly beats one
+     * that fills every line but the last. [offset] is the line index within the whole block, which
+     * selects the span: the top and bottom lines of a bubble get less width than its waist.
+     */
+    private inner class LineBuilder(
+        private val pieces: List<TextPiece>,
+        private val sizePx: Float,
+        private val font: FontSpec,
+        cache: MeasureCache,
+    ) {
+        private val widths = cache.widths(pieces)
+        private val spaceWidth = cache.space()
+        private val dashWidth = cache.dash()
+        private val cumulative = FloatArray(pieces.size + 1)
+
+        init {
+            var running = 0f
+            for (index in pieces.indices) {
+                running += widths[index] + leadingSeparator(index)
+                cumulative[index + 1] = running
             }
         }
 
-        for (token in tokens) {
-            val needsSpace = !token.cjk && current.isNotEmpty() && !current.lastIsCjkChar()
-            val candidate = if (needsSpace) "$current ${token.text}" else "$current${token.text}"
-            if (measurer.measureWidth(candidate, sizePx, font) <= maxWidth) {
-                current = StringBuilder(candidate)
-                continue
+        private fun leadingSeparator(index: Int): Float = when {
+            index == 0 -> 0f
+            pieces[index].join == PieceJoin.SPACE -> spaceWidth
+            pieces[index].join == PieceJoin.HYPHEN -> dashWidth
+            else -> 0f
+        }
+
+        private fun insertedHyphenAfter(end: Int): Boolean =
+            end < pieces.size - 1 && pieces[end + 1].join == PieceJoin.SOFT
+
+        private fun keepsHyphenAfter(end: Int): Boolean =
+            end < pieces.size - 1 && pieces[end + 1].join == PieceJoin.HYPHEN
+
+        private fun width(start: Int, end: Int): Float {
+            val base = cumulative[end + 1] - cumulative[start] - leadingSeparator(start)
+            return if (insertedHyphenAfter(end) || keepsHyphenAfter(end)) base + dashWidth else base
+        }
+
+        fun text(start: Int, end: Int): String {
+            val builder = StringBuilder()
+            for (index in start..end) {
+                if (index > start) {
+                    when (pieces[index].join) {
+                        PieceJoin.SPACE -> builder.append(' ')
+                        PieceJoin.HYPHEN -> builder.append('-')
+                        else -> Unit
+                    }
+                }
+                builder.append(pieces[index].text)
             }
-            if (current.isEmpty()) {
-                if (measurer.measureWidth(token.text, sizePx, font) <= maxWidth) {
-                    current = StringBuilder(token.text)
-                } else {
-                    lines += splitLongToken(token.text, sizePx, maxWidth, font)
+            if (insertedHyphenAfter(end) || keepsHyphenAfter(end)) builder.append('-')
+            return builder.toString()
+        }
+
+        fun solve(
+            spans: Array<TextSpan>,
+            lineLimit: Int,
+            offset: Int = 0,
+            exactLines: Int? = null,
+        ): List<SolutionLine>? {
+            val count = pieces.size
+            if (count == 0) return null
+            val limit = lineLimit.coerceAtMost(count)
+            if (limit <= 0) return null
+            val inf = Float.MAX_VALUE
+            val cost = Array(limit + 1) { FloatArray(count + 1) { inf } }
+            val from = Array(limit + 1) { IntArray(count + 1) { -1 } }
+            cost[0][0] = 0f
+            for (line in 1..limit) {
+                val span = spans.getOrElse(offset + line - 1) { spans.last() }
+                val spanWidth = span.width
+                if (spanWidth < 1f) continue
+                for (end in 1..count) {
+                    var best = inf
+                    var bestStart = -1
+                    // A line grows as its start moves left, so the first start that is too wide
+                    // ends the search: every earlier one is wider still.
+                    var start = end - 1
+                    while (start >= 0) {
+                        val lineWidth = width(start, end - 1)
+                        if (lineWidth > spanWidth + 0.01f) break
+                        if (cost[line - 1][start] != inf && (start == 0 || pieces[start - 1].canEndLine)) {
+                            val candidate = cost[line - 1][start] + lineCost(start, end, line, spanWidth, lineWidth)
+                            if (candidate < best) {
+                                best = candidate
+                                bestStart = start
+                            }
+                        }
+                        start--
+                    }
+                    cost[line][end] = best
+                    from[line][end] = bestStart
+                }
+            }
+            var bestLines = -1
+            var bestCost = inf
+            if (exactLines != null) {
+                val only = exactLines.coerceAtMost(limit)
+                if (only > 0 && cost[only][count] < inf) {
+                    bestLines = only
+                    bestCost = cost[only][count]
                 }
             } else {
-                flush()
-                if (measurer.measureWidth(token.text, sizePx, font) <= maxWidth) {
-                    current = StringBuilder(token.text)
-                } else {
-                    lines += splitLongToken(token.text, sizePx, maxWidth, font)
+                for (line in 1..limit) {
+                    if (cost[line][count] < bestCost) {
+                        bestCost = cost[line][count]
+                        bestLines = line
+                    }
                 }
             }
-        }
-        flush()
-        if (lines.isEmpty()) lines += trimmed
-        return balanceLines(lines, sizePx, maxWidth, font)
-    }
-
-    private fun balanceLines(lines: List<String>, sizePx: Float, maxWidth: Float, font: FontSpec): List<String> {
-        if (lines.size < 2) return lines
-        val balanced = lines.toMutableList()
-        repeat(2) {
-            for (index in 0 until balanced.lastIndex) {
-                val previousWords = balanced[index].split(' ').toMutableList()
-                val nextWords = balanced[index + 1].split(' ').toMutableList()
-                if (previousWords.size < 2 || nextWords.isEmpty()) continue
-
-                while (previousWords.size > 1) {
-                    val movedWord = previousWords.last()
-                    val nextCandidate = (listOf(movedWord) + nextWords).joinToString(" ")
-                    if (measurer.measureWidth(nextCandidate, sizePx, font) > maxWidth) break
-                    val previousLine = previousWords.joinToString(" ")
-                    val previousCandidate = previousWords.dropLast(1).joinToString(" ")
-                    val currentDifference = kotlin.math.abs(
-                        measurer.measureWidth(previousLine, sizePx, font) -
-                            measurer.measureWidth(balanced[index + 1], sizePx, font),
-                    )
-                    val balancedDifference = kotlin.math.abs(
-                        measurer.measureWidth(previousCandidate, sizePx, font) -
-                            measurer.measureWidth(nextCandidate, sizePx, font),
-                    )
-                    if (balancedDifference >= currentDifference) break
-                    previousWords.removeAt(previousWords.lastIndex)
-                    nextWords.add(0, movedWord)
-                    balanced[index] = previousWords.joinToString(" ")
-                    balanced[index + 1] = nextWords.joinToString(" ")
-                }
+            if (bestLines < 0) return null
+            val lines = ArrayList<SolutionLine>(bestLines)
+            var end = count
+            var line = bestLines
+            while (line > 0) {
+                val start = from[line][end]
+                if (start < 0) return null
+                lines += SolutionLine(start, end, text(start, end - 1), width(start, end - 1))
+                end = start
+                line--
             }
+            lines.reverse()
+            return lines
         }
-        return balanced
-    }
 
-    private fun splitLongToken(token: String, sizePx: Float, maxWidth: Float, font: FontSpec): List<String> {
-        val pieces = ArrayList<String>()
-        var remaining = token
-        var guard = 0
-        while (remaining.isNotEmpty() && guard++ < 200) {
-            val fit = measurer.breakIndex(remaining, sizePx, font, maxWidth)
-            val take = fit.coerceIn(1, remaining.length)
-            pieces += remaining.substring(0, take)
-            remaining = remaining.substring(take)
+        private fun lineCost(start: Int, end: Int, line: Int, spanWidth: Float, lineWidth: Float): Float {
+            val slack = ((spanWidth - lineWidth) / spanWidth).coerceIn(0f, 1f)
+            val last = end == pieces.size
+            var cost = slack * slack
+            if (last) cost *= LAST_LINE_WEIGHT
+            cost += LINE_COST
+            val piecesInLine = end - start
+            if (last && line > 1 && piecesInLine == 1) cost += WIDOW_PENALTY
+            if (last && line > 1 && lineWidth < spanWidth * 0.45f) cost += SHORT_LAST_PENALTY
+            if (piecesInLine == 1 && pieces[start].text.length == 1) cost += ORPHAN_PENALTY
+            if (insertedHyphenAfter(end - 1)) cost += HYPHEN_PENALTY
+            return cost
         }
-        return pieces
-    }
-
-    private data class Token(val text: String, val cjk: Boolean)
-
-    private fun tokenize(text: String): List<Token> {
-        val tokens = ArrayList<Token>()
-        val word = StringBuilder()
-        fun flushWord() {
-            if (word.isNotEmpty()) {
-                tokens += Token(word.toString(), cjk = false)
-                word.clear()
-            }
-        }
-        for (char in text) {
-            when {
-                char.isWhitespace() -> flushWord()
-                char.isCjkChar() -> {
-                    flushWord()
-                    tokens += Token(char.toString(), cjk = true)
-                }
-                else -> word.append(char)
-            }
-        }
-        flushWord()
-        return tokens
-    }
-
-    private fun Char.isCjkChar(): Boolean {
-        val code = code
-        return (code in 0x3040..0x30FF) ||
-            (code in 0x3400..0x4DBF) ||
-            (code in 0x4E00..0x9FFF) ||
-            (code in 0xAC00..0xD7AF) ||
-            (code in 0xF900..0xFAFF) ||
-            (code in 0x20000..0x2FA1F)
-    }
-
-    private fun StringBuilder.lastIsCjkChar(): Boolean {
-        if (isEmpty()) return false
-        return this[length - 1].isCjkChar()
     }
 }

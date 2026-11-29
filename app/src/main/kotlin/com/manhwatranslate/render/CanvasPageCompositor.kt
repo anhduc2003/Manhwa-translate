@@ -66,15 +66,23 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             )
         }
 
-        val strokeWidth = layout.textSizePx * style.strokeWidthFactor * palette.strokeScale
+        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val strokeWidth = layout.textSizePx * strokeFactor * palette.strokeScale
+        val shadow = item.shadowEnabled ?: style.shadowEnabled
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
             val width = paint.measureText(line)
-            val left = layout.leftFor(width)
+            val left = layout.leftFor(width, index)
+            val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
+            if (lineTurn != 0f) {
+                // A source line that is not level keeps its own angle inside the block.
+                canvas.save()
+                canvas.rotate(lineTurn, left + width / 2f, baseline - layout.capHeightPx / 2f)
+            }
 
-            if (style.shadowEnabled && palette.shadow != Color.TRANSPARENT) {
+            if (shadow && palette.shadow != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL
                 paint.color = linePalette.text
                 paint.setShadowLayer(
@@ -99,6 +107,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             paint.style = Paint.Style.FILL
             paint.color = linePalette.text
             canvas.drawText(line, left, baseline, paint)
+            if (lineTurn != 0f) canvas.restore()
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()

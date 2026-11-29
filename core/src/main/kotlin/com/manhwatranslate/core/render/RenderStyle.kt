@@ -34,6 +34,15 @@ data class RenderItem(
     val originalTextColorArgb: Int = 0,
     /** Source colors projected onto the translated lines, in draw order. */
     val lineTextColors: List<Int> = emptyList(),
+    /**
+     * Outline weight measured from the source ink, as a share of the text size. Zero keeps the
+     * style's own value, which is what a caller that has not measured anything gets.
+     */
+    val strokeWidthFactor: Float = 0f,
+    /** Drop shadow measured on the source lettering; null keeps the style's own setting. */
+    val shadowEnabled: Boolean? = null,
+    /** Rotation each line adds on top of [rotationDegrees], measured from its own source line. */
+    val lineRotationsDegrees: List<Float> = emptyList(),
 )
 
 /**
