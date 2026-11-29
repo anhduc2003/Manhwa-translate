@@ -1757,7 +1757,8 @@ private fun OcrPickerSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Dò bóng thoại & chữ bằng AI (Comic + CTD)",
-                subtitle = "Chạy trực tiếp comic-detector.onnx & ctd-seg-1024.onnx tích hợp sẵn trên máy",
+                subtitle = "comic-detector + ctd-seg chạy trên máy: gộp nét chữ thành từng dòng, " +
+                    "đo độ nghiêng để đọc được cả SFX và chữ cách điệu",
                 checked = settings.useTextDetector,
                 onCheckedChange = { enabled -> onUpdate { it.copy(useTextDetector = enabled) } },
             )

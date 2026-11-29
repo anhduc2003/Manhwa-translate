@@ -39,8 +39,8 @@ class HeatmapRegionsTest {
                 prob[y * HeatmapRegions.INPUT + x] = 0.9f
             }
         }
-        val found = HeatmapRegions.proposals(prob, threshold = 0.7f)
-        assertEquals(listOf(RectI(60, 40, 120, 80)), found)
+        val found = HeatmapRegions.proposals(prob, threshold = 0.7f).map { TextProposal(it) }
+        assertEquals(listOf(TextProposal(RectI(60, 40, 120, 80))), found)
 
         val missed = HeatmapRegions.uncovered(found, listOf(RectI(58, 38, 122, 82)))
         assertTrue(missed.isEmpty())
