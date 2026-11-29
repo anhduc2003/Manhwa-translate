@@ -32,6 +32,8 @@ data class RenderItem(
     val rotationDegrees: Float = 0f,
     /** Measured ink colour of the original lettering (0 when unknown). */
     val originalTextColorArgb: Int = 0,
+    /** Source colors projected onto the translated lines, in draw order. */
+    val lineTextColors: List<Int> = emptyList(),
 )
 
 /**

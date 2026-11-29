@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 data class TextLine(
     val box: RectI,
     val text: String,
+    val originalTextColorArgb: Int = 0,
 )
 
 /** A detected block of text (a speech bubble, a caption box, a sound effect). */

@@ -3,6 +3,7 @@ package com.manhwatranslate.core.pipeline
 import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
+import com.manhwatranslate.core.erase.InkColorEstimator
 import com.manhwatranslate.core.erase.TextEraser
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.erase.TextMaskBuilder
@@ -28,6 +29,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderStyle
+import com.manhwatranslate.core.render.SourceLineColorMapper
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
 import com.manhwatranslate.core.scan.HeatmapRegions
@@ -882,6 +884,13 @@ class TranslationPipeline(
             val mask = maskBuilder.build(page, region)
             val lettering = mask?.let { estimateLettering(region, it, options) }
             val updated = region.copy(
+                lines = if (mask != null) {
+                    region.lines.map { line ->
+                        line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
+                    }
+                } else {
+                    region.lines
+                },
                 font = lettering?.font ?: region.font,
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
                 originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
@@ -981,11 +990,13 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
             items += RenderItem(
-                layout = layoutFor(region, text, options, cleaned, pageLetteringPx),
+                layout = layout,
                 style = options.render,
                 rotationDegrees = region.rotationDegrees,
                 originalTextColorArgb = region.originalTextColorArgb,
+                lineTextColors = sourceLineColors(region, layout.lines.size),
             )
         }
         onPlanned(items.size)
@@ -995,5 +1006,13 @@ class TranslationPipeline(
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
         val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         return sizes.getOrNull(sizes.size / 2)
+    }
+
+    private fun sourceLineColors(region: TextRegion, targetLineCount: Int): List<Int> {
+        val sourceColors = region.lines.map { line ->
+            line.originalTextColorArgb.takeIf { it != 0 } ?: region.originalTextColorArgb
+        }
+        if (sourceColors.isEmpty() || sourceColors.all { it == 0 }) return emptyList()
+        return SourceLineColorMapper.map(sourceColors, targetLineCount)
     }
 }
