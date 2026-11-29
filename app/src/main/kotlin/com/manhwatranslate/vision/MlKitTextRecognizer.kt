@@ -2,6 +2,7 @@ package com.manhwatranslate.vision
 
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -13,6 +14,7 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
+import com.manhwatranslate.core.scan.BubbleBoundary
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.OcrGeometry
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +64,7 @@ class MlKitTextRecognizer : TileRecognizer {
             val perModel = coroutineScope {
                 models.map { model ->
                     async(Dispatchers.Default) {
-                        runCatching { recognizeWith(model, bitmap, tile) }
+                        runCatching { recognizeWith(model, bitmap, tile, scale) }
                             .getOrDefault(emptyList<TextRegion>())
                     }
                 }.awaitAll()
@@ -105,30 +107,75 @@ class MlKitTextRecognizer : TileRecognizer {
         script: SourceScript,
         bitmap: Bitmap,
         tile: ImageTile,
+        scale: Float,
     ): List<TextRegion> {
         val client = recognizerFor(script)
         val result = client.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
         val regions = ArrayList<TextRegion>()
         for ((index, block) in result.textBlocks.withIndex()) {
             if (block.text.isBlank()) continue
-            val lines = block.lines.mapNotNull { line ->
-                val box = line.boundingBox ?: return@mapNotNull null
-                TextLine(box = RectI(box.left, box.top, box.right, box.bottom), text = line.text)
-            }.filter { it.text.isNotBlank() }
+            val lines = block.lines.flatMap { splitLineByElements(it, tile, scale) }
+                .filter { it.text.isNotBlank() }
             if (lines.isEmpty()) continue
-            val box = block.boundingBox?.let {
-                RectI(it.left, it.top, it.right, it.bottom)
-            } ?: lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }
+            val box = lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }
             regions += TextRegion(
                 id = index,
                 box = box,
                 lines = lines,
-                text = block.text,
+                text = lines.joinToString(" ") { it.text },
                 script = script,
                 confidence = null,
             )
         }
         return regions
+    }
+
+    /**
+     * Splits a single ML Kit [Text.Line] at word (`element`) boundaries when an adjacent outer note
+     * sitting near the same Y baseline was fused into the line across a bubble border or wide gap.
+     */
+    private fun splitLineByElements(
+        line: Text.Line,
+        tile: ImageTile,
+        scale: Float,
+    ): List<TextLine> {
+        val fallbackBox = line.boundingBox ?: return emptyList()
+        val elements = line.elements.filter { it.text.isNotBlank() && it.boundingBox != null }
+        if (elements.size < 2) {
+            return listOf(TextLine(RectI(fallbackBox.left, fallbackBox.top, fallbackBox.right, fallbackBox.bottom), line.text))
+        }
+        val chunks = ArrayList<MutableList<Text.Element>>()
+        var current = arrayListOf(elements.first())
+        for (i in 1 until elements.size) {
+            val prev = elements[i - 1]
+            val curr = elements[i]
+            val prevRect = prev.boundingBox!!
+            val currRect = curr.boundingBox!!
+            val prevTile = OcrGeometry.toPage(RectI(prevRect.left, prevRect.top, prevRect.right, prevRect.bottom), scale, 0, 0)
+            val currTile = OcrGeometry.toPage(RectI(currRect.left, currRect.top, currRect.right, currRect.bottom), scale, 0, 0)
+            val lh = maxOf(prevTile.height, currTile.height, 10)
+            val gapX = currTile.left - prevTile.right
+            val shiftedY = kotlin.math.abs(currTile.centerY - prevTile.centerY) > lh * 0.85f
+            val wideGap = gapX > maxOf((lh * 1.5f).toInt(), 20)
+            val wallBetween = BubbleBoundary.separated(tile.image, prevTile, currTile, lh)
+            if (wideGap || shiftedY || wallBetween) {
+                chunks += current
+                current = arrayListOf(curr)
+            } else {
+                current += curr
+            }
+        }
+        chunks += current
+        if (chunks.size == 1) {
+            return listOf(TextLine(RectI(fallbackBox.left, fallbackBox.top, fallbackBox.right, fallbackBox.bottom), line.text))
+        }
+        return chunks.map { chunk ->
+            val box = chunk.map { el ->
+                val r = el.boundingBox!!
+                RectI(r.left, r.top, r.right, r.bottom)
+            }.reduce { acc, rect -> acc.union(rect) }
+            TextLine(box = box, text = chunk.joinToString(" ") { it.text })
+        }
     }
 
     /** Keeps the most plausible reading for each bubble across the four OCR models. */

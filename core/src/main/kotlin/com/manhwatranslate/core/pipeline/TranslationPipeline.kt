@@ -948,10 +948,10 @@ class TranslationPipeline(
                 lettering = proposals,
             )
         }
-        val refined = RegionMerger.refine(raw, mergerOptions)
+        val refined = RegionMerger.refine(raw, mergerOptions, image = page)
         val withMissed = if (proposals != null) {
             val extra = recognizeMissed(page, refined, proposals, options, onProgress, pageOffsetY)
-            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions)
+            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions, image = page)
         } else {
             refined
         }

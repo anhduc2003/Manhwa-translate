@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.scan
 
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 
@@ -19,13 +20,13 @@ object RegionMerger {
         val mergeAdjacentSplits: Boolean = true,
     )
 
-    fun refine(raw: List<TextRegion>, options: Options = Options()): List<TextRegion> {
+    fun refine(raw: List<TextRegion>, options: Options = Options(), image: ArgbImage? = null): List<TextRegion> {
         val cleaned = raw
             .filter { !it.isBlank }
             .filter { it.box.width >= options.minBoxSizePx && it.box.height >= options.minBoxSizePx }
             .filter { it.letterCount >= options.minLetterCount }
         val deduped = mergeOverlaps(cleaned, options)
-        val stitched = if (options.mergeAdjacentSplits) mergeSplits(deduped, options) else deduped
+        val stitched = if (options.mergeAdjacentSplits) mergeSplits(deduped, options, image) else deduped
         return sortReadingOrder(stitched).mapIndexed { index, region -> region.copy(id = index) }
     }
 
@@ -52,11 +53,11 @@ object RegionMerger {
         return result
     }
 
-    private fun mergeSplits(regions: List<TextRegion>, options: Options): List<TextRegion> {
+    private fun mergeSplits(regions: List<TextRegion>, options: Options, image: ArgbImage?): List<TextRegion> {
         val sorted = regions.sortedBy { it.box.top }
         val result = ArrayList<TextRegion>()
         for (region in sorted) {
-            val split = result.firstOrNull { existing -> isSplit(existing, region, options) }
+            val split = result.firstOrNull { existing -> isSplit(existing, region, options, image) }
             if (split != null) {
                 result.remove(split)
                 result += merge(split, region)
@@ -67,7 +68,7 @@ object RegionMerger {
         return result
     }
 
-    private fun isSplit(a: TextRegion, b: TextRegion, options: Options): Boolean {
+    private fun isSplit(a: TextRegion, b: TextRegion, options: Options, image: ArgbImage?): Boolean {
         val gap = a.box.verticalGap(b.box)
         if (gap > options.maxSplitGapPx) return false
         val overlapWidth = a.box.horizontalOverlap(b.box)
@@ -77,7 +78,12 @@ object RegionMerger {
         if (horizontalOverlapRatio < 0.75f) return false
         val leftAligned = kotlin.math.abs(a.box.left - b.box.left) <= 4
         val centered = kotlin.math.abs(a.box.centerX - b.box.centerX) <= maxOf(3, minWidth / 8)
-        return leftAligned || centered
+        if (!leftAligned && !centered) return false
+        if (image != null) {
+            val lineH = maxOf(10, minOf(a.box.height / a.lines.size.coerceAtLeast(1), b.box.height / b.lines.size.coerceAtLeast(1)))
+            if (BubbleBoundary.separated(image, a.box, b.box, lineH)) return false
+        }
+        return true
     }
 
     private fun merge(a: TextRegion, b: TextRegion): TextRegion {

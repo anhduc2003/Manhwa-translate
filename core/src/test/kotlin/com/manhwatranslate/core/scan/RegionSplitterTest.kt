@@ -215,4 +215,31 @@ class RegionSplitterTest {
         assertEquals("THAT WAS INSANE, IT~ HEHE", split[0].text)
         assertEquals("I surprised you, didn't I?", split[1].text)
     }
+
+    @Test
+    fun `thin 1px grey oval arc touching a dark panel border still splits outer note cleanly`() {
+        val image = page(600, 500)
+        val greyBorder = Colors.opaque(115, 115, 115)
+        // Thin 1px antialiased oval centered at (300, 270), radii (150, 90), touching a dark panel below.
+        for (deg in 0 until 3600) {
+            val rad = Math.toRadians(deg / 10.0)
+            val cx = (300 + 150 * kotlin.math.cos(rad)).toInt()
+            val cy = (270 + 90 * kotlin.math.sin(rad)).toInt()
+            image.set(cx, cy, greyBorder)
+        }
+        // Dark panel interior and horizontal border touching bottom half of the bubble.
+        for (y in 280 until 500) {
+            for (x in 0 until 600) {
+                val dist = kotlin.math.hypot((x - 300) / 150.0, (y - 270) / 90.0)
+                if (dist > 1.0) image.set(x, y, Colors.opaque(70, 72, 78))
+            }
+        }
+        val merged = region(
+            line(90, 155, 290, 190, "Yeah, right~ hehe"),
+            line(195, 195, 405, 230, "...WERE YOU ACTING?"),
+            line(185, 236, 415, 270, "YOU WERE THE SAME AS USUAL."),
+        )
+        val split = RegionSplitter.split(image, listOf(merged))
+        assertEquals(2, split.size, "1px grey oval touching dark panel should split outer note: $split")
+    }
 }
