@@ -76,29 +76,46 @@ class OnnxAccelerator(
         }
 
         if (tryNnapi) {
-            runCatching {
-                val opts = baseOptions(threads).apply { addNnapi() }
-                creator(opts)
-            }.onSuccess { session ->
-                val label = "NNAPI (GPU/NPU)"
-                activeBackends[modelName] = label
-                return ManagedSession(session, label, currentMode)
-            }
+            create(modelName, currentMode, "NNAPI (GPU/NPU)", creator) {
+                baseOptions(threads).apply { addNnapi() }
+            }?.let { return it }
         }
 
-        runCatching {
-            val opts = baseOptions(threads).apply {
-                addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-            }
-            creator(opts)
-        }.onSuccess { session ->
-            val label = "XNNPACK (CPU ${threads}T)"
-            activeBackends[modelName] = label
-            return ManagedSession(session, label, currentMode)
-        }
+        create(modelName, currentMode, "XNNPACK (CPU ${threads}T)", creator) {
+            baseOptions(threads).apply { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+        }?.let { return it }
 
-        val session = creator(baseOptions(threads))
-        val label = "CPU (${threads}T)"
+        // The last rung: whatever the CPU runtime says about this model is what the caller needs to
+        // hear, so its failure is not swallowed.
+        return requireNotNull(
+            create(modelName, currentMode, "CPU (${threads}T)", creator, rethrow = true) {
+                baseOptions(threads)
+            },
+        )
+    }
+
+    /**
+     * One rung of the acceleration ladder: null when the execution provider refuses this model, so
+     * the next rung is tried. Session options hold native state, so they are closed either way —
+     * a model that walks down all three would otherwise leave two sets behind on every open.
+     */
+    private fun create(
+        modelName: String,
+        currentMode: AccelerationMode,
+        label: String,
+        creator: (OrtSession.SessionOptions) -> OrtSession,
+        rethrow: Boolean = false,
+        options: () -> OrtSession.SessionOptions,
+    ): ManagedSession? {
+        val built = options()
+        val session = try {
+            creator(built)
+        } catch (error: Throwable) {
+            if (rethrow) throw error
+            return null
+        } finally {
+            runCatching { built.close() }
+        }
         activeBackends[modelName] = label
         return ManagedSession(session, label, currentMode)
     }

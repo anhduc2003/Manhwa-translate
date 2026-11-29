@@ -215,6 +215,31 @@ class OnnxOcrModelStore(
         ImportedFile(kind, target.absolutePath, name, target.length())
     }
 
+    /**
+     * A bundled model written out to a file, so the runtime maps it from disk instead of holding the
+     * whole model as a Java array. The bundled small recorder is 21 MB of weights; reading it into a
+     * byte array on every open costs that much heap at the exact moment the page and the session are
+     * also being allocated. The copy is made once, and refreshed when the asset no longer matches it.
+     */
+    fun materialize(assetPath: String): File {
+        val dir = File(rootDir, "bundled").apply { mkdirs() }
+        val target = File(dir, assetPath.substringAfterLast('/'))
+        val expected = runCatching { appContext.assets.openFd(assetPath).use { it.length } }.getOrNull()
+        if (target.isFile && target.length() > 0L && (expected == null || target.length() == expected)) {
+            return target
+        }
+        val temp = File(dir, ".${target.name}.tmp")
+        appContext.assets.open(assetPath).use { input ->
+            temp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+        }
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            throw IOException("Không chép được mô hình đi kèm ra bộ nhớ ứng dụng")
+        }
+        return target
+    }
+
     fun deletePack(packId: String) {
         if (packForId(packId).isBuiltIn) return
         dirForPack(packId).deleteRecursively()
