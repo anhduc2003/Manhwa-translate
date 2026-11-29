@@ -40,10 +40,12 @@ class TranslationEngine(
      */
     private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
     /**
-     * Colors a greyscale page after cleaning, when the graph is on disk. Null keeps every page as
-     * cleaned, which is also what a device without the download gets.
+     * Colors a greyscale page after cleaning. Asked per page rather than captured once, because the
+     * graph is unpacked from the APK's assets in the background: the first page after a cold start
+     * may arrive before it is ready and is rendered as cleaned, and every page after that is
+     * coloured with no prompt and no setting. Null keeps every page as cleaned.
      */
-    private val colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null,
+    private val colorizeModel: () -> com.manhwatranslate.core.colorize.ColorFieldModel? = { null },
 ) {
 
     private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
@@ -57,7 +59,7 @@ class TranslationEngine(
         backupRecognizer = backupRecognizer,
         textDetector = textDetector,
         backgroundFiller = backgroundFiller,
-        colorizer = colorizeModel?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
+        colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
         faceCoverage = faceCoverage,
     )
 
