@@ -192,8 +192,7 @@ class TextMaskBuilder(
         segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
         clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
         protectArtwork(mask, segmented.notLettering, width, height)
-        subtractPage(
-            mask = mask,
+        val pagePlate = pagePlate(
             pixels = pixels,
             width = width,
             height = height,
@@ -204,6 +203,19 @@ class TextMaskBuilder(
                 region.box.bottom - bounds.top,
             ),
         )
+        var pagePixelsInMask = 0
+        if (pagePlate != null) {
+            val removable = pagePlate.removable
+            if (removable != null) {
+                for (index in mask.indices) if (removable[index].toInt() != 0) mask[index] = 0
+            }
+            // What survives is page the fill is about to paint. Zero is the healthy answer; anything
+            // above it means the plate test declined page it should have taken, and that region is
+            // where the dark band comes from.
+            for (index in mask.indices) {
+                if (mask[index].toInt() != 0 && pagePlate.detected[index].toInt() != 0) pagePixelsInMask++
+            }
+        }
         if (Morphology.countSet(mask) == 0) return null
 
         return TextMask(
@@ -220,6 +232,7 @@ class TextMaskBuilder(
             secondaryInkArgb = secondaryInk,
             surfaceError = surfaceError,
             roiMask = roi,
+            pagePixelsInMask = pagePixelsInMask,
             inkColours = segmented.inks,
             frame = segmented.frame,
         )
@@ -241,13 +254,16 @@ class TextMaskBuilder(
      * reproduce. Lettering, its antialiased edge and artwork all survive, because none of them is the
      * page's colour where the flood can walk.
      */
-    private fun subtractPage(
-        mask: ByteArray,
+    private class PagePlates(val detected: ByteArray, val removable: ByteArray?)
+
+    private fun pagePlate(
         pixels: IntArray,
         width: Int,
         height: Int,
         box: RectI,
-    ) {
+    ): PagePlates? {
+        var plate: ByteArray? = null
+        var removable: ByteArray? = null
         val page = ByteArray(width * height)
         val queue = IntArray(width * height)
         val margin = ArrayList<Int>(2 * (width + height))
@@ -311,17 +327,22 @@ class TextMaskBuilder(
             val solid = tail.toFloat() / (boxWidth * boxHeight) >= PAGE_PLATE_FILL
             val spans = boxWidth >= width * PAGE_PLATE_SPAN || boxHeight >= height * PAGE_PLATE_SPAN
             if (!solid || !spans) continue
-            // Inside the box the ink test is describing real lettering, so only page around the box can
-            // have been pulled in by the box being wider than the container.
             var inside = 0
             for (index in component) {
                 val x = index % width - box.left
                 val y = index / width - box.top
                 if (x >= 0 && y >= 0 && x < box.width && y < box.height) inside++
             }
+            val detected = plate ?: ByteArray(width * height).also { plate = it }
+            for (index in component) detected[index] = 1
+            // Inside the box the ink test is describing real lettering, so page that a box wider than
+            // the container pulled in is only reported there, never removed.
             if (inside > tail * PAGE_PLATE_INSIDE_SHARE) continue
-            for (index in component) mask[index] = 0
+            val target = removable ?: ByteArray(width * height).also { removable = it }
+            for (index in component) target[index] = 1
         }
+        val found = plate ?: return null
+        return PagePlates(found, removable)
     }
 
     /**

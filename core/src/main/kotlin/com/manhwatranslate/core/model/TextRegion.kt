@@ -104,6 +104,11 @@ data class PageProcessingResult(
     val skipped: List<TextRegion> = emptyList(),
     val warnings: List<String> = emptyList(),
     val elapsedMillis: Long = 0L,
+    /**
+     * Page paper each region's mask still covers, by region id: page the fill is about to paint with
+     * the region's paper. Empty means every region's mask was free of page.
+     */
+    val pagePixelsInMask: Map<Int, Int> = emptyMap(),
 )
 
 enum class PipelineStage {

@@ -118,6 +118,37 @@ class TextMaskBuilderTest {
         }
     }
 
+    /**
+     * The counter has to be able to fire, or it is a zero nobody tested. Here the box covers the
+     * page plate as well as the panel, so the plate test cannot tell the page from the text box and
+     * declines to touch it; the region then reports the page its mask still covers, which is the
+     * number that would have named the caption band.
+     */
+    @Test
+    fun `page left in the mask is reported`() {
+        val image = ArgbImage.filled(400, 200, Colors.opaque(255, 255, 255))
+        val panel = RectI(120, 40, 320, 160)
+        for (y in panel.top until panel.bottom) {
+            for (x in panel.left until panel.right) image.set(x, y, Colors.opaque(20, 22, 28))
+        }
+        for (glyph in 0 until 12) {
+            val left = 124 + glyph * 12
+            for (y in 80 until 96) {
+                for (x in left until left + 7) image.set(x, y, Colors.opaque(243, 243, 243))
+            }
+        }
+        val box = RectI(100, 70, 340, 110)
+        val caption = RectI(100, 80, 336, 100)
+        val region = TextRegion(0, box, listOf(TextLine(caption, "white on a panel")), "white on a panel")
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(
+            mask.pagePixelsInMask > 500,
+            "page the mask still covers must be reported, got ${mask.pagePixelsInMask}",
+        )
+    }
+
     @Test
     fun `artwork in the margin is not swallowed by the mask`() {
         val image = page()

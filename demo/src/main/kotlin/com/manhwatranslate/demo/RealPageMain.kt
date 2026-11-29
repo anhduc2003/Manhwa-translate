@@ -150,6 +150,8 @@ fun main(args: Array<String>) {
     println()
 
     reportLettering(source, result.cleanedImage, result.image, result.regions, translations, pipeline, options)
+    val pagePixels = result.pagePixelsInMask
+    println("Giấy nền còn trong mặt nạ: ${pagePixels.values.sum()} px ở ${pagePixels.size} vùng")
 
     if (System.getProperty("regiondebug") != null) {
         println("Tất cả vùng:")
