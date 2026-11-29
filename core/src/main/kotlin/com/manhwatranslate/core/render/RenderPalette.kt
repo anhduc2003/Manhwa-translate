@@ -5,6 +5,7 @@ import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.layout.InkGradient
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
+import com.manhwatranslate.core.layout.ShadowStyle
 import com.manhwatranslate.core.layout.TextLayout
 
 /** Colours one block of translated text is drawn with. */
@@ -18,10 +19,20 @@ data class TextPalette(
     val gradient: InkGradient? = null,
     /** True when a measured style was dropped because it would not have been readable here. */
     val fellBackToAutoContrast: Boolean = false,
+    /**
+     * True when the source's own colour was not a colour the artist chose — navy dialogue, a
+     * neutral gradient — so the block was lettered in the standard ink instead.
+     */
+    val usedStandardInk: Boolean = false,
     /** Ink the source lettering actually used, whether or not it was kept. */
     val measuredInk: Int = 0,
     /** Outline the source lettering actually used, whether or not it was kept. */
     val measuredOutline: Int = 0,
+    /**
+     * The shadow to draw, when the source had one that the block is keeping. Null means no
+     * measured shadow: either the source had none or its style was not kept here.
+     */
+    val shadowStyle: ShadowStyle? = null,
 )
 
 /**
@@ -39,7 +50,30 @@ object RenderPalette {
 
     private const val DEFAULT_SHADOW = 0x55000000
 
-    private const val VIVID_SATURATION = 65
+    /**
+     * Least Lab chroma an ink needs before its colour is the artist's choice rather than a dark
+     * blue or a grey that happens to be blue-ish. Crimson sits at 66, gold at 63, a mid green and
+     * a purple at 45, and navy at 43 — which is why the hue band below has to do the last part.
+     */
+    private const val MIN_INK_CHROMA = 35f
+
+    /**
+     * Past this chroma the colour is unmistakable whatever its hue — a royal blue at 68 is a choice
+     * to letter in blue, while navy at 43 is the page's own ink. The veto only has to cover the
+     * moderate range, which is where grey-blue and navy sit.
+     */
+    private const val SURE_INK_CHROMA = 55f
+
+    /**
+     * Lab hues, in degrees, that read as the source's blue rather than as a chosen colour: navy,
+     * indigo and steel blue land at 265–295, while a purple the artist meant sits past 305 and a
+     * green at 150. Blue dialogue drawn in blue reads as lettering nobody removed.
+     *
+     * This band only applies to moderate chroma. It is a soft edge on purpose: a colour near it is
+     * a colour nobody can name, and the person's complaint puts those on the standard ink.
+     */
+    private const val BLUE_HUE_FROM = 245f
+    private const val BLUE_HUE_TO = 302f
 
     fun forBlock(
         page: ArgbImage,
@@ -61,7 +95,11 @@ object RenderPalette {
         }
 
         val measured = lettering?.takeIf { it.ink != 0 || it.gradient != null }
-        if (measured != null && LetteringStyler.isLegible(measured, background.argb, MIN_INK_CONTRAST)) {
+        // A measurement is kept when the colour it found is a colour the artist chose. Navy
+        // dialogue is the source's ink, not a choice to reproduce: it has to come out black, or a
+        // reader thinks the original lettering is still there.
+        val stylised = measured != null && isStylisedInk(measured)
+        if (measured != null && stylised && LetteringStyler.isLegible(measured, background.argb, MIN_INK_CONTRAST)) {
             val ink = measured.gradient?.meanArgb ?: measured.ink
             val outline = measured.outline.takeIf {
                 it != 0 && Colors.distance(it, background.argb) >= MIN_OUTLINE_CONTRAST
@@ -75,13 +113,16 @@ object RenderPalette {
                 gradient = measured.gradient,
                 measuredInk = measured.ink,
                 measuredOutline = measured.outline,
+                shadowStyle = measured.shadow,
             )
         }
 
-        val fellBack = measured != null
+        // Reaching here with a stylised measurement means it was legible enough to keep, so what
+        // is left is either a colour the artist did not choose or one this paper cannot carry.
+        val fellBack = measured != null && stylised
+        val policy = measured != null && !stylised
         val vivid = originalTextColorArgb.takeIf {
-            it != 0 && Colors.saturation(it) > VIVID_SATURATION &&
-                Colors.distance(it, background.argb) >= MIN_INK_CONTRAST
+            it != 0 && isStylisedInk(it) && Colors.distance(it, background.argb) >= MIN_INK_CONTRAST
         }
         if (vivid != null) {
             return TextPalette(
@@ -90,6 +131,7 @@ object RenderPalette {
                 shadow = DEFAULT_SHADOW,
                 backgroundArgb = background.argb,
                 fellBackToAutoContrast = fellBack,
+                usedStandardInk = policy,
                 measuredInk = measured?.ink ?: 0,
                 measuredOutline = measured?.outline ?: 0,
             )
@@ -103,6 +145,7 @@ object RenderPalette {
                 strokeScale = darkStrokeScale,
                 backgroundArgb = background.argb,
                 fellBackToAutoContrast = fellBack,
+                usedStandardInk = policy,
                 measuredInk = measured?.ink ?: 0,
                 measuredOutline = measured?.outline ?: 0,
             )
@@ -113,6 +156,7 @@ object RenderPalette {
                 DEFAULT_SHADOW,
                 backgroundArgb = background.argb,
                 fellBackToAutoContrast = fellBack,
+                usedStandardInk = policy,
                 measuredInk = measured?.ink ?: 0,
                 measuredOutline = measured?.outline ?: 0,
             )
@@ -123,12 +167,32 @@ object RenderPalette {
     fun forLine(block: TextPalette, style: RenderStyle, originalTextColorArgb: Int): TextPalette {
         if (block.gradient != null) return block
         if (!style.autoContrast || originalTextColorArgb == 0 ||
-            Colors.saturation(originalTextColorArgb) <= VIVID_SATURATION ||
+            !isStylisedInk(originalTextColorArgb) ||
             Colors.distance(originalTextColorArgb, block.backgroundArgb) < MIN_INK_CONTRAST
         ) {
             return block
         }
         return block.copy(text = originalTextColorArgb, stroke = outlineFor(originalTextColorArgb))
+    }
+
+    /**
+     * True when the ink is a colour the artist chose to letter in, rather than the page's ordinary
+     * dark ink read through JPEG. A gradient counts only when every stop is such a colour: a
+     * neutral or blue-grey gradient is the source's ink shading, not a design.
+     */
+    private fun isStylisedInk(style: LetteringStyle): Boolean {
+        val stops = style.gradient?.stops?.map { it.argb }
+        if (!stops.isNullOrEmpty()) return stops.all { isStylisedInk(it) }
+        return isStylisedInk(style.ink)
+    }
+
+    private fun isStylisedInk(argb: Int): Boolean {
+        if (argb == 0) return false
+        val chroma = Colors.chroma(argb)
+        if (chroma < MIN_INK_CHROMA) return false
+        if (chroma >= SURE_INK_CHROMA) return true
+        val hue = Colors.hueDegrees(argb)
+        return hue < BLUE_HUE_FROM || hue > BLUE_HUE_TO
     }
 
     private class Background(val argb: Int, val luminance: Float)

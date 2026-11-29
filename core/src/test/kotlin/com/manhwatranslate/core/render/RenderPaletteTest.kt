@@ -1,10 +1,15 @@
 package com.manhwatranslate.core.render
 
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.InkGradient
+import com.manhwatranslate.core.layout.InkStop
+import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RenderPaletteTest {
@@ -37,11 +42,120 @@ class RenderPaletteTest {
     }
 
     @Test
-    fun `a line keeps the block color unless its own ink is vivid`() {
+    fun `a line keeps the block color unless its own ink is a colour the artist chose`() {
         val block = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
-        val blue = 0xFF1F3FD0.toInt()
+        val crimson = 0xFFC0392B.toInt()
 
         assertEquals(block, RenderPalette.forLine(block, RenderStyle(), 0xFF202020.toInt()))
-        assertEquals(blue, RenderPalette.forLine(block, RenderStyle(), blue).text)
+        assertEquals(crimson, RenderPalette.forLine(block, RenderStyle(), crimson).text)
+    }
+
+    private fun inkFor(sourceInk: Int, background: Int = 0xFFFFFFFF.toInt()): Int = RenderPalette.forBlock(
+        page(background),
+        layout,
+        RenderStyle(),
+        originalTextColorArgb = sourceInk,
+    ).text
+
+    @Test
+    fun `colours the artist chose are kept, the source's own dark inks are not`() {
+        val standard = RenderStyle().textColor
+        val table = listOf(
+            // A colour the artist chose is lettered in; the page's ordinary ink is not.
+            0xFFC0392B.toInt() to 0xFFC0392B.toInt(),
+            0xFFD4AF37.toInt() to 0xFFD4AF37.toInt(),
+            0xFF2E8B57.toInt() to 0xFF2E8B57.toInt(),
+            0xFF6A4C93.toInt() to 0xFF6A4C93.toInt(),
+            0xFFB03A2E.toInt() to 0xFFB03A2E.toInt(),
+            // At the boundary: moderate chroma inside the blue band is the page's own ink, and it
+            // has to go black even though it is a pleasant blue.
+            0xFF2B488C.toInt() to standard,
+            0xFF2C569E.toInt() to standard,
+            0xFF2C3E8C.toInt() to standard,
+            0xFF3A6EA5.toInt() to standard,
+            0xFF7A8FA8.toInt() to standard,
+            0xFF404040.toInt() to standard,
+            0xFF111111.toInt() to standard,
+            // Moderate chroma just past the band is a purple somebody meant.
+            0xFF6C4A94.toInt() to 0xFF6C4A94.toInt(),
+            0xFF70489A.toInt() to 0xFF70489A.toInt(),
+            // Unmistakable chroma wins over the hue band, so a royal blue stays royal blue.
+            0xFF1E5FD0.toInt() to 0xFF1E5FD0.toInt(),
+        )
+        for ((source, expected) in table) {
+            assertEquals(
+                expected,
+                inkFor(source),
+                "source ${Integer.toHexString(source)} should letter as ${Integer.toHexString(expected)}, " +
+                    "chroma ${Colors.chroma(source)}, hue ${Colors.hueDegrees(source)}",
+            )
+        }
+    }
+
+    @Test
+    fun `the boundary between page ink and chosen ink is measured, not assumed`() {
+        // The two sides of the decision, named: a blue dark enough to be the page's own lettering
+        // and a purple light enough to be grey-ish but meant. Their chroma is what separates them,
+        // and it sits far apart — 45 against 47 with the hue band between.
+        assertTrue(Colors.chroma(0xFF2C569E.toInt()) < 50f, "the borderline blue is moderate chroma")
+        assertTrue(Colors.chroma(0xFF1E5FD0.toInt()) > 60f, "the royal blue is unmistakable chroma")
+        assertEquals(RenderStyle().textColor, inkFor(0xFF2C569E.toInt()))
+        assertEquals(0xFF1E5FD0.toInt(), inkFor(0xFF1E5FD0.toInt()))
+        assertEquals(0xFF6C4A94.toInt(), inkFor(0xFF6C4A94.toInt()))
+    }
+
+    @Test
+    fun `the same ink on a dark bubble comes out white`() {
+        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFF2B488C.toInt(), background = 0xFF15151B.toInt()))
+        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFFEDEDED.toInt(), background = 0xFF15151B.toInt()))
+    }
+
+    @Test
+    fun `a coloured gradient keeps its stops, a neutral one flattens to the standard ink`() {
+        fun paletteWith(lettering: LetteringStyle) = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = lettering,
+        )
+
+        val gold = paletteWith(
+            LetteringStyle(
+                ink = 0xFFFEA050.toInt(),
+                gradient = InkGradient(
+                    dx = 0f,
+                    dy = 1f,
+                    stops = listOf(InkStop(0f, 0xFFFCCF79.toInt()), InkStop(1f, 0xFFFE8437.toInt())),
+                ),
+            ),
+        )
+        assertEquals(2, gold.gradient?.stops?.size, "a gold gradient is a design and survives")
+
+        val navyGradient = paletteWith(
+            LetteringStyle(
+                ink = 0xFF2B488C.toInt(),
+                gradient = InkGradient(
+                    dx = 0f,
+                    dy = 1f,
+                    stops = listOf(InkStop(0f, 0xFF2B488C.toInt()), InkStop(1f, 0xFF4A6B9A.toInt())),
+                ),
+            ),
+        )
+        assertEquals(null, navyGradient.gradient, "a navy gradient is the source's ink, not a design")
+        assertEquals(RenderStyle().textColor, navyGradient.text)
+        assertTrue(navyGradient.usedStandardInk)
+
+        val greyGradient = paletteWith(
+            LetteringStyle(
+                ink = 0xFF404040.toInt(),
+                gradient = InkGradient(
+                    dx = 0f,
+                    dy = 1f,
+                    stops = listOf(InkStop(0f, 0xFF202020.toInt()), InkStop(1f, 0xFF808080.toInt())),
+                ),
+            ),
+        )
+        assertEquals(null, greyGradient.gradient, "a grey gradient is shading, not a design")
     }
 }

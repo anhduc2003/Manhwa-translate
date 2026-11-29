@@ -75,7 +75,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val strokeWidth = layout.textSizePx * strokeFactor * palette.strokeScale
         // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
-        val measuredShadow = item.lettering?.shadow
+        val measuredShadow = palette.shadowStyle
         val shadowColour = when {
             measuredShadow != null -> Color.argb(
                 255,

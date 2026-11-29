@@ -188,12 +188,11 @@ class LetteringStylerTest {
     }
 
     @Test
-    fun `a measured style the paper would swallow falls back to an automatic one`() {
+    fun `a neutral source ink is lettered in the standard ink and says so`() {
         val image = blank()
-        // Grey enough to be seen, too close to the paper to be read without help.
+        // Grey enough to be seen, and still grey: the source's own ink, not a chosen colour.
         val pale = Colors.opaque(220, 220, 222)
         val style = LetteringStyle(ink = pale)
-        assertTrue(!LetteringStyler.isLegible(style, paper, 85f))
         val layout = TextLayoutEngine(FakeMonospaceMeasurer()).layout("Xin chào", RectI(60, 30, 200, 180))
 
         val palette = com.manhwatranslate.core.render.RenderPalette.forBlock(
@@ -204,8 +203,30 @@ class LetteringStylerTest {
             lettering = style,
         )
 
-        assertTrue(palette.fellBackToAutoContrast, "the measurement was dropped and the report says so")
-        assertTrue(palette.text != style.ink, "the block is drawn in a colour that can be read")
+        assertTrue(palette.usedStandardInk, "the source ink was not a colour the artist chose")
+        assertTrue(!palette.fellBackToAutoContrast, "nothing was dropped for being unreadable")
+        assertEquals(com.manhwatranslate.core.render.RenderStyle().textColor, palette.text)
         assertEquals(style.ink, palette.measuredInk, "the report still knows what the source used")
     }
+
+    @Test
+    fun `a coloured ink the paper would swallow falls back to the standard one`() {
+        // A brown-orange ink on a paper of almost the same tone: a colour worth keeping, but not
+        // on this page.
+        val weak = ArgbImage.filled(width, height, Colors.opaque(120, 96, 74))
+        val style = LetteringStyle(ink = Colors.opaque(150, 96, 54))
+        val layout = TextLayoutEngine(FakeMonospaceMeasurer()).layout("Xin chào", RectI(60, 30, 200, 180))
+
+        val palette = com.manhwatranslate.core.render.RenderPalette.forBlock(
+            weak,
+            layout,
+            com.manhwatranslate.core.render.RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = style,
+        )
+
+        assertTrue(palette.fellBackToAutoContrast, "the measurement was dropped and the report says so")
+        assertTrue(palette.text != style.ink, "the block is drawn in a colour that can be read")
+    }
 }
+

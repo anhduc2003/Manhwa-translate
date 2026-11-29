@@ -115,6 +115,7 @@ fun main(args: Array<String>) {
     var gradients = 0
     var styledTotal = 0
     var fallbackTotal = 0
+    var standardTotal = 0
     val pageLetteringPx = result.regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         .let { if (it.isEmpty()) null else it[it.size / 2] }
     for ((index, stat) in stats.withIndex()) {
@@ -153,12 +154,17 @@ fun main(args: Array<String>) {
         styledTotal++
         if (palette.gradient != null) gradients++
         if (palette.fellBackToAutoContrast) fallbackTotal++
+        if (palette.usedStandardInk) standardTotal++
         println(
             "      màu ${stops(region.lettering?.gradient) ?: hex(sourceStops.firstOrNull() ?: 0)}" +
                 " → ${stops(palette.gradient) ?: hex(palette.text)} lệch ${"%.0f".format(error)}, " +
                 "viền ${if (palette.measuredOutline == 0) "—" else hex(palette.measuredOutline)} → ${hex(palette.stroke)}, " +
                 "bóng ${shadowText(region.lettering?.shadow)}, vẽ ${hex(painted)}" +
-                if (palette.fellBackToAutoContrast) ", phải đổi vì không đọc được" else "",
+                when {
+                    palette.fellBackToAutoContrast -> ", phải đổi vì không đọc được"
+                    palette.usedStandardInk -> ", dùng màu tiêu chuẩn"
+                    else -> ""
+                },
         )
     }
     val count = stats.size.coerceAtLeast(1)
@@ -169,7 +175,7 @@ fun main(args: Array<String>) {
     println(
         "Màu: sai lệch trung bình ${"%.0f".format(errorTotal / styledTotal.coerceAtLeast(1))}, " +
             "$gradients/${styledTotal.coerceAtLeast(1)} khối có dốc màu, " +
-            "$fallbackTotal khối phải dùng màu an toàn",
+            "$fallbackTotal khối phải đổi vì không đọc được, $standardTotal khối dùng màu tiêu chuẩn",
     )
     println("Ảnh đã ghi vào ${outputDir.absolutePath}")
 }

@@ -65,7 +65,7 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
         // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
-        val measuredShadow = item.lettering?.shadow
+        val measuredShadow = palette.shadowStyle
         val shadowColour = when {
             measuredShadow != null -> Color(
                 Colors.red(measuredShadow.argb),
