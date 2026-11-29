@@ -65,6 +65,14 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         /** And it is thinner than a glyph: a wide block of colour is a letter, not a border. */
         const val WALL_THICKNESS_FACTOR = 0.4f
+
+        /**
+         * A thin, long stroke that holds this little of itself inside the detected lines is a wall
+         * even when it never gets far from the text: a bubble outline running beside the lettering
+         * sits within the erase margin the whole way, so reach alone cannot tell it from a glyph.
+         * A share this small only happens when the stroke clips the padded boxes at its ends.
+         */
+        const val WALL_INSIDE_SHARE = 0.15f
     }
 
     data class Result(
@@ -290,23 +298,27 @@ class GlyphSegmenter(private val options: Options = Options()) {
             if (area > areaCap) continue
             val boxHeight = componentBottom[id] - componentTop[id] + 1
             val boxWidth = componentRight[id] - componentLeft[id] + 1
+            val inside = insideRoi(id, labels, roi, width)
             // Lettering whose lines touch merges into one tall component, so height alone cannot
             // disqualify it. What is not lettering is a blob that is both far larger than a glyph
             // in every direction and mostly outside the detected lines: a drawing, a border, a tail.
             if (boxHeight > glyphHeight * 2f && boxWidth > glyphWidth * 2f &&
-                insideRoi(id, labels, roi, width) < 0.35f
+                inside < 0.35f
             ) {
                 continue
             }
-            // A container wall: a thin stroke far longer than a glyph that crosses each row once,
-            // and that reaches well past the text it sits beside. A wide solid glyph block also
-            // spans one run per row, so thickness has to agree too, and so does the reach.
+            // A container wall: a thin stroke far longer than a glyph that crosses each row once.
+            // A wide solid glyph block also spans one run per row, so thickness has to agree too.
+            // Reach decides the rest: a wall that runs past the text is far from it, and one that
+            // runs beside the text — an outline the padded boxes only clip at their ends —
+            // barely enters the detected lines at all.
             val extends = maxOf(boxHeight, boxWidth).toFloat()
             val meanWidth = area / extends
             if (extends > lineHeight * WALL_EXTENT_FACTOR &&
                 meanWidth < lineHeight * WALL_THICKNESS_FACTOR &&
                 runsPerRow[id] < WALL_RUNS_PER_ROW &&
-                farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height)
+                (farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height) ||
+                    inside < WALL_INSIDE_SHARE)
             ) {
                 isWall[id] = true
                 continue
