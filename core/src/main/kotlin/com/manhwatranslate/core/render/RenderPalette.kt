@@ -81,8 +81,26 @@ object RenderPalette {
         style: RenderStyle,
         originalTextColorArgb: Int,
         lettering: LetteringStyle? = null,
+    ): TextPalette = forBox(page, layout.box, layout.textSizePx, style, originalTextColorArgb, lettering)
+
+    /**
+     * The same question asked of a bare box, for a caller that has the placement but not a finished
+     * layout: the colorize stage asks it before and after recolouring, to prove a recoloured bubble
+     * did not move the ink the lettering stage will draw.
+     *
+     * [lettering] is the style measured from the source, which colorization never touches; a caller
+     * comparing two pages passes the same value to both, or null to compare the auto-contrast answer
+     * the policy would give on the page's own background.
+     */
+    fun forBox(
+        page: ArgbImage,
+        box: com.manhwatranslate.core.geometry.RectI,
+        textSizePx: Float,
+        style: RenderStyle,
+        originalTextColorArgb: Int,
+        lettering: LetteringStyle? = null,
     ): TextPalette {
-        val background = meanBackground(page, layout)
+        val background = meanBackground(page, box)
         if (!style.autoContrast) {
             return TextPalette(
                 style.textColor,
@@ -137,7 +155,7 @@ object RenderPalette {
             )
         }
         return if (background.luminance < 118f) {
-            val darkStrokeScale = if (layout.textSizePx < 13f) 0f else 0.55f
+            val darkStrokeScale = if (textSizePx < 13f) 0f else 0.55f
             TextPalette(
                 0xFFF6F6F6.toInt(),
                 0xAA040812.toInt(),
@@ -197,17 +215,17 @@ object RenderPalette {
 
     private class Background(val argb: Int, val luminance: Float)
 
-    private fun meanBackground(page: ArgbImage, layout: TextLayout): Background {
+    private fun meanBackground(page: ArgbImage, box: com.manhwatranslate.core.geometry.RectI): Background {
         var sum = 0f
         var sumR = 0L
         var sumG = 0L
         var sumB = 0L
         var count = 0
         val step = maxOf(1, minOf(page.width, page.height) / 400)
-        var y = layout.box.top.coerceAtLeast(0)
-        while (y < layout.box.bottom && y < page.height) {
-            var x = layout.box.left.coerceAtLeast(0)
-            while (x < layout.box.right && x < page.width) {
+        var y = box.top.coerceAtLeast(0)
+        while (y < box.bottom && y < page.height) {
+            var x = box.left.coerceAtLeast(0)
+            while (x < box.right && x < page.width) {
                 val p = page.get(x, y)
                 sum += Colors.luminance(p)
                 sumR += Colors.red(p)

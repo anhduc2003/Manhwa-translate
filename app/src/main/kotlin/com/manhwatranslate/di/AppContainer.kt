@@ -74,6 +74,18 @@ class AppContainer(context: Context) {
     val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
     val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
     val onnxOcrModelStore = OnnxOcrModelStore(appContext)
+    val colorizeModelStore = com.manhwatranslate.vision.ColorizeModelStore(appContext)
+
+    /**
+     * The colorization graph, once it is on the device. It is never downloaded from a page render:
+     * a page that suddenly waits on 66 MB is worse than a page that stays grey, so the store is
+     * asked for the cached file only and a missing graph simply leaves colorize out.
+     */
+    private val colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? by lazy {
+        colorizeModelStore.cached()?.let { file ->
+            runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
+        }
+    }
     val onnxNmtModelStore = OnnxNmtModelStore(appContext)
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
@@ -163,6 +175,7 @@ class AppContainer(context: Context) {
         backupRecognizer = mlKitRecognizer,
         textDetector = onnxTextDetector,
         backgroundFiller = onnxBackgroundFiller,
+        colorizeModel = colorizeModel,
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
     )
