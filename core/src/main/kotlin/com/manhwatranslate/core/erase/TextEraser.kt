@@ -29,12 +29,20 @@ data class EraseOptions(
     val seamCorrectDiffusion: Boolean = true,
     val seamCorrectionLimit: Float = 36f,
     /**
-     * How much better the neural fill must score than the surface fill before AUTO takes it, in the
-     * same colour-distance units AUTO measures both in. A tie would make AUTO flap between two
-     * fills that look the same while paying for the model, so the model has to win by a visible
-     * margin to be worth its windows.
+     * How far the neural fill must beat the surface fill before AUTO takes it, as a share of the
+     * paper's own pixel-to-pixel variation. That variation is the resolution of the comparison
+     * itself, so a win smaller than it is not a measurement, it is noise; the floor keeps a
+     * perfectly flat page from asking for a win of nothing.
      */
-    val modelMargins: Float = 1.5f,
+    val modelMarginShare: Float = 1f,
+
+    /**
+     * Wall-clock milliseconds of neural fill one page may spend, across all of its regions. The
+     * budget is in time rather than in windows so a slow phone spends it on fewer regions instead
+     * of the whole page overrunning; regions that arrive after it is spent take the geometric fill
+     * and say so in [EraseStats.budgetExhausted].
+     */
+    val modelBudgetMillis: Long = 600,
 )
 
 data class EraseStats(
@@ -50,6 +58,8 @@ data class EraseStats(
      * grain error against the paper, and the neural fill's. Null for an explicitly requested mode.
      */
     val choice: String? = null,
+    /** True when this region took the geometric fill because the page's model budget was spent. */
+    val budgetExhausted: Boolean = false,
 ) {
     /** True when the fill that ran is not the one requested, because the model could not run. */
     val fellBack: Boolean get() = modelFailure != null
@@ -63,6 +73,14 @@ class TextEraser(
     /** Optional neural background filler; when absent or rejected, falls back to surface/harmonic fill. */
     private val filler: BackgroundFiller? = null,
 ) {
+    /** Neural milliseconds spent on the page this eraser was built for. */
+    var modelMillis: Long = 0L
+        private set
+
+    /** Regions that took the geometric fill because the page budget was gone. */
+    var budgetSkips: Int = 0
+        private set
+
 
     fun erase(target: ArgbImage, mask: TextMask): EraseStats {
         if (options.mode == EraseMode.AUTO) return eraseAuto(target, mask)
@@ -124,10 +142,11 @@ class TextEraser(
         if (coords.isEmpty()) {
             return EraseStats(geometric, 0)
         }
-        val surface = snapshot(target, coords)
+        val surfaceValues = snapshot(target, coords)
         val grain = ringGrain(target, mask)
         val paperMean = surfaceMean(mask)
-        val surfaceScore = scoreFill(surface, mask, grain, paperMean)
+        val margin = maxOf(MODEL_MARGIN_FLOOR, grain * options.modelMarginShare)
+        val surfaceScore = scoreFill(surfaceValues, mask, grain, paperMean)
 
         val model = filler
         if (model == null) {
@@ -155,8 +174,67 @@ class TextEraser(
             )
         }
 
+        // Every window costs real time on a phone, so the page has a budget and the regions that
+        // arrive after it is spent take the fill that was already measured for them.
+        if (modelMillis >= options.modelBudgetMillis) {
+            budgetSkips++
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                budgetExhausted = true,
+                choice = "budget spent after ${modelMillis}ms, surface %.2f".format(surfaceScore.total),
+            )
+        }
+
+        // One window, centred on the deepest part of the hole, decides whether the rest is worth
+        // paying for. A region that needs nine windows costs one to find out it does not need any.
+        val probe = probeRegion(mask)
+        var probeWon = false
+        if (probe != null) {
+            val probeCoords = maskedPageIndices(target, probe)
+            val probeSurface = snapshot(target, probeCoords)
+            val began = System.nanoTime()
+            val written = fillWithModel(target, probe)
+            modelMillis += (System.nanoTime() - began) / 1_000_000
+            if (written > 0) {
+                val probeModel = snapshot(target, probeCoords)
+                val probeModelScore = scoreFill(probeModel, probe, grain, paperMean)
+                val probeSurfaceScore = scoreFill(probeSurface, probe, grain, paperMean)
+                probeWon = probeModelScore.total + margin < probeSurfaceScore.total
+                restore(target, probeCoords, probeSurface)
+                if (System.getProperty("erase.debug") != null) {
+                    println("PROBE region=${mask.left},${mask.top} surface=${probeSurfaceScore.total} model=${probeModelScore.total} margin=$margin won=$probeWon")
+                }
+            } else {
+                val erased = coords.size + finishRegion(target, mask)
+                return EraseStats(
+                    mode = geometric,
+                    pixelsErased = erased,
+                    usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                    modelFailure = model.lastFailure ?: "neural fill produced nothing",
+                    choice = "model failed, surface %.2f".format(surfaceScore.total),
+                )
+            }
+        }
+
+        if (probe != null && !probeWon) {
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                modelTiles = model.lastTiles,
+                choice = "surface %.2f beat the probe (margin %.2f)".format(surfaceScore.total, margin),
+            )
+        }
+
+        val began = System.nanoTime()
         val written = fillWithModel(target, mask)
+        modelMillis += (System.nanoTime() - began) / 1_000_000
         if (written <= 0) {
+            restore(target, coords, surfaceValues)
             val erased = coords.size + finishRegion(target, mask)
             return EraseStats(
                 mode = geometric,
@@ -168,9 +246,9 @@ class TextEraser(
         }
         val neural = snapshot(target, coords)
         val modelScore = scoreFill(neural, mask, grain, paperMean)
-        val modelWins = modelScore.total + options.modelMargins < surfaceScore.total
+        val modelWins = modelScore.total + margin < surfaceScore.total
         if (!modelWins) {
-            restore(target, coords, surface)
+            restore(target, coords, surfaceValues)
         }
         val erased = coords.size + finishRegion(target, mask)
         return EraseStats(
@@ -178,11 +256,27 @@ class TextEraser(
             pixelsErased = erased,
             usedSurface = !modelWins && geometric == EraseMode.SOLID && mask.surface != null,
             modelTiles = model.lastTiles,
-            choice = "surface %.2f (tint %.2f grain %.2f) vs model %.2f (tint %.2f grain %.2f)".format(
+            choice = "surface %.2f (tint %.2f grain %.2f) vs model %.2f (tint %.2f grain %.2f), margin %.2f".format(
                 surfaceScore.total, surfaceScore.tint, surfaceScore.grain,
-                modelScore.total, modelScore.tint, modelScore.grain,
+                modelScore.total, modelScore.tint, modelScore.grain, margin,
             ),
         )
+    }
+
+    /**
+     * The part of the hole one window can answer for: a centred rectangle at most one model window
+     * wide and tall, trimmed to the mask's own bounds. Null when the hole is smaller than a few
+     * pixels, where a probe would cost more than it explains.
+     */
+    private fun probeRegion(mask: TextMask): TextMask? {
+        val filler = filler ?: return null
+        val edge = filler.probeSize
+        val width = minOf(mask.width, edge)
+        val height = minOf(mask.height, edge)
+        if (width < 16 || height < 16) return null
+        val left = mask.left + (mask.width - width) / 2
+        val top = mask.top + (mask.height - height) / 2
+        return mask.subRegion(RectI(left, top, left + width, top + height))
     }
 
     /** Pixels of the page covered by the mask, in row order. */
@@ -458,6 +552,7 @@ class TextEraser(
         const val RING_FAR = 7
         /** A tint or grain difference below this is invisible, so the surface fill is already exact. */
         const val SURFACE_EXACT = 1.5f
+        const val MODEL_MARGIN_FLOOR = 2f
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
         const val HALO_RADIUS = 4

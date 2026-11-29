@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.erase
 
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.Colors
 import kotlin.math.max
 import kotlin.math.min
@@ -77,6 +78,32 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
          * inside a wide box is kept.
          */
         val notLettering: ByteArray,
+        /** The container the lettering sits in, when one was found; see [Frame]. */
+        val frame: Frame? = null,
+    )
+
+    /**
+     * The container around the lettering, as pixel maps over the same crop the mask is measured on.
+     *
+     * The outline is the thin, long stroke the acceptance rules already refuse to erase; the
+     * interior is everything enclosed by it. A caller that needs to place or bound text inside a
+     * bubble can use [interior] instead of approximating the bubble with a fitted ellipse, and can
+     * use [ring] to stay off the border.
+     */
+    data class Frame(
+        /** Outline pixels: a bubble border, a panel edge or a tail. Never paint over these. */
+        val ring: ByteArray,
+        /** Pixels enclosed by the ring, minus the outline itself and minus the lettering. */
+        val interior: ByteArray,
+        /** Bounds of [ring] in crop coordinates, or null when no outline was found. */
+        val ringBounds: com.manhwatranslate.core.geometry.RectI?,
+        /** Bounds of [interior] in crop coordinates, or null when nothing is enclosed. */
+        val interiorBounds: com.manhwatranslate.core.geometry.RectI?,
+        /**
+         * True when the enclosed area leaks to the edge of the crop, which means the text sits in
+         * an open panel rather than a closed container, and [interior] is a local bound only.
+         */
+        val openToEdge: Boolean,
     )
 
     /** A pixel that may belong to a glyph, and how far it stands off the paper. */
@@ -98,6 +125,12 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
         lineHeight: Float,
         primaryInk: Int,
         secondaryInk: Int,
+        /**
+         * Set when the caller has already established that the region carries one ink colour and
+         * nothing else. Clustering the strong pixels then cannot produce a second ink, so the pass
+         * is skipped; the primary ink the caller measured is used as is.
+         */
+        assumeSingleInk: Boolean = false,
     ): Result? {
         val size = width * height
         val threshold = (texture * options.textureFactor + options.minThreshold).coerceAtMost(options.maxThreshold)
@@ -111,7 +144,11 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
         }
         val rough = BooleanArray(size) { inkness[it] > threshold }
 
-        val inks = estimateInks(pixels, rough, roi, primaryInk, secondaryInk)
+        val inks = if (assumeSingleInk && secondaryInk == 0) {
+            listOf(primaryInk)
+        } else {
+            estimateInks(pixels, rough, roi, primaryInk, secondaryInk)
+        }
         if (inks.isEmpty()) return null
 
         // Standing out from the fitted paper is not enough on a background the fit could not
@@ -239,6 +276,7 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
         }
 
         val accepted = BooleanArray(componentArea.size)
+        val isWall = BooleanArray(componentArea.size)
         var acceptedAny = false
         for (id in componentArea.indices) {
             val area = componentArea[id]
@@ -265,6 +303,7 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
                 runsPerRow[id] < WALL_RUNS_PER_ROW &&
                 farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height)
             ) {
+                isWall[id] = true
                 continue
             }
             if (componentInk[id] * 2 < area) continue
@@ -312,7 +351,101 @@ internal class GlyphSegmenter(private val options: Options = Options()) {
         marked = 0
         for (value in mask) if (value.toInt() != 0) marked++
         if (marked == 0) return null
-        return Result(mask, inks, marked, notLettering)
+        return Result(mask, inks, marked, notLettering, buildFrame(labels, isWall, width, height, roi))
+    }
+
+    /**
+     * Collects the container the lettering sits in from what the acceptance rules already decided:
+     * the thin long strokes they refused are the outline, and everything the outline encloses is
+     * the interior. The fill starts inside the detected text, so it cannot leak out through the
+     * text itself, only around the ends of a stroke that does not close.
+     */
+    private fun buildFrame(
+        labels: IntArray,
+        isWall: BooleanArray,
+        width: Int,
+        height: Int,
+        roi: ByteArray,
+    ): Frame? {
+        var wallCount = 0
+        for (index in labels.indices) {
+            val id = labels[index]
+            if (id >= 0 && isWall[id]) wallCount++
+        }
+        if (wallCount == 0) return null
+
+        val ring = ByteArray(width * height)
+        var ringLeft = width
+        var ringTop = height
+        var ringRight = -1
+        var ringBottom = -1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                val id = labels[index]
+                if (id < 0 || !isWall[id]) continue
+                ring[index] = 1
+                if (x < ringLeft) ringLeft = x
+                if (x > ringRight) ringRight = x
+                if (y < ringTop) ringTop = y
+                if (y > ringBottom) ringBottom = y
+            }
+        }
+
+        // Seed inside the detected text; the letters are the middle of the container by definition.
+        var seed = -1
+        for (index in roi.indices) {
+            if (roi[index].toInt() != 0 && ring[index].toInt() == 0) {
+                seed = index
+                break
+            }
+        }
+        if (seed < 0) return Frame(ring, ByteArray(width * height), RectI(ringLeft, ringTop, ringRight + 1, ringBottom + 1), null, true)
+
+        val interior = ByteArray(width * height)
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        queue[tail++] = seed
+        interior[seed] = 1
+        var openToEdge = false
+        var left = width
+        var top = height
+        var right = -1
+        var bottom = -1
+
+        fun fill(neighbour: Int, nx: Int, ny: Int) {
+            if (ring[neighbour].toInt() != 0 || interior[neighbour].toInt() != 0) return
+            interior[neighbour] = 1
+            queue[tail++] = neighbour
+            if (nx < left) left = nx
+            if (nx > right) right = nx
+            if (ny < top) top = ny
+            if (ny > bottom) bottom = ny
+        }
+
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            if (x == 0 || y == 0 || x == width - 1 || y == height - 1) openToEdge = true
+            if (x < left) left = x
+            if (x > right) right = x
+            if (y < top) top = y
+            if (y > bottom) bottom = y
+            if (x > 0) fill(index - 1, x - 1, y)
+            if (x + 1 < width) fill(index + 1, x + 1, y)
+            if (y > 0) fill(index - width, x, y - 1)
+            if (y + 1 < height) fill(index + width, x, y + 1)
+        }
+        val interiorBounds = if (right < 0) null else RectI(left, top, right + 1, bottom + 1)
+        return Frame(
+            ring = ring,
+            interior = interior,
+            ringBounds = RectI(ringLeft, ringTop, ringRight + 1, ringBottom + 1),
+            interiorBounds = interiorBounds,
+            openToEdge = openToEdge,
+        )
     }
 
     /**

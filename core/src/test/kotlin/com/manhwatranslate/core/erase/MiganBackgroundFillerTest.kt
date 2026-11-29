@@ -312,7 +312,52 @@ class MiganBackgroundFillerTest {
             .erase(hatched.copy(), hatchMask)
         assertTrue(hatchStats.modelTiles > 0, "AUTO must run the network over painted art")
         val choice = requireNotNull(hatchStats.choice) { "AUTO must report how it chose" }
-        assertTrue(choice.contains("surface") && choice.contains("model"), "both scores must be reported: $choice")
+        assertTrue(choice.contains("surface"), "the surface score must be reported: $choice")
+        assertTrue(
+            choice.contains("model") || choice.contains("probe"),
+            "the network's answer must be reported too: $choice",
+        )
+    }
+
+    @Test
+    fun `auto spends its page budget and says how many regions it dropped`() {
+        val image = page(900, 400)
+        paintLetters(image, RectI(40, 40, 420, 90))
+        paintLetters(image, RectI(40, 140, 420, 190))
+        paintLetters(image, RectI(40, 240, 420, 290))
+        val boxes = listOf(RectI(40, 40, 420, 90), RectI(40, 140, 420, 190), RectI(40, 240, 420, 290))
+        val eraser = TextEraser(
+            EraseOptions(mode = EraseMode.AUTO, modelBudgetMillis = 0),
+            filler = MiganBackgroundFiller(GrainModel(level = 0.96f, amplitude = 0.05f)),
+        )
+        val stats = boxes.map { box -> eraser.erase(image.copy(), maskOf(image, box)) }
+
+        assertTrue(stats.all { it.budgetExhausted }, "a zero budget must stop the network on the first region")
+        assertTrue(stats.all { it.modelTiles == 0 }, "no window may be paid for once the budget is gone")
+        assertTrue(eraser.budgetSkips == boxes.size, "every region must be counted: ${eraser.budgetSkips}")
+        assertEquals(0L, eraser.modelMillis)
+    }
+
+    @Test
+    fun `auto probes one window before paying for the rest of the region`() {
+        val image = page(900, 400, shade = 232)
+        // Hatched art under the letters: the surface cannot carry it, so the probe must pass.
+        for (y in 0 until image.height) {
+            for (x in 0 until image.width) {
+                val stripe = if ((x % 10) < 5) 0 else -34
+                image.set(x, y, Colors.opaque(232 + stripe, 232 + stripe, 230 + stripe))
+            }
+        }
+        paintLetters(image, RectI(40, 40, 820, 200))
+        val mask = maskOf(image, RectI(40, 40, 820, 200))
+        val eraser = TextEraser(
+            EraseOptions(mode = EraseMode.AUTO),
+            filler = MiganBackgroundFiller(GrainModel(level = 0.91f, amplitude = 0.06f)),
+        )
+        val stats = eraser.erase(image, mask)
+
+        assertTrue(stats.modelTiles > 0, "a region the surface cannot fill must reach the network: ${stats.choice}")
+        assertTrue(eraser.modelMillis > 0, "the time spent must be measured")
     }
 
     @Test

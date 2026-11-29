@@ -16,6 +16,9 @@ import com.manhwatranslate.core.model.TextRegion
 private const val QUIET_PAPER_TEXTURE = 6f
 private const val MAX_QUIET_SURFACE_ERROR = 12f
 
+/** Collar residual under which a fitted surface cannot improve on the flat paper colour. */
+private const val MAX_FLAT_PAPER_RESIDUAL = 0.5f
+
 class TextMaskBuilder(
     val options: Options = Options(),
 ) {
@@ -105,7 +108,17 @@ class TextMaskBuilder(
         val primaryInk = inks.primary
         val secondaryInk = inks.secondary
         val samples = buildSampleMask(pixels, roi, width, height, paper, primaryInk, secondaryInk)
-        val surface = if (options.fitSurface) BackgroundSurface.fit(pixels, width, height, samples) else null
+        // The surface exists to follow a gradient or a tint the flat paper colour cannot. Where the
+        // flat colour already explains the collar to within a level, fitting one costs a least
+        // squares solve per region and reproduces the colour that is there anyway, so it is skipped
+        // on a measurement of the collar rather than on an assumption about the page.
+        val flatResidual = flatPaperResidual(pixels, samples, paper)
+        val surface = if (options.fitSurface && flatResidual > MAX_FLAT_PAPER_RESIDUAL) {
+            BackgroundSurface.fit(pixels, width, height, samples)
+        } else {
+            null
+        }
+        if (System.getProperty("mask.prof") != null) println("STATS flatResidual=$flatResidual fitted=${surface != null}")
         val backgroundAt = { x: Int, y: Int ->
             surface?.argbAt(x, y) ?: paper
         }
@@ -126,6 +139,9 @@ class TextMaskBuilder(
             lineHeight = medianLineHeight(region).toFloat(),
             primaryInk = primaryInk,
             secondaryInk = secondaryInk,
+            // One ink measured on the page and a collar the flat colour explains: clustering the
+            // strong pixels cannot turn up a second ink, so the pass is skipped.
+            assumeSingleInk = secondaryInk == 0 && surface == null,
         ) ?: return null
         val mask = segmented.mask
         var marked = segmented.marked
@@ -171,6 +187,7 @@ class TextMaskBuilder(
             surfaceError = surfaceError,
             roiMask = roi,
             inkColours = segmented.inks,
+            frame = segmented.frame,
         )
     }
 
@@ -179,6 +196,23 @@ class TextMaskBuilder(
      * halo growth are unconditional, and a wide box makes them creep onto a bubble border, a panel
      * edge or the page beyond it; nothing that far from a glyph is the glyph's own edge.
      */
+    /**
+     * How far the flat paper colour sits from the collar pixels it is meant to describe: the mean
+     * colour distance from every background sample to that one colour. [samples] marks the pixels
+     * the surface must *not* use, so zero is the set to measure. Under a couple of levels there is
+     * nothing for a fitted surface to follow.
+     */
+    private fun flatPaperResidual(pixels: IntArray, samples: ByteArray, paper: Int): Float {
+        var sum = 0f
+        var count = 0
+        for (index in samples.indices) {
+            if (samples[index].toInt() != 0) continue
+            sum += Colors.distance(pixels[index], paper)
+            count++
+        }
+        return if (count == 0) 0f else sum / count
+    }
+
     /**
      * Keeps whatever the segmenter judged to be artwork out of the mask, one pixel of its edge
      * included. A bubble wall that a wide box put next to a letter, or a drawing the letters touch,

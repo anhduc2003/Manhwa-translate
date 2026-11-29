@@ -18,6 +18,13 @@ interface BackgroundFiller {
     val lastFailure: String?
         get() = null
 
+    /**
+     * Edge of the square a probe should be limited to, so one region can be judged for the price of
+     * one window instead of the whole page's worth.
+     */
+    val probeSize: Int
+        get() = 128
+
     /** Model windows the last [fill] ran; 0 when the model was not used. */
     val lastTiles: Int
         get() = 0

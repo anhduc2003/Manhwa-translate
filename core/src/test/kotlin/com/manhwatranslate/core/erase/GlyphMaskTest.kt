@@ -75,6 +75,64 @@ class GlyphMaskTest {
     }
 
     @Test
+    fun `the container outline and the area it encloses are exposed for the lettering stage`() {
+        val image = paper()
+        val box = RectI(110, 120, 210, 150)
+        for (y in 60 until 220) {
+            paint(image, RectI(158, y, 162, y + 1), Colors.opaque(18, 18, 18))
+        }
+        paint(image, RectI(116, 126, 152, 144), Colors.opaque(20, 20, 20))
+        paint(image, RectI(168, 126, 206, 144), Colors.opaque(20, 20, 20))
+
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val frame = requireNotNull(mask.frame) { "a wall crossing the box is a container outline" }
+        val ringAt = { x: Int, y: Int ->
+            x >= mask.left && y >= mask.top && x < mask.right && y < mask.bottom &&
+                frame.ring[(y - mask.top) * mask.width + (x - mask.left)].toInt() != 0
+        }
+        val interiorAt = { x: Int, y: Int ->
+            x >= mask.left && y >= mask.top && x < mask.right && y < mask.bottom &&
+                frame.interior[(y - mask.top) * mask.width + (x - mask.left)].toInt() != 0
+        }
+
+        val row = maxOf(mask.top + 2, 62)
+        assertTrue(ringAt(160, row), "the wall inside the crop must be the ring")
+        assertTrue(!interiorAt(160, row), "the outline itself is not interior")
+        assertTrue(frame.ringBounds != null, "the ring must report where it is")
+        assertTrue(
+            interiorAt(180, row) || interiorAt(140, row),
+            "the area the outline encloses must be filled beside the wall",
+        )
+    }
+
+    @Test
+    fun `a region with no container outline exposes no ring rather than a guess`() {
+        val image = paper()
+        val box = RectI(120, 100, 200, 130)
+        paint(image, RectI(124, 106, 196, 124), Colors.opaque(20, 20, 20))
+
+        val mask = requireNotNull(builder.build(image, region(box)))
+
+        assertTrue(mask.frame == null || mask.frame!!.ringBounds == null, "no outline means no ring")
+    }
+
+    @Test
+    fun `a uniform page takes the measured fast path and masks exactly the same pixels`() {
+        val image = ArgbImage.filled(page, page, Colors.opaque(250, 250, 250))
+        paint(image, RectI(124, 106, 196, 124), Colors.opaque(20, 20, 20))
+        val box = RectI(120, 100, 200, 130)
+
+        val fast = requireNotNull(builder.build(image, region(box)))
+        val fitted = requireNotNull(
+            TextMaskBuilder(TextMaskBuilder.Options(contextPadding = 16)).build(image, region(box)),
+        )
+
+        assertTrue(fast.surface == null, "the flat colour already explains a uniform collar")
+        assertTrue(fitted.markedCount() == fast.markedCount(), "the fast path must mark the same pixels")
+        assertTrue(fitted.data.contentEquals(fast.data), "the masks must be identical pixel for pixel")
+    }
+
+    @Test
     fun `coloured caption lettering is masked`() {
         val image = ArgbImage.filled(page, page, Colors.opaque(238, 226, 206))
         val box = RectI(60, 100, 260, 140)

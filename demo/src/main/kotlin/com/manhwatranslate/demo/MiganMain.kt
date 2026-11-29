@@ -105,22 +105,28 @@ private fun measure(
         var fallbacks = 0
         val chosen = ArrayList<String>(textRegions.size)
         val perRegion = LongArray(textRegions.size)
+        val eraser = TextEraser(
+            EraseOptions(mode = mode),
+            filler = if (mode == EraseMode.MODEL || mode == EraseMode.AUTO) filler() else null,
+        )
+        val reasoning = ArrayList<String>(textRegions.size)
         for ((index, region) in textRegions.withIndex()) {
             val mask = masks[index] ?: continue
-            val eraser = TextEraser(
-                EraseOptions(mode = mode),
-                filler = if (mode == EraseMode.MODEL || mode == EraseMode.AUTO) filler() else null,
-            )
             val regionStarted = System.nanoTime()
             val stats = eraser.erase(working, mask)
+            stats.choice?.let { reasoning += "#${region.id} $it" }
             perRegion[index] = (System.nanoTime() - regionStarted) / 1_000_000
             if (stats.fellBack) fallbacks++
             chosen += "#${region.id} ${stats.mode}${if (stats.modelTiles > 0) "(${stats.modelTiles}t)" else ""}"
         }
         val elapsed = (System.nanoTime() - started) / 1_000_000
         println()
-        println("-- $mode: erase stage ${elapsed}ms, fallbacks $fallbacks")
+        println(
+            "-- $mode: erase stage ${elapsed}ms, fallbacks $fallbacks, " +
+                "model ${eraser.modelMillis}ms in ${eraser.budgetSkips} skipped regions",
+        )
         println("   ${chosen.joinToString("  ")}")
+        for (line in reasoning) println("   why $line")
         println("   box  region                     ink before -> after  left%   residue  drift  grain   peak  invented   ms")
         var totalBefore = 0
         var totalAfter = 0
