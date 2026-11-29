@@ -46,7 +46,9 @@ fun main(args: Array<String>) {
     val measurer = AwtTextMeasurer()
     val pipeline = TranslationPipeline(
         recognizer = FixedRegions(regions),
-        translationService = TranslationService(PseudoTranslator()),
+        translationService = TranslationService(
+            System.getProperty("translations")?.let { FileTranslator(File(it)) } ?: PseudoTranslator(),
+        ),
         measurer = measurer,
         compositor = Java2DCompositor(measurer),
     )
@@ -236,6 +238,25 @@ private class FixedRegions(private val regions: List<TextRegion>) : TileRecogniz
     override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
         kotlinx.coroutines.delay(1)
         return regions.filter { tile.rect.contains(it.box.centerX, it.box.centerY) }
+    }
+}
+
+/**
+ * Translations read from a JSON file of [source text fragment, translation] pairs, so a real page
+ * is laid out with real Vietnamese. A text with no matching fragment is returned unchanged.
+ */
+private class FileTranslator(file: File) : TranslationProvider {
+    private val pairs = Json.decodeFromString<List<List<String>>>(file.readText())
+    override val id: String = "file"
+    override val displayName: String = "File"
+    override val recommendedBatchSize: Int = 24
+
+    override suspend fun translate(
+        texts: List<String>,
+        sourceLanguage: SourceScript,
+        target: TranslationLanguage,
+    ): List<String> = texts.map { text ->
+        pairs.firstOrNull { text.uppercase().contains(it[0].uppercase()) }?.get(1) ?: text
     }
 }
 

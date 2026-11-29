@@ -186,6 +186,18 @@ class TextLayoutEngineTest {
     }
 
     @Test
+    fun `a long word shrinks the text instead of being cut across lines`() {
+        val text = "ĐỌC SỚM TẠI OMEGASCANS.ORG"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val longestWord = "OMEGASCANS.ORG"
+        val box = RectI(0, 0, (longestWord.length * 24f * perChar + 10f).toInt(), 160)
+
+        val layout = engine.layout(text, box, LayoutStyle(maxTextSizePx = 40f))
+
+        assertTrue(layout.lines.any { it.contains(longestWord) }, "word was split: ${layout.lines}")
+    }
+
+    @Test
     fun `the outline is reserved so stroked text stays inside`() {
         val text = "Ngươi nghĩ mình có thể chạy thoát khỏi ta sao"
         val layout = engine.layout(
