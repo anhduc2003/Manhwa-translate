@@ -22,7 +22,7 @@ import kotlin.math.min
  * enclosed holes smaller than a stroke are filled, so the mask is the glyph plus its edge and
  * nothing else.
  */
-internal class GlyphSegmenter(private val options: Options = Options()) {
+class GlyphSegmenter(private val options: Options = Options()) {
 
     data class Options(
         /** Ink must stand this far off the fitted paper, on top of a multiple of the paper's own grain. */
