@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.data.AppSettings
@@ -94,9 +95,9 @@ class AppContainer(context: Context) {
     init {
         appScope.launch {
             val file = colorizeModelStore.ensure() ?: return@launch
-            colorizeModel = runCatching {
-                com.manhwatranslate.vision.OnnxColorizerModel(file)
-            }.getOrNull()
+            colorizeModel = withContext(Dispatchers.IO) {
+                runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
+            }
         }
         // The reader can pick any face from the bundled pack; load it once so a page never
         // redraws with a different lettering than the one chosen in the settings.
@@ -182,7 +183,7 @@ class AppContainer(context: Context) {
         backupRecognizer = mlKitRecognizer,
         textDetector = onnxTextDetector,
         backgroundFiller = onnxBackgroundFiller,
-        colorizeModel = colorizeModel,
+        colorizeModel = { colorizeModel },
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
     )

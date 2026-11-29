@@ -24,15 +24,12 @@ class ColorizeModelStore(context: Context) {
     private val target: File
         get() = File(appContext.filesDir, "colorize/model.onnx").apply { parentFile?.mkdirs() }
 
-    /** The unpacked graph, or null when it has not been unpacked yet. */
-    fun cached(): File? = target.takeIf { it.isFile && it.length() == MODEL_BYTES }
-
     /**
      * The graph, unpacking it if needed. Returns null when the copy cannot be completed or its bytes
      * do not match the pinned hash; the caller reports that and leaves the page as it was.
      */
     suspend fun ensure(onProgress: (Float) -> Unit = {}): File? = withContext(Dispatchers.IO) {
-        cached()?.let { return@withContext it }
+        target.takeIf { it.isFile && it.length() == MODEL_BYTES }?.let { return@withContext it }
         val temporary = File(target.absolutePath + ".part")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
