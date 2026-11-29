@@ -1120,16 +1120,20 @@ class TranslationPipeline(
     ): PreparedPage {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
+        val furniture = CreditFilter.pageFurniture(detected)
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                CreditFilter.isPageCredit(region) -> skipped += region
+                region.id in furniture -> skipped += region
+                // A mark with no word in it — "!", "?", a lone numeral — has nothing to translate.
+                // Erasing it and setting it again at a guessed size only leaves an empty bubble.
+                region.text.none { it.isLetter() } -> skipped += region
                 analysis.isSoundEffect -> skipped += region
                 else -> kept += region
             }
         }
         if (skipped.isNotEmpty()) {
-            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
+            warnings += "Bỏ qua ${skipped.size} vùng không phải lời thoại"
         }
 
         val working = page.copy()
