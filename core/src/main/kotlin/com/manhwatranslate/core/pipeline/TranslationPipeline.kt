@@ -562,6 +562,7 @@ class TranslationPipeline(
         options: PipelineOptions,
         cleaned: ArgbImage?,
         pageLetteringPx: Float? = null,
+        avoid: List<RectI> = emptyList(),
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
@@ -601,7 +602,7 @@ class TranslationPipeline(
             lineSpacing = style.lineSpacing,
             maxLines = style.maxLines,
             font = font,
-            strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
+            strokeWidthFactor = maxOf(region.strokeWidthFactor, style.strokeWidthFactor),
             preferredLines = region.lines.size,
             alignment = BubbleLayoutAnalyzer.inferAlignment(region),
             sourceLinePitchPx = sourceLinePitch(region),
@@ -610,9 +611,9 @@ class TranslationPipeline(
             capBandCenterYPx = capBandCenterY(region),
         )
         val layout = if (container != null) {
-            layoutEngine.layout(drawable, container, layoutStyle)
+            layoutEngine.layout(drawable, container, layoutStyle, avoid)
         } else {
-            layoutEngine.layout(drawable, expanded, layoutStyle)
+            layoutEngine.layout(drawable, expanded, layoutStyle, avoid)
         }
         return layout.copy(facePath = face)
     }
@@ -1247,6 +1248,7 @@ class TranslationPipeline(
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
+        val placed = ArrayList<RectI>()
         for (region in regions) {
             val translation = byId[region.id]
             val text = when {
@@ -1258,7 +1260,16 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
+            // Two blocks drawn over each other read as one garbled line, so every block is laid
+            // out knowing the areas the earlier blocks took. Turned lettering draws in its own
+            // frame, so it neither avoids nor blocks the level blocks.
+            val avoid = if (region.rotationDegrees == 0f) placed.toList() else emptyList()
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, avoid)
+            if (region.rotationDegrees == 0f && layout.lines.isNotEmpty()) {
+                placed += layout.drawnRect(
+                    layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) },
+                )
+            }
             faces?.put(region.id, layout.facePath)
             items += RenderItem(
                 layout = layout,
