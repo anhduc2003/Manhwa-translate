@@ -120,6 +120,19 @@ private const val PAGE_SIZE_PULL_MAX = 1.1f
  */
 private const val BAND_ALLOWANCE = 0.30f
 
+/**
+ * A read this unsure is not a reading of the page: the recogniser guessed at something it could
+ * not spell out, most often a sound effect drawn by hand.
+ */
+private const val LOW_READ_CONFIDENCE = 0.85f
+
+/**
+ * Letters a low-confidence read needs before it is taken for dialogue anyway. A sentence that the
+ * recogniser was unsure of still reads as a sentence; a scrap of five letters under the same
+ * confidence is a mark it spelled out of a drawing.
+ */
+private const val SHORT_READ_LETTERS = 6
+
 /** Size difference below which two blocks in one bubble already read as the same size. */
 private const val SIZE_MATCH_TOLERANCE_PX = 0.5f
 
@@ -1120,16 +1133,21 @@ class TranslationPipeline(
     ): PreparedPage {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
+        val furniture = CreditFilter.pageFurniture(detected)
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                CreditFilter.isPageCredit(region) -> skipped += region
+                region.id in furniture -> skipped += region
+                // A mark with no word in it — "!", "?", a lone numeral — has nothing to translate.
+                // Erasing it and setting it again at a guessed size only leaves an empty bubble.
+                region.text.none { it.isLetter() } -> skipped += region
+                isUnsureScrap(region) -> skipped += region
                 analysis.isSoundEffect -> skipped += region
                 else -> kept += region
             }
         }
         if (skipped.isNotEmpty()) {
-            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
+            warnings += "Bỏ qua ${skipped.size} vùng không phải lời thoại"
         }
 
         val working = page.copy()
@@ -1172,6 +1190,16 @@ class TranslationPipeline(
         }
         applyColorize(working, measured, warnings, options.render)
         return PreparedPage(measured, skipped, working, pagePixels)
+    }
+
+    /**
+     * A few letters the recogniser was not sure of: on a page whose dialogue reads at 0.96 and up,
+     * a five-letter guess at 0.81 is a hand-drawn sound effect spelled out as Latin letters, and
+     * translating it would replace the artist's mark with a word nobody wrote.
+     */
+    private fun isUnsureScrap(region: TextRegion): Boolean {
+        val confidence = region.confidence ?: return false
+        return confidence < LOW_READ_CONFIDENCE && region.text.count { it.isLetter() } < SHORT_READ_LETTERS
     }
 
     /**

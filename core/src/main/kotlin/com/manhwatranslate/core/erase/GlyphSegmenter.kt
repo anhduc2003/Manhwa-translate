@@ -4,6 +4,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.Colors
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Finds the actual lettering pixels in a region instead of trusting the box OCR reported.
@@ -65,6 +66,22 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         /** And it is thinner than a glyph: a wide block of colour is a letter, not a border. */
         const val WALL_THICKNESS_FACTOR = 0.4f
+
+        /** A row of lettering crosses each line it passes more than once on average. */
+        const val GLYPH_RUNS_PER_ROW = 1.5f
+
+        /**
+         * A stroke that reaches this many times the lettering's measured height runs past the text
+         * rather than through it. The region box cannot answer this: a box drawn around one line of
+         * hand lettering is often several times the letters' height.
+         */
+        const val ARTWORK_REACH_FACTOR = 1.4f
+
+        /** And a container edge is this much thinner than the lettering's own median stroke. */
+        const val ARTWORK_STROKE_RATIO = 0.8f
+
+        /** And a glyph, however wide, still carries more ink along its length than a spare edge does. */
+        const val ARTWORK_MEAN_RATIO = 1.2f
     }
 
     data class Result(
@@ -280,6 +297,32 @@ class GlyphSegmenter(private val options: Options = Options()) {
             runsPerRow[id] = if (extent <= 0) 0f else runsPerRow[id] / extent
         }
 
+        // What the lettering itself measures, from the components whose rows it crosses more than
+        // once. A box drawn around one hand-lettered line is often far taller than the letters, so
+        // the box cannot say what a letter's stroke is; these components can.
+        val strokes = componentStrokes(labels, componentArea.size, width, height)
+        val glyphComponents = BooleanArray(componentArea.size)
+        for (id in componentArea.indices) {
+            if (componentSeeds[id] <= 0) continue
+            if (componentArea[id] > areaCap) continue
+            if (runsPerRow[id] < GLYPH_RUNS_PER_ROW) continue
+            glyphComponents[id] = true
+        }
+        val glyphHeights = IntArray(componentArea.size)
+        var glyphCount = 0
+        for (id in componentArea.indices) {
+            if (glyphComponents[id]) glyphHeights[glyphCount++] = componentBottom[id] - componentTop[id] + 1
+        }
+        java.util.Arrays.sort(glyphHeights, 0, glyphCount)
+        val letteringHeight = if (glyphCount == 0) 0f else glyphHeights[glyphCount / 2].toFloat()
+        val glyphStrokes = FloatArray(componentArea.size)
+        var glyphStrokeCount = 0
+        for (id in componentArea.indices) {
+            if (glyphComponents[id]) glyphStrokes[glyphStrokeCount++] = strokes[id]
+        }
+        java.util.Arrays.sort(glyphStrokes, 0, glyphStrokeCount)
+        val letteringStroke = if (glyphStrokeCount == 0) 0f else glyphStrokes[glyphStrokeCount / 2]
+
         val accepted = BooleanArray(componentArea.size)
         val isWall = BooleanArray(componentArea.size)
         var acceptedAny = false
@@ -303,10 +346,32 @@ class GlyphSegmenter(private val options: Options = Options()) {
             // spans one run per row, so thickness has to agree too, and so does the reach.
             val extends = maxOf(boxHeight, boxWidth).toFloat()
             val meanWidth = area / extends
+            // How thick the component is along its own path: its area over the box diagonal. That
+            // diagonal is the stroke's length whether it is drawn upright, level or at an angle, so
+            // the ratio stays near its width where area over the longest side would not.
+            val thickness = minOf(
+                strokes[id],
+                area / sqrt(boxHeight.toFloat() * boxHeight + boxWidth.toFloat() * boxWidth),
+            )
             if (extends > lineHeight * WALL_EXTENT_FACTOR &&
                 meanWidth < lineHeight * WALL_THICKNESS_FACTOR &&
                 runsPerRow[id] < WALL_RUNS_PER_ROW &&
                 farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height)
+            ) {
+                isWall[id] = true
+                continue
+            }
+            // The same edge, this time measured against the lettering in the region rather than the
+            // box: an outline running inside a box far taller than its letters never reaches the
+            // box-relative length, so it would be erased as a glyph. A thin stroke crossing each row
+            // once that runs past the letters and is thinner than their own median stroke is a
+            // container edge, wherever it sits. A letter's stem is either no longer than the letters
+            // or no thinner than their stroke, so it stays.
+            if (letteringStroke > 0f &&
+                extends > letteringHeight * ARTWORK_REACH_FACTOR &&
+                meanWidth < letteringStroke * ARTWORK_MEAN_RATIO &&
+                thickness < letteringStroke * ARTWORK_STROKE_RATIO &&
+                runsPerRow[id] < WALL_RUNS_PER_ROW
             ) {
                 isWall[id] = true
                 continue
@@ -571,6 +636,79 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 for (k in 0 until holeTail) mask[hole[k]] = 1
             }
         }
+    }
+
+    /**
+     * Stroke thickness of every component: the shorter of the median run it makes across a row and
+     * the median run it makes down a column. A vertical stem's rows are one run as wide as the
+     * stem, a horizontal bar's columns are one run as tall as the bar, and a curved edge is as thin
+     * as its most upright section. Area over the box would read a diagonal or a curve as fat, which
+     * is exactly where a bubble outline runs.
+     */
+    private fun componentStrokes(
+        labels: IntArray,
+        components: Int,
+        width: Int,
+        height: Int,
+    ): FloatArray {
+        fun medians(horizontal: Boolean): FloatArray {
+            val outer = if (horizontal) height else width
+            val inner = if (horizontal) width else height
+            val counts = IntArray(components)
+            for (a in 0 until outer) {
+                var runId = -1
+                for (b in 0 until inner) {
+                    val id = labels[if (horizontal) a * width + b else b * width + a]
+                    if (id < 0) {
+                        runId = -1
+                        continue
+                    }
+                    if (id == runId) continue
+                    counts[id]++
+                    runId = id
+                }
+            }
+            val starts = IntArray(components + 1)
+            for (id in 0 until components) starts[id + 1] = starts[id] + counts[id]
+            val runs = IntArray(starts[components])
+            val cursor = IntArray(components)
+            for (a in 0 until outer) {
+                var runId = -1
+                var runStart = 0
+                for (b in 0..inner) {
+                    val id = if (b < inner) labels[if (horizontal) a * width + b else b * width + a] else -1
+                    if (id == runId) continue
+                    if (runId >= 0) {
+                        runs[starts[runId] + cursor[runId]] = b - runStart
+                        cursor[runId]++
+                    }
+                    runId = id
+                    runStart = b
+                }
+            }
+            val result = FloatArray(components)
+            for (id in 0 until components) {
+                val from = starts[id]
+                val to = starts[id + 1]
+                if (to <= from) continue
+                java.util.Arrays.sort(runs, from, to)
+                val count = to - from
+                result[id] = (runs[from + (count - 1) / 2] + runs[from + count / 2]) / 2f
+            }
+            return result
+        }
+
+        val across = medians(true)
+        val down = medians(false)
+        val strokes = FloatArray(components)
+        for (id in 0 until components) {
+            strokes[id] = when {
+                across[id] <= 0f -> down[id]
+                down[id] <= 0f -> across[id]
+                else -> minOf(across[id], down[id])
+            }
+        }
+        return strokes
     }
 
     /**
