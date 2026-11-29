@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Button
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.model.TextRegion
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.ui.components.AppTopBar
 import com.manhwatranslate.ui.components.Pill
@@ -151,6 +154,7 @@ fun EditorScreen(
         onTextChange = { viewModel.updateEditingText(it) },
         onApply = { viewModel.applyEdit() },
         onRetranslate = { viewModel.retranslateSelected() },
+        onScanArea = { viewModel.readArea(it) },
         onMessageShown = { viewModel.consumeMessage() },
     )
 }
@@ -169,6 +173,7 @@ internal fun EditorContent(
     onTextChange: (String) -> Unit,
     onApply: () -> Unit,
     onRetranslate: () -> Unit,
+    onScanArea: (RectI) -> Unit,
     onMessageShown: () -> Unit,
 ) {
     val page = state.page
@@ -177,6 +182,7 @@ internal fun EditorContent(
     val accents = LocalAccents.current
 
     var menuOpen by remember { mutableStateOf(false) }
+    var scanMode by remember { mutableStateOf(false) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -190,6 +196,17 @@ internal fun EditorContent(
                 subtitle = page?.let { "${it.regions.size} vùng · ${it.providerName}" },
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = { scanMode = !scanMode }) {
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = "Quét lại vùng bị sót",
+                            tint = if (scanMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     IconButton(onClick = onToggleOriginal) {
                         Icon(
                             Icons.Outlined.Compare,
@@ -263,6 +280,11 @@ internal fun EditorContent(
                     selectedRegionId = state.selectedRegionId,
                     showBoxes = !state.showOriginal,
                     onSelect = onSelectRegion,
+                    scanMode = scanMode,
+                    onScanArea = {
+                        scanMode = false
+                        onScanArea(it)
+                    },
                 )
             }
             if (state.loading) {
@@ -396,10 +418,14 @@ private fun ZoomablePage(
     selectedRegionId: Int?,
     showBoxes: Boolean,
     onSelect: (Int?) -> Unit,
+    scanMode: Boolean,
+    onScanArea: (RectI) -> Unit,
 ) {
     var canvasSize by remember { mutableStateOf(Size.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var dragStart by remember { mutableStateOf<Offset?>(null) }
+    var dragEnd by remember { mutableStateOf<Offset?>(null) }
     val accents = LocalAccents.current
 
     val fitScale = remember(canvasSize, bitmap) {
@@ -425,12 +451,49 @@ private fun ZoomablePage(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .onSizeChanged { canvasSize = Size(it.width.toFloat(), it.height.toFloat()) }
-            .pointerInput(Unit) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(fitScale * 0.9f, fitScale * 8f)
-                    val factor = newScale / scale
-                    offset = (offset - centroid) * factor + centroid + pan
-                    scale = newScale
+            .pointerInput(scanMode) {
+                if (!scanMode) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val newScale = (scale * zoom).coerceIn(fitScale * 0.9f, fitScale * 8f)
+                        val factor = newScale / scale
+                        offset = (offset - centroid) * factor + centroid + pan
+                        scale = newScale
+                    }
+                }
+            }
+            .pointerInput(scanMode) {
+                if (scanMode) {
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            val start = Offset((position.x - offset.x) / scale, (position.y - offset.y) / scale)
+                            dragStart = start
+                            dragEnd = start
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            dragEnd = Offset((change.position.x - offset.x) / scale, (change.position.y - offset.y) / scale)
+                        },
+                        onDragEnd = {
+                            val start = dragStart
+                            val end = dragEnd
+                            dragStart = null
+                            dragEnd = null
+                            if (start != null && end != null) {
+                                onScanArea(
+                                    RectI(
+                                        min(start.x, end.x).roundToInt(),
+                                        min(start.y, end.y).roundToInt(),
+                                        max(start.x, end.x).roundToInt(),
+                                        max(start.y, end.y).roundToInt(),
+                                    ),
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            dragStart = null
+                            dragEnd = null
+                        },
+                    )
                 }
             }
             .pointerInput(regions) {
@@ -455,6 +518,19 @@ private fun ZoomablePage(
                     dstOffset = IntOffset.Zero,
                     dstSize = IntSize(bitmap.width, bitmap.height),
                 )
+                val drawStart = dragStart
+                val drawEnd = dragEnd
+                if (drawStart != null && drawEnd != null) {
+                    val topLeft = Offset(min(drawStart.x, drawEnd.x), min(drawStart.y, drawEnd.y))
+                    val size = Size(kotlin.math.abs(drawEnd.x - drawStart.x), kotlin.math.abs(drawEnd.y - drawStart.y))
+                    drawRect(color = accents.selection.copy(alpha = 0.15f), topLeft = topLeft, size = size)
+                    drawRect(
+                        color = accents.selection,
+                        topLeft = topLeft,
+                        size = size,
+                        style = Stroke(width = max(1.5f, 2.2f / scale)),
+                    )
+                }
                 if (showBoxes) {
                     val strokeWidth = max(1.5f, 2.2f / scale)
                     regions.forEach { region ->

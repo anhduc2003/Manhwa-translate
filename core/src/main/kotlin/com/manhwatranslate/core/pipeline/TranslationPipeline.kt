@@ -49,6 +49,14 @@ interface TileRecognizer {
     suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion>
 }
 
+/** One area read again by [TranslationPipeline.readArea]; translation ids follow the region order. */
+data class AreaReading(
+    val rect: RectI,
+    val cleaned: ArgbImage,
+    val regions: List<TextRegion>,
+    val translations: List<RegionTranslation>,
+)
+
 data class PipelineOptions(
     val script: SourceScript = SourceScript.AUTO,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
@@ -461,6 +469,21 @@ class TranslationPipeline(
             skipped = prepared.skipped,
             warnings = warnings,
             elapsedMillis = System.currentTimeMillis() - started,
+        )
+    }
+
+    /**
+     * Reads, erases and translates one area of a page the pipeline missed. Regions come back in
+     * page coordinates, and [cleaned] is the erased crop to paste back over the same area.
+     */
+    suspend fun readArea(page: ArgbImage, area: RectI, options: PipelineOptions): AreaReading {
+        val rect = requireNotNull(area.clamped(page.width, page.height)) { "area lies outside the page" }
+        val result = process(page.crop(rect), options)
+        return AreaReading(
+            rect = rect,
+            cleaned = result.cleanedImage,
+            regions = result.regions.map { it.translated(rect.left, rect.top) },
+            translations = result.translations,
         )
     }
 

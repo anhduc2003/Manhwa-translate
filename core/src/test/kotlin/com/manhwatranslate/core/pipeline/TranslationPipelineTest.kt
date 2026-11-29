@@ -165,6 +165,24 @@ class TranslationPipelineTest {
     }
 
     @Test
+    fun `an area read again comes back in page coordinates and as an erased crop of its size`() {
+        val area = RectI(250, 200, 750, 380)
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                val at = RectI(tile.rect.left + 40, tile.rect.top + 40, tile.rect.left + 300, tile.rect.top + 90)
+                return listOf(TextRegion(id = 0, box = at, lines = listOf(TextLine(at, "HELLO THERE FRIEND")), text = "HELLO THERE FRIEND", script = SourceScript.LATIN))
+            }
+        }
+        val reading = runBlocking {
+            pipeline(ocr).readArea(grainyBubble(), area, PipelineOptions(script = SourceScript.LATIN))
+        }
+        assertEquals(area.width, reading.cleaned.width)
+        assertEquals(area.height, reading.cleaned.height)
+        assertEquals(area.left + 40, reading.regions.single().box.left)
+        assertEquals(area.top + 40, reading.regions.single().box.top)
+    }
+
+    @Test
     fun `tilted passes run only on tiles the detector finds lettering in`() {
         val widths = ArrayList<Int>()
         val ocr = object : TileRecognizer {

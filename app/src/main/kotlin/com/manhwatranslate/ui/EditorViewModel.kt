@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
@@ -199,6 +200,56 @@ class EditorViewModel(
                 )
             }
         }
+    }
+
+    fun readArea(area: RectI) {
+        val page = _state.value.page ?: return
+        val cleanedImage = cleaned ?: return
+        viewModelScope.launch {
+            val original = sourceImage(page)
+            if (original == null) {
+                _state.value = _state.value.copy(message = "Không mở được ảnh gốc")
+                return@launch
+            }
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc vùng")
+            val reading = try {
+                withContext(Dispatchers.Default) { container.engine.readArea(original, area, settings) }
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(busy = false, message = error.message ?: "Đọc vùng thất bại")
+                return@launch
+            }
+            val fresh = reading.regions.filterNot { region ->
+                page.regions.any { existing -> overlapShare(region.box, existing.box) > 0.5f }
+            }
+            if (fresh.isEmpty()) {
+                _state.value = _state.value.copy(busy = false, message = "Không thấy chữ mới trong vùng này")
+                return@launch
+            }
+            val firstId = (page.regions.maxOfOrNull { it.id } ?: -1) + 1
+            val idMap = fresh.mapIndexed { index, region -> region.id to firstId + index }.toMap()
+            val merged = cleanedImage.copy()
+            for (y in 0 until reading.cleaned.height) {
+                for (x in 0 until reading.cleaned.width) {
+                    merged.set(reading.rect.left + x, reading.rect.top + y, reading.cleaned.get(x, y))
+                }
+            }
+            cleaned = merged
+            renderAndPersist(
+                page.copy(
+                    regions = page.regions + fresh.map { it.copy(id = idMap.getValue(it.id)) },
+                    translations = page.translations + reading.translations
+                        .filter { it.regionId in idMap }
+                        .map { it.copy(regionId = idMap.getValue(it.regionId)) },
+                    edited = true,
+                ),
+                label = "Đang vẽ lại",
+            )
+        }
+    }
+
+    private fun overlapShare(region: RectI, existing: RectI): Float {
+        val shared = region.intersection(existing)?.area ?: 0L
+        return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
     }
 
     private fun renderAndPersist(page: SavedPage, label: String) {
