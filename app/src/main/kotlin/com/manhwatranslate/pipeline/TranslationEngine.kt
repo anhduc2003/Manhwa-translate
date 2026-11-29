@@ -3,6 +3,7 @@ package com.manhwatranslate.pipeline
 import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
@@ -33,6 +34,11 @@ class TranslationEngine(
     private val backupRecognizer: TileRecognizer? = null,
     private val textDetector: TextDetector? = null,
     private val backgroundFiller: BackgroundFiller? = null,
+    /**
+     * What each lettering face can draw. The bundled faces are known to `:core`; this adds the font
+     * library and a face the reader imported, so a translation is never drawn as a blank box.
+     */
+    private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
 ) {
 
     private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
@@ -46,6 +52,7 @@ class TranslationEngine(
         backupRecognizer = backupRecognizer,
         textDetector = textDetector,
         backgroundFiller = backgroundFiller,
+        faceCoverage = faceCoverage,
     )
 
     suspend fun processPage(

@@ -7,6 +7,7 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -201,6 +202,15 @@ object LetteringStyler {
     /** A shadow this far from the fill is a shadow rather than an even outline. */
     private const val SHADOW_MIN_OFFSET = 1.2f
 
+    /**
+     * How far a shadow may sit from the ink it belongs to, in stroke widths. A drop shadow is drawn
+     * to match the weight of the letters, so it stays within a few strokes of them; anything
+     * further away is another line of lettering that the mask covered, not a shadow of this one.
+     * On a real page a three-line bubble measured its next line 46 px down as a shadow, which the
+     * renderer then painted as a smear behind the translation.
+     */
+    private const val SHADOW_MAX_OFFSET_STROKES = 4f
+
     /** Letter pixels examined per region; a page's lettering is smaller than this and the
      * estimator is statistical, so sampling keeps the cost flat on a big caption block. */
     private const val MAX_INK_SAMPLES = 24000
@@ -258,6 +268,7 @@ object LetteringStyler {
             .filter { shareNearFill(samples, clusters[it], fill.argb) < SHADOW_MAX_ON_FILL }
             .map { it to shadowShift(clusters[it], fill) }
             .filter { (_, shift) -> abs(shift.first) >= SHADOW_MIN_OFFSET || abs(shift.second) >= SHADOW_MIN_OFFSET }
+            .filter { (_, shift) -> withinShadowReach(shift, metrics) }
             .maxByOrNull { clusters[it.first].count }
         val shadowShift = shadowIndex?.second
         val shadowCore = shadowIndex?.let { clusters[it.first] }
@@ -387,6 +398,13 @@ object LetteringStyler {
         val colour = page.get(x, y)
         if (Colors.distance(colour, paper) < INK_FROM_PAPER) return false
         return Colors.distance(colour, fill) < DISTINCT_INK
+    }
+
+    /** True when an ink sits close enough to the letters to be their shadow rather than a neighbour. */
+    private fun withinShadowReach(shift: Pair<Float, Float>, metrics: InkMetrics): Boolean {
+        if (metrics.strokeWidthPx <= 0f) return true
+        val reach = hypot(shift.first.toDouble(), shift.second.toDouble()).toFloat()
+        return reach <= metrics.strokeWidthPx * SHADOW_MAX_OFFSET_STROKES
     }
 
     /**

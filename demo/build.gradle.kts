@@ -45,12 +45,15 @@ tasks.register<JavaExec>("migan") {
 
 tasks.register<JavaExec>("realPage") {
     group = "application"
-    description = "Run the pipeline on a real page: -Pargs=\"image.jpg ocr.json outDir\""
+    description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.manhwatranslate.demo.RealPageMainKt")
     workingDir = rootProject.projectDir
     jvmArgs = listOf("-Xmx3g")
     (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
+    (project.findProperty("truth") as String?)?.let { systemProperty("truth", it) }
+    (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
+    (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }
