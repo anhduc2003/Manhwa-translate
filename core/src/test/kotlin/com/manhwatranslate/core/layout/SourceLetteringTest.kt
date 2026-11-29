@@ -241,4 +241,28 @@ class SourceLetteringTest {
         assertEquals(1, rotations.size)
         assertTrue(abs(rotations[0] - 12f) < 3.5f, "got ${rotations[0]}")
     }
+
+    @Test
+    fun `horizontal text ending in trailing dots stays level instead of tilting`() {
+        val image = blank()
+        val data = ByteArray(width * height)
+        val ink = Colors.opaque(20, 20, 24)
+        // Simulate horizontal capitals on the left/middle ("WHAT") followed by low baseline dots ("...").
+        fun paintRect(l: Int, t: Int, r: Int, b: Int) {
+            for (y in t until b) {
+                for (x in l until r) {
+                    image.set(x, y, ink)
+                    data[y * width + x] = 1
+                }
+            }
+        }
+        paintRect(50, 70, 140, 100)  // flat horizontal body sharing baseline y=100
+        paintRect(145, 93, 152, 100) // dot 1 at baseline y=100
+        paintRect(156, 93, 163, 100) // dot 2 at baseline y=100
+        paintRect(167, 93, 174, 100) // dot 3 at baseline y=100
+        val box = RectI(46, 66, 178, 104)
+        val region = TextRegion(0, box, listOf(TextLine(box, "WHAT...")), "WHAT...")
+        val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+        assertTrue(rotations.all { it == 0f }, "horizontal text with trailing dots must stay level, got $rotations")
+    }
 }
