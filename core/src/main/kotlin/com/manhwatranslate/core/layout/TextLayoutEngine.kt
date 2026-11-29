@@ -195,7 +195,41 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         }
         flush()
         if (lines.isEmpty()) lines += trimmed
-        return lines
+        return balanceLines(lines, sizePx, maxWidth, font)
+    }
+
+    private fun balanceLines(lines: List<String>, sizePx: Float, maxWidth: Float, font: FontSpec): List<String> {
+        if (lines.size < 2) return lines
+        val balanced = lines.toMutableList()
+        repeat(2) {
+            for (index in 0 until balanced.lastIndex) {
+                val previousWords = balanced[index].split(' ').toMutableList()
+                val nextWords = balanced[index + 1].split(' ').toMutableList()
+                if (previousWords.size < 2 || nextWords.isEmpty()) continue
+
+                while (previousWords.size > 1) {
+                    val movedWord = previousWords.last()
+                    val nextCandidate = (listOf(movedWord) + nextWords).joinToString(" ")
+                    if (measurer.measureWidth(nextCandidate, sizePx, font) > maxWidth) break
+                    val previousLine = previousWords.joinToString(" ")
+                    val previousCandidate = previousWords.dropLast(1).joinToString(" ")
+                    val currentDifference = kotlin.math.abs(
+                        measurer.measureWidth(previousLine, sizePx, font) -
+                            measurer.measureWidth(balanced[index + 1], sizePx, font),
+                    )
+                    val balancedDifference = kotlin.math.abs(
+                        measurer.measureWidth(previousCandidate, sizePx, font) -
+                            measurer.measureWidth(nextCandidate, sizePx, font),
+                    )
+                    if (balancedDifference >= currentDifference) break
+                    previousWords.removeAt(previousWords.lastIndex)
+                    nextWords.add(0, movedWord)
+                    balanced[index] = previousWords.joinToString(" ")
+                    balanced[index + 1] = nextWords.joinToString(" ")
+                }
+            }
+        }
+        return balanced
     }
 
     private fun splitLongToken(token: String, sizePx: Float, maxWidth: Float, font: FontSpec): List<String> {

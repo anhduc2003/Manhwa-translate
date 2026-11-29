@@ -124,6 +124,16 @@ class TextLayoutEngineTest {
     }
 
     @Test
+    fun `wrapped Vietnamese lines are balanced without exceeding the bubble width`() {
+        val lines = engine.wrap("Mình cứ nghĩ mọi chuyện sẽ kết thúc như thế này", 10f, 100f)
+
+        assertEquals(listOf("Mình cứ nghĩ mọi", "chuyện sẽ kết", "thúc như thế này"), lines)
+        for (line in lines) {
+            assertTrue(measurer.measureWidth(line, 10f, FontSpec.Default) <= 100f)
+        }
+    }
+
+    @Test
     fun `a long translation never spills out of a small box`() {
         val layout = engine.layout(
             "Tôi đã không nghĩ rằng bước bước trên phanh trong giữa nói chuyện lại kết thúc như thế này",
