@@ -19,6 +19,28 @@ private const val MAX_QUIET_SURFACE_ERROR = 12f
 /** Collar residual under which a fitted surface cannot improve on the flat paper colour. */
 private const val MAX_FLAT_PAPER_RESIDUAL = 0.5f
 
+/**
+ * Colour distance the page flood may step through. Large enough to walk a grainy or tinted page,
+ * small enough that the container's edge stops it.
+ */
+private const val PAGE_REACH_TOLERANCE = 24f
+
+/**
+ * How solid a flooded component has to be to be page rather than a glyph the crop clipped: page paper
+ * fills its bounding box, while a glyph body fills about half of one. Measured on the demo page: the
+ * page beside the caption fills 1.00 of its box; the densest letter fills 0.86.
+ */
+private const val PAGE_PLATE_FILL = 0.9f
+
+/**
+ * Share of the crop a page plate has to run across. Page paper runs out of the crop, so it spans the
+ * side it enters by; a glyph the crop clipped reaches the margin as a stroke of one line's height.
+ */
+private const val PAGE_PLATE_SPAN = 0.8f
+
+/** Share of a page plate that may sit inside the text box and still count as page. */
+private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
+
 class TextMaskBuilder(
     val options: Options = Options(),
 ) {
@@ -170,6 +192,18 @@ class TextMaskBuilder(
         segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
         clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
         protectArtwork(mask, segmented.notLettering, width, height)
+        subtractPage(
+            mask = mask,
+            pixels = pixels,
+            width = width,
+            height = height,
+            box = RectI(
+                region.box.left - bounds.left,
+                region.box.top - bounds.top,
+                region.box.right - bounds.left,
+                region.box.bottom - bounds.top,
+            ),
+        )
         if (Morphology.countSet(mask) == 0) return null
 
         return TextMask(
@@ -189,6 +223,105 @@ class TextMaskBuilder(
             inkColours = segmented.inks,
             frame = segmented.frame,
         )
+    }
+
+    /**
+     * Takes page paper out of the mask, by asking where the page reaches.
+     *
+     * A colour test cannot do this. On a caption that is white on a dark panel, a box wide enough to
+     * reach past the panel marks the white page beside it as ink, because the page and the lettering
+     * are the same white; the fill then paints the page with the panel's dark paper and a band runs
+     * through the art. Five attempts at a colour gate failed on exactly that, so the question here is
+     * not what colour a pixel is but whether the page reaches it: flood from the crop's own margin
+     * through pixels that resemble the margin, and everything reached is page. Lettering inside a
+     * container is unreachable, because the flood stops at the container's edge, which is a different
+     * colour from the page — that edge is what makes the lettering visible in the first place.
+     *
+     * Painting a page pixel can only do harm: it already carries the colour the fill would have to
+     * reproduce. Lettering, its antialiased edge and artwork all survive, because none of them is the
+     * page's colour where the flood can walk.
+     */
+    private fun subtractPage(
+        mask: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        box: RectI,
+    ) {
+        val page = ByteArray(width * height)
+        val queue = IntArray(width * height)
+        val margin = ArrayList<Int>(2 * (width + height))
+        for (x in 0 until width) {
+            margin.add(x)
+            margin.add((height - 1) * width + x)
+        }
+        for (y in 1 until height - 1) {
+            margin.add(y * width)
+            margin.add(y * width + width - 1)
+        }
+        val component = ArrayList<Int>()
+        for (start in margin) {
+            if (page[start].toInt() != 0) continue
+            // Each component of the page is walked against the colour it started from, not against
+            // its previous pixel: chaining pixel to pixel walks down an antialiased edge and floods
+            // the lettering it was meant to stay out of.
+            val reference = pixels[start]
+            var head = 0
+            var tail = 0
+            page[start] = 1
+            queue[tail++] = start
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                for (dy in -1..1) {
+                    val ny = y + dy
+                    if (ny < 0 || ny >= height) continue
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        if (nx < 0 || nx >= width) continue
+                        val neighbour = ny * width + nx
+                        if (page[neighbour].toInt() != 0) continue
+                        if (Colors.distance(pixels[neighbour], reference) > PAGE_REACH_TOLERANCE) continue
+                        page[neighbour] = 1
+                        queue[tail++] = neighbour
+                    }
+                }
+            }
+            // The page is a plate: a run of it is solid and at least a text line long, while a glyph
+            // clipped by the crop reaches the margin as a stroke and floods only its own body.
+            component.clear()
+            var minX = width
+            var maxX = -1
+            var minY = height
+            var maxY = -1
+            for (k in 0 until tail) {
+                val index = queue[k]
+                component.add(index)
+                val x = index % width
+                val y = index / width
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+            val boxWidth = maxX - minX + 1
+            val boxHeight = maxY - minY + 1
+            val solid = tail.toFloat() / (boxWidth * boxHeight) >= PAGE_PLATE_FILL
+            val spans = boxWidth >= width * PAGE_PLATE_SPAN || boxHeight >= height * PAGE_PLATE_SPAN
+            if (!solid || !spans) continue
+            // Inside the box the ink test is describing real lettering, so only page around the box can
+            // have been pulled in by the box being wider than the container.
+            var inside = 0
+            for (index in component) {
+                val x = index % width - box.left
+                val y = index / width - box.top
+                if (x >= 0 && y >= 0 && x < box.width && y < box.height) inside++
+            }
+            if (inside > tail * PAGE_PLATE_INSIDE_SHARE) continue
+            for (index in component) mask[index] = 0
+        }
     }
 
     /**

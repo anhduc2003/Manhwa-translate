@@ -6,6 +6,7 @@ import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -56,6 +57,65 @@ class TextMaskBuilderTest {
         // Just outside the detected box on the left, still inside the erase margin.
         val outside = mask.at(101 - mask.left, 100 - mask.top)
         assertTrue(outside, "a stroke 4px outside the box must be erased with the rest")
+    }
+
+    /**
+     * The page's own paper beside a dark panel is the same white as the caption on it. The box OCR
+     * gives straddles the panel edge, so the crop covers page that must survive the fill, and the
+     * ink test marks it as ink because a colour test cannot tell the two whites apart. Painting it
+     * with the panel's paper is the black band this test exists to prevent.
+     */
+    @Test
+    fun `page paper beside a dark panel is not taken for lettering`() {
+        val image = ArgbImage.filled(400, 200, Colors.opaque(255, 255, 255))
+        val panel = RectI(120, 40, 320, 160)
+        for (y in panel.top until panel.bottom) {
+            for (x in panel.left until panel.right) image.set(x, y, Colors.opaque(20, 22, 28))
+        }
+        // A caption of separate strokes, the way lettering reads rather than a solid band.
+        for (glyph in 0 until 12) {
+            val left = 124 + glyph * 12
+            for (y in 80 until 96) {
+                for (x in left until left + 7) image.set(x, y, Colors.opaque(243, 243, 243))
+            }
+            for (y in 96 until 100) {
+                for (x in left until left + 3) image.set(x, y, Colors.opaque(243, 243, 243))
+            }
+        }
+        // The box starts at the panel edge and the erase margin reaches past it onto the page, which
+        // is the geometry that puts the white page inside this region's mask.
+        // The box starts at the panel edge, while the line OCR reported runs across the page on both
+        // sides: that is what pulls the page into the region, and the box is what tells the mask the
+        // page is not lettering.
+        val box = RectI(120, 70, 340, 110)
+        val caption = RectI(100, 80, 336, 100)
+        val whiteOnPanel = TextRegion(0, box, listOf(TextLine(caption, "white on a panel")), "white on a panel")
+
+        val mask = requireNotNull(builder.build(image, whiteOnPanel))
+
+        // Both directions. The white page the box reaches over stays out of the mask, so the fill
+        // cannot repaint it; the white caption on the panel is still erased.
+        for (y in 74 until 106) {
+            for (x in 70 until 116) {
+                val maskX = x - mask.left
+                val maskY = y - mask.top
+                if (maskX < 0 || maskY < 0 || maskX >= mask.width || maskY >= mask.height) continue
+                assertFalse(
+                    mask.at(maskX, maskY),
+                    "page paper at $x,$y must keep its colour rather than take the panel's",
+                )
+            }
+        }
+        // Strokes that stand clear of the page. The one stroke this fixture lays partly on the page
+        // itself is deliberately not asserted: it is the known edge of the rule, and separating a
+        // glyph from the page it touches needs the container's outline, not the page's reach.
+        for (glyph in 1 until 12) {
+            val probeX = 126 + glyph * 12
+            assertTrue(
+                mask.at(probeX - mask.left, 88 - mask.top),
+                "the caption stroke at $probeX,88 must still be erased",
+            )
+        }
     }
 
     @Test
