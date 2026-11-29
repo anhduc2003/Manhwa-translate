@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
-import com.manhwatranslate.core.layout.TextAlignment
 import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
@@ -36,7 +35,13 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         val style = item.style
         if (layout.lines.isEmpty()) return
 
-        val palette = paletteFor(page, layout, style, item.originalTextColorArgb)
+        val hasLineColors = item.lineTextColors.any { it != 0 }
+        val palette = paletteFor(
+            page,
+            layout,
+            style,
+            if (hasLineColors) 0 else item.originalTextColorArgb,
+        )
         val turned = item.rotationDegrees
         if (turned != 0f) {
             // Lettering drawn along a slant is translated along the same line, not levelled out.
@@ -66,22 +71,19 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         val strokeWidth = layout.textSizePx * style.strokeWidthFactor * palette.strokeScale
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
+            val linePalette = paletteForLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
             val width = paint.measureText(line)
-            val left = when (layout.alignment) {
-                TextAlignment.LEFT -> layout.box.left.toFloat()
-                TextAlignment.CENTER -> layout.box.left + (layout.box.width - width) / 2f
-                TextAlignment.RIGHT -> layout.box.right - width
-            }
+            val left = layout.leftFor(width)
 
             if (style.shadowEnabled && palette.shadow != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL
-                paint.color = palette.text
+                paint.color = linePalette.text
                 paint.setShadowLayer(
                     maxOf(1f, layout.textSizePx * 0.06f),
                     layout.textSizePx * 0.03f,
                     layout.textSizePx * 0.05f,
-                    palette.shadow,
+                    linePalette.shadow,
                 )
                 canvas.drawText(line, left, baseline, paint)
                 paint.clearShadowLayer()
@@ -92,19 +94,36 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
                 paint.strokeWidth = strokeWidth * 2f
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.strokeCap = Paint.Cap.ROUND
-                paint.color = palette.stroke
+                paint.color = linePalette.stroke
                 canvas.drawText(line, left, baseline, paint)
             }
 
             paint.style = Paint.Style.FILL
-            paint.color = palette.text
+            paint.color = linePalette.text
             canvas.drawText(line, left, baseline, paint)
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()
     }
 
-    private data class Palette(val text: Int, val stroke: Int, val shadow: Int, val strokeScale: Float = 1f)
+    private data class Palette(
+        val text: Int,
+        val stroke: Int,
+        val shadow: Int,
+        val strokeScale: Float = 1f,
+        val backgroundArgb: Int = 0,
+    )
+
+    private fun paletteForLine(palette: Palette, style: RenderStyle, originalTextColorArgb: Int): Palette {
+        if (!style.autoContrast || originalTextColorArgb == 0 ||
+            Colors.saturation(originalTextColorArgb) <= 65 ||
+            Colors.distance(originalTextColorArgb, palette.backgroundArgb) < 85f
+        ) {
+            return palette
+        }
+        val stroke = if (Colors.isDark(originalTextColorArgb)) 0xE6FFFFFF.toInt() else 0xCC080808.toInt()
+        return palette.copy(text = originalTextColorArgb, stroke = stroke)
+    }
 
     /**
      * Bubbles are usually white, but manhwa also uses black bubbles, dark UI windows, and
@@ -149,16 +168,23 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             Colors.distance(originalTextColorArgb, meanBg) >= 85f
         ) {
             val stroke = if (Colors.isDark(originalTextColorArgb)) 0xE6FFFFFF.toInt() else 0xCC080808.toInt()
-            return Palette(originalTextColorArgb, stroke, 0x55000000)
+            return Palette(originalTextColorArgb, stroke, 0x55000000, backgroundArgb = meanBg)
         }
         return if (mean < 118f) {
             val darkStrokeScale = if (layout.textSizePx < 13f) 0f else 0.55f
-            Palette(0xFFF6F6F6.toInt(), 0xAA040812.toInt(), 0x66000000, strokeScale = darkStrokeScale)
+            Palette(
+                0xFFF6F6F6.toInt(),
+                0xAA040812.toInt(),
+                0x66000000,
+                strokeScale = darkStrokeScale,
+                backgroundArgb = meanBg,
+            )
         } else {
             Palette(
                 style.textColor,
                 if (Colors.isDark(style.textColor)) 0xFFFFFFFF.toInt() else 0xFF080808.toInt(),
                 0x55000000,
+                backgroundArgb = meanBg,
             )
         }
     }

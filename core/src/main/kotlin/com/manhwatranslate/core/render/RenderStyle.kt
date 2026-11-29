@@ -20,7 +20,7 @@ data class RenderStyle(
     val textSizeScale: Float = 1f,
     val minTextSizePx: Float = 11f,
     val maxTextSizePx: Float = 96f,
-    val lineSpacing: Float = 1.08f,
+    val lineSpacing: Float = 1.25f,
     val maxLines: Int = 8,
 )
 
@@ -32,6 +32,8 @@ data class RenderItem(
     val rotationDegrees: Float = 0f,
     /** Measured ink colour of the original lettering (0 when unknown). */
     val originalTextColorArgb: Int = 0,
+    /** Source colors projected onto the translated lines, in draw order. */
+    val lineTextColors: List<Int> = emptyList(),
 )
 
 /**

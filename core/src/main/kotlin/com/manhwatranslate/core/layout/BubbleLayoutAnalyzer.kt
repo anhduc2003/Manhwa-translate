@@ -37,9 +37,10 @@ object BubbleLayoutAnalyzer {
     }
 
     /**
-     * Clamps [desired] against strong container borders detected on [cleaned] outside [baseBox],
-     * preventing box expansion from spilling translated text onto speech bubble outlines or UI
-     * frame borders while allowing safe expansion into open paper.
+     * Uses visible container edges to give translated text room inside a speech bubble, then keeps
+     * the layout away from its outline. A complete, safe interior is inferred only when all four
+     * edges can be found; partial edges still clamp [desired] so an OCR box crossing an outline
+     * cannot push translated text onto the artwork outside it.
      */
     fun constrainToContainer(
         cleaned: ArgbImage,
@@ -52,17 +53,133 @@ object BubbleLayoutAnalyzer {
         val cx = clampedBase.centerX.coerceIn(0, cleaned.width - 1)
         val cy = clampedBase.centerY.coerceIn(0, cleaned.height - 1)
         val centerPaper = cleaned.get(cx, cy)
+        val horizontalReach = maxOf(clampedBase.width * 4, clampedBase.height * 4, 48)
+        val verticalReach = maxOf(clampedBase.height * 4, clampedBase.width * 2, 48)
+        val leftWall = findWall(
+            cleaned,
+            clampedBase,
+            (cx - horizontalReach).coerceAtLeast(0),
+            centerPaper,
+            dx = -1,
+            dy = 0,
+        )
+        val rightWall = findWall(
+            cleaned,
+            clampedBase,
+            (cx + horizontalReach).coerceAtMost(cleaned.width - 1),
+            centerPaper,
+            dx = 1,
+            dy = 0,
+        )
+        val topWall = findWall(
+            cleaned,
+            clampedBase,
+            (cy - verticalReach).coerceAtLeast(0),
+            centerPaper,
+            dx = 0,
+            dy = -1,
+        )
+        val bottomWall = findWall(
+            cleaned,
+            clampedBase,
+            (cy + verticalReach).coerceAtMost(cleaned.height - 1),
+            centerPaper,
+            dx = 0,
+            dy = 1,
+        )
+        if (leftWall != null && rightWall != null && topWall != null && bottomWall != null) {
+            val safeInterior = inscribedInterior(
+                cleaned,
+                RectI(leftWall, topWall, rightWall, bottomWall),
+                cx,
+                cy,
+                centerPaper,
+            )
+            if (safeInterior != null) return safeInterior
+        }
 
-        val maxLeft = findWall(cleaned, clampedBase, desired.left, centerPaper, dx = -1, dy = 0)
-        val maxRight = findWall(cleaned, clampedBase, desired.right, centerPaper, dx = 1, dy = 0)
-        val maxTop = findWall(cleaned, clampedBase, desired.top, centerPaper, dx = 0, dy = -1)
-        val maxBottom = findWall(cleaned, clampedBase, desired.bottom, centerPaper, dx = 0, dy = 1)
-
-        val left = maxOf(desired.left, maxLeft).coerceAtMost(clampedBase.left)
-        val top = maxOf(desired.top, maxTop).coerceAtMost(clampedBase.top)
-        val right = minOf(desired.right, maxRight).coerceAtLeast(clampedBase.right)
-        val bottom = minOf(desired.bottom, maxBottom).coerceAtLeast(clampedBase.bottom)
+        val left = maxOf(desired.left, leftWall ?: desired.left)
+        val top = maxOf(desired.top, topWall ?: desired.top)
+        val right = minOf(desired.right, rightWall ?: desired.right)
+        val bottom = minOf(desired.bottom, bottomWall ?: desired.bottom)
         return if (right > left && bottom > top) RectI(left, top, right, bottom) else desired
+    }
+
+    private fun inscribedInterior(
+        image: ArgbImage,
+        bounds: RectI,
+        centerX: Int,
+        centerY: Int,
+        paper: Int,
+    ): RectI? {
+        if (bounds.width <= 0 || bounds.height <= 0) return null
+        fun rectangleAt(scale: Float): RectI = RectI(
+            centerX - ((centerX - bounds.left) * scale).toInt(),
+            centerY - ((centerY - bounds.top) * scale).toInt(),
+            centerX + ((bounds.right - centerX) * scale).toInt(),
+            centerY + ((bounds.bottom - centerY) * scale).toInt(),
+        )
+
+        fun staysInside(scale: Float): Boolean {
+            val rect = rectangleAt(scale)
+            if (rect.width <= 0 || rect.height <= 0) return false
+            val quarterX = rect.left + rect.width / 4
+            val threeQuarterX = rect.left + rect.width * 3 / 4
+            val quarterY = rect.top + rect.height / 4
+            val threeQuarterY = rect.top + rect.height * 3 / 4
+            val samples = listOf(
+                rect.left to rect.top,
+                quarterX to rect.top,
+                centerX to rect.top,
+                threeQuarterX to rect.top,
+                rect.right to rect.top,
+                rect.left to quarterY,
+                rect.left to centerY,
+                rect.left to threeQuarterY,
+                rect.right to quarterY,
+                rect.right to centerY,
+                rect.right to threeQuarterY,
+                rect.left to rect.bottom,
+                quarterX to rect.bottom,
+                centerX to rect.bottom,
+                threeQuarterX to rect.bottom,
+                rect.right to rect.bottom,
+            )
+            return samples.all { (x, y) ->
+                x in 0 until image.width && y in 0 until image.height &&
+                    Colors.distance(image.get(x, y), paper) < 48f &&
+                    !rayCrossesWall(image, centerX, centerY, x, y, paper)
+            }
+        }
+
+        if (!staysInside(0.5f)) return null
+        var low = 0.5f
+        var high = 0.98f
+        repeat(8) {
+            val middle = (low + high) / 2f
+            if (staysInside(middle)) low = middle else high = middle
+        }
+        return rectangleAt(low * 0.9f)
+    }
+
+    private fun rayCrossesWall(
+        image: ArgbImage,
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        paper: Int,
+    ): Boolean {
+        val dx = endX - startX
+        val dy = endY - startY
+        val steps = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) * 2
+        if (steps == 0) return false
+        for (step in 1..steps) {
+            val x = startX + dx * step / steps
+            val y = startY + dy * step / steps
+            if (Colors.distance(image.get(x, y), paper) >= 20f) return true
+        }
+        return false
     }
 
     private fun findWall(
@@ -72,89 +189,52 @@ object BubbleLayoutAnalyzer {
         paper: Int,
         dx: Int,
         dy: Int,
-    ): Int {
+    ): Int? {
         val margin = 2
-        val wallThreshold = 48f
-        if (dx < 0) {
-            val start = base.left
-            val end = limit.coerceAtLeast(0)
-            for (x in start downTo end) {
-                if (columnHitsWall(image, x, base.top, base.bottom, paper, wallThreshold)) {
-                    return (x + margin).coerceAtMost(start)
+        val wallThreshold = 20f
+        val horizontal = dx != 0
+        val start = if (horizontal) base.centerX else base.centerY
+        val crossStart = if (horizontal) base.top else base.left
+        val crossEnd = if (horizontal) base.bottom - 1 else base.right - 1
+        val rayOffsets = (0..4).map { index -> crossStart + (crossEnd - crossStart) * index / 4 }.distinct()
+        val boundaries = ArrayList<Int>(rayOffsets.size)
+        val positions = if (dx < 0 || dy < 0) start downTo limit else start..limit
+
+        for (offset in rayOffsets) {
+            for (position in positions) {
+                val x = if (horizontal) position else offset
+                val y = if (horizontal) offset else position
+                if (rayHitsWall(image, x, y, paper, wallThreshold, dx, dy)) {
+                    boundaries += when {
+                        dx < 0 -> position + margin
+                        dx > 0 -> position - margin
+                        dy < 0 -> position + margin
+                        else -> position - margin
+                    }
+                    break
                 }
             }
-            return end
         }
-        if (dx > 0) {
-            val start = base.right - 1
-            val end = limit.coerceAtMost(image.width)
-            for (x in start until end) {
-                if (columnHitsWall(image, x, base.top, base.bottom, paper, wallThreshold)) {
-                    return (x - margin).coerceAtLeast(base.right)
-                }
-            }
-            return end
-        }
-        if (dy < 0) {
-            val start = base.top
-            val end = limit.coerceAtLeast(0)
-            for (y in start downTo end) {
-                if (rowHitsWall(image, y, base.left, base.right, paper, wallThreshold)) {
-                    return (y + margin).coerceAtMost(start)
-                }
-            }
-            return end
-        }
-        val start = base.bottom - 1
-        val end = limit.coerceAtMost(image.height)
-        for (y in start until end) {
-            if (rowHitsWall(image, y, base.left, base.right, paper, wallThreshold)) {
-                return (y - margin).coerceAtLeast(base.bottom)
-            }
-        }
-        return end
+
+        if (boundaries.size < 2) return null
+        val boundary = boundaries.sorted()[boundaries.size / 2]
+        return boundary.coerceIn(0, if (horizontal) image.width - 1 else image.height - 1)
     }
 
-    private fun columnHitsWall(
+    private fun rayHitsWall(
         image: ArgbImage,
         x: Int,
-        top: Int,
-        bottom: Int,
-        paper: Int,
-        threshold: Float,
-    ): Boolean {
-        val step = maxOf(1, (bottom - top) / 8)
-        var samples = 0
-        var hits = 0
-        var y = top + (bottom - top) / 6
-        val yEnd = bottom - (bottom - top) / 6
-        while (y < yEnd) {
-            samples++
-            if (Colors.distance(image.get(x, y), paper) >= threshold) hits++
-            y += step
-        }
-        return samples > 0 && hits * 2 >= samples
-    }
-
-    private fun rowHitsWall(
-        image: ArgbImage,
         y: Int,
-        left: Int,
-        right: Int,
         paper: Int,
         threshold: Float,
+        dx: Int,
+        dy: Int,
     ): Boolean {
-        val step = maxOf(1, (right - left) / 8)
-        var samples = 0
-        var hits = 0
-        var x = left + (right - left) / 6
-        val xEnd = right - (right - left) / 6
-        while (x < xEnd) {
-            samples++
-            if (Colors.distance(image.get(x, y), paper) >= threshold) hits++
-            x += step
-        }
-        return samples > 0 && hits * 2 >= samples
+        val nextX = x + dx
+        val nextY = y + dy
+        if (nextX !in 0 until image.width || nextY !in 0 until image.height) return false
+        return Colors.distance(image.get(x, y), paper) >= threshold &&
+            Colors.distance(image.get(nextX, nextY), paper) >= threshold
     }
 
     /**

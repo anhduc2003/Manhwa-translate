@@ -1,7 +1,7 @@
 package com.manhwatranslate.demo
 
 import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.layout.TextAlignment
+import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import java.awt.BasicStroke
@@ -56,12 +56,18 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             val baseline = layout.baselineFor(index)
             val glyphs = font.createGlyphVector(context, line)
             val width = glyphs.logicalBounds.width.toFloat()
-            val left = when (layout.alignment) {
-                TextAlignment.LEFT -> layout.box.left.toFloat()
-                TextAlignment.CENTER -> layout.box.left + (layout.box.width - width) / 2f
-                TextAlignment.RIGHT -> layout.box.right - width
-            }
+            val left = layout.leftFor(width)
             val shape = glyphs.getOutline(left, baseline)
+            val originalColor = item.lineTextColors.getOrNull(index) ?: 0
+            val lineColor = if (Colors.saturation(originalColor) > 65) originalColor else style.textColor
+            val lineFilled = Color(lineColor, false).let { Color(it.red, it.green, it.blue, alpha) }
+            val lineStroke = if (lineColor == style.textColor) {
+                strokeColor
+            } else if (Colors.isDark(lineColor)) {
+                Color(255, 255, 255, (alpha * 0.90f).toInt())
+            } else {
+                Color(8, 8, 8, (alpha * 0.80f).toInt())
+            }
 
             if (style.shadowEnabled) {
                 val shadow = AffineTransform.getTranslateInstance(1.5, 2.0).createTransformedShape(shape)
@@ -69,11 +75,11 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 graphics.fill(shadow)
             }
             if (outlineWidth > 0.4f) {
-                graphics.color = strokeColor
+                graphics.color = lineStroke
                 graphics.stroke = BasicStroke(outlineWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 graphics.draw(shape)
             }
-            graphics.color = filled
+            graphics.color = lineFilled
             graphics.fill(shape)
         }
     }

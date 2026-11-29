@@ -3,6 +3,7 @@ package com.manhwatranslate.core.pipeline
 import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
+import com.manhwatranslate.core.erase.InkColorEstimator
 import com.manhwatranslate.core.erase.TextEraser
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.erase.TextMaskBuilder
@@ -28,6 +29,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderStyle
+import com.manhwatranslate.core.render.SourceLineColorMapper
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
 import com.manhwatranslate.core.scan.HeatmapRegions
@@ -471,6 +473,7 @@ class TranslationPipeline(
         text: String,
         options: PipelineOptions,
         cleaned: ArgbImage?,
+        pageLetteringPx: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
@@ -481,9 +484,10 @@ class TranslationPipeline(
             expanded
         }
         val font = fontFor(region, style)
-        // The size the original lettering was measured at, not the size that fills the bubble:
-        // a whispered line should stay small and a shout should stay large, exactly as on the page.
-        val measuredSize = region.originalTextSizePx.takeIf { it > 0f }
+        // The size the original lettering was measured at, not the size that fills the bubble. A page
+        // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
+        // when its own text does not fit.
+        val measuredSize = pageLetteringPx ?: region.originalTextSizePx.takeIf { it > 0f }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
@@ -880,6 +884,13 @@ class TranslationPipeline(
             val mask = maskBuilder.build(page, region)
             val lettering = mask?.let { estimateLettering(region, it, options) }
             val updated = region.copy(
+                lines = if (mask != null) {
+                    region.lines.map { line ->
+                        line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
+                    }
+                } else {
+                    region.lines
+                },
                 font = lettering?.font ?: region.font,
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
                 originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
@@ -967,6 +978,7 @@ class TranslationPipeline(
     ): ArgbImage {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
+        val pageLetteringPx = medianLetteringPx(regions)
         for (region in regions) {
             val translation = byId[region.id]
             val text = when {
@@ -978,14 +990,29 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
             items += RenderItem(
-                layout = layoutFor(region, text, options, cleaned),
+                layout = layout,
                 style = options.render,
                 rotationDegrees = region.rotationDegrees,
                 originalTextColorArgb = region.originalTextColorArgb,
+                lineTextColors = sourceLineColors(region, layout.lines.size),
             )
         }
         onPlanned(items.size)
         return compositor.compose(cleaned.copy(), items)
+    }
+
+    private fun medianLetteringPx(regions: List<TextRegion>): Float? {
+        val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
+        return sizes.getOrNull(sizes.size / 2)
+    }
+
+    private fun sourceLineColors(region: TextRegion, targetLineCount: Int): List<Int> {
+        val sourceColors = region.lines.map { line ->
+            line.originalTextColorArgb.takeIf { it != 0 } ?: region.originalTextColorArgb
+        }
+        if (sourceColors.isEmpty() || sourceColors.all { it == 0 }) return emptyList()
+        return SourceLineColorMapper.map(sourceColors, targetLineCount)
     }
 }
