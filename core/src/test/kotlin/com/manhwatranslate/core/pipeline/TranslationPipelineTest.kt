@@ -11,6 +11,7 @@ import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
+import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -106,6 +107,46 @@ class TranslationPipelineTest {
             loudLayout.textSizePx > whisperedLayout.textSizePx * 1.5f,
             "a 46px original drew at ${loudLayout.textSizePx} and a 13px one at ${whisperedLayout.textSizePx}",
         )
+    }
+
+    @Test
+    fun `bubbles on one page are drawn at a shared size when the text fits`() {
+        val captured = ArrayList<RenderItem>()
+        val pipeline = TranslationPipeline(
+            recognizer = object : TileRecognizer {
+                override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = emptyList()
+            },
+            translationService = TranslationService(object : TranslationProvider {
+                override val id = "test"
+                override val displayName = "Test"
+                override suspend fun translate(texts: List<String>, sourceLanguage: SourceScript, target: TranslationLanguage): List<String> = texts
+            }),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
+                    captured += items
+                    return page
+                }
+            },
+        )
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val loud = TextRegion(
+            id = 0,
+            box = RectI(20, 20, 420, 140),
+            lines = listOf(TextLine(RectI(20, 20, 420, 140), "HELLO")),
+            text = "HELLO",
+            originalTextSizePx = 46f,
+        )
+        val whispered = loud.copy(id = 1, box = RectI(20, 300, 420, 420), originalTextSizePx = 13f)
+        val translations = listOf(
+            RegionTranslation(0, "HELLO", "XIN CHAO"),
+            RegionTranslation(1, "HELLO", "XIN CHAO"),
+        )
+        pipeline.recompose(ArgbImage(480, 480, IntArray(480 * 480)), listOf(loud, whispered), translations, options)
+
+        val sizes = captured.map { it.layout.textSizePx }
+        assertEquals(2, sizes.size)
+        assertEquals(sizes[0], sizes[1], 0.01f, "bubbles drew at $sizes")
     }
 
     @Test
