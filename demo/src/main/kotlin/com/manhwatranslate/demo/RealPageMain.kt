@@ -55,6 +55,7 @@ fun main(args: Array<String>) {
     val options = PipelineOptions(
         target = TranslationLanguage.VIETNAMESE,
         render = RenderStyle(),
+        boxExpansion = 1.15f,
         maxTileHeight = 1800,
         sfxSensitivity = SFX_LEVEL,
     )

@@ -165,7 +165,7 @@ class TextLayoutEngineTest {
         val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
         val box = RectI(0, 0, (text.length * 20f * perChar + 10f).toInt() + 1, 100)
 
-        val free = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f))
+        val free = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 2))
         val matched = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 1))
 
         assertEquals(2, free.lines.size)

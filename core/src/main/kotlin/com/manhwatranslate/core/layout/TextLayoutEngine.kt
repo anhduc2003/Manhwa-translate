@@ -7,7 +7,7 @@ data class LayoutStyle(
     val maxTextSizePx: Float = 96f,
     val paddingFactor: Float = 0.05f,
     val minPaddingPx: Float = 2f,
-    val lineSpacing: Float = 1.25f,
+    val lineSpacing: Float = 1.12f,
     val maxLines: Int = 8,
     val minTextSizeRatio: Float = 0.55f,
     val font: FontSpec = FontSpec.Default,
@@ -72,8 +72,8 @@ data class TextLayout(
 class TextLayoutEngine(private val measurer: TextMeasurer) {
 
     private companion object {
-        /** How much smaller than the largest fit the text may go to keep the original line count. */
-        const val SHAPE_MATCH_SCALE = 0.85f
+        /** How much smaller than the largest fit the text may go to keep the original line count (one line when unknown). */
+        const val SHAPE_MATCH_SCALE = 0.75f
 
         /** Below this share of the original size the line-count limit is allowed to give way. */
         const val ROOMY_SIZE_RATIO = 0.85f
@@ -138,14 +138,15 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         var lines = found?.second ?: emptyList()
         var fits = found != null
 
-        if (fits && style.preferredLines > 0 && lines.size > style.preferredLines) {
+        val targetLines = maxOf(1, style.preferredLines)
+        if (fits && lines.size > targetLines) {
             val floor = maxOf(hardFloor, size * SHAPE_MATCH_SCALE)
             var trial = size
             while (trial > floor) {
                 trial -= 1f
                 val trialLines = wrap(normalized, trial, lineWidth(trial, availableWidth, style), font)
                 val trialHeight = measurer.lineHeight(trial, font) * style.lineSpacing * trialLines.size
-                if (trialLines.size <= style.preferredLines && trialHeight <= availableHeight) {
+                if (trialLines.size <= targetLines && trialHeight <= availableHeight) {
                     size = trial
                     lines = trialLines
                     break
