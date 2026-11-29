@@ -11,6 +11,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.layout.BubbleLayoutAnalyzer
+import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontEstimator
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
@@ -19,6 +20,7 @@ import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
+import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
@@ -129,6 +131,12 @@ class TranslationPipeline(
     private val backupRecognizer: TileRecognizer? = null,
     private val textDetector: TextDetector? = null,
     private val backgroundFiller: BackgroundFiller? = null,
+    /**
+     * What each lettering face can draw. A translation can carry a character the matched face has
+     * no glyph for; the bundled faces are known without any file access, and a caller that can also
+     * draw from the font library or a user's own file passes a loader for those.
+     */
+    private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
 ) {
     private val layoutEngine = TextLayoutEngine(measurer)
     private var activeRecognizer: TileRecognizer = recognizer
@@ -522,6 +530,11 @@ class TranslationPipeline(
         }
         val targetBox = container?.bounds ?: expanded
         val font = fontFor(region, style)
+        // A translator can return a character the face it was matched to has no glyph for — an
+        // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
+        // draw before it is measured, so the width the layout works out is the width it draws.
+        val face = ManhwaFonts.assetFor(font.family, font.weight, font.italic) ?: style.facePath
+        val drawable = faceCoverage.fit(face, text)
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
@@ -554,9 +567,9 @@ class TranslationPipeline(
             capBandCenterYPx = capBandCenterY(region),
         )
         return if (container != null) {
-            layoutEngine.layout(text, container, layoutStyle)
+            layoutEngine.layout(drawable, container, layoutStyle)
         } else {
-            layoutEngine.layout(text, expanded, layoutStyle)
+            layoutEngine.layout(drawable, expanded, layoutStyle)
         }
     }
 

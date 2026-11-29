@@ -146,7 +146,17 @@ class AppContainer(context: Context) {
         ).also { cachedOnnxNmt = it }
     }
 
+    /**
+     * Which glyphs each lettering face can draw, read from the bundled assets once per face. The
+     * eight faces the renderer chooses between are compiled into `:core`; this covers the font
+     * library and a face the reader imported, so a translation never draws a blank box.
+     */
+    val faceCoverage = com.manhwatranslate.core.layout.FaceCoverage.of { path ->
+        runCatching { appContext.assets.open(path).use { it.readBytes() } }.getOrNull()
+    }
+
     val engine = TranslationEngine(
+        faceCoverage = faceCoverage,
         recognizerResolver = { settings -> recognizerFor(settings) },
         measurer = measurer,
         compositor = compositor,

@@ -1,6 +1,7 @@
 package com.manhwatranslate.data
 
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
@@ -98,6 +99,8 @@ data class AppSettings(
         lineSpacing = lineSpacing,
         maxLines = maxLines,
         textSizeScale = textSizeScale,
+        // The reader's own pick has no family of its own, so the pipeline is told which file it is.
+        facePath = FontLibrary.face(bundledFont.takeIf { fontMode == FontMode.CUSTOM }.orEmpty())?.assetPath,
     )
 
     fun toPipelineOptions(): PipelineOptions = PipelineOptions(

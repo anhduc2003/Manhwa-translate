@@ -23,6 +23,12 @@ data class RenderStyle(
     val maxTextSizePx: Float = 96f,
     val lineSpacing: Float = 1.12f,
     val maxLines: Int = 8,
+    /**
+     * Asset path of the face a reader picked, when [fontMode] is [FontMode.CUSTOM] and the face is
+     * one of the bundled library's. The pipeline needs it to know which characters that face can
+     * draw, since [FontMode.CUSTOM] names no face of its own.
+     */
+    val facePath: String? = null,
 )
 
 /** One laid-out block waiting to be drawn. */
