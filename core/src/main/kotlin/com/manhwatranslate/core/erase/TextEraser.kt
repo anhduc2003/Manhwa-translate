@@ -112,7 +112,41 @@ class TextEraser(
         if (options.removeResidualInk) {
             erased += eraseResidualInk(target, mask)
         }
+        if (mask.backgroundContrast <= FLAT_PAPER_CONTRAST && mask.surfaceError <= FLAT_PAPER_ERROR) {
+            flattenPaperHalo(target, mask)
+        }
         return erased
+    }
+
+    /**
+     * On flat paper the fitted fill and the compression halo around the letters are a shade off
+     * the real paper, which leaves a faint silhouette of the old text. Painting both with the
+     * paper colour the rest of the box already has removes it. Only pixels already within
+     * [HALO_TOLERANCE] of that colour move, so artwork and outlines are never repainted.
+     */
+    private fun flattenPaperHalo(target: ArgbImage, mask: TextMask) {
+        val counts = HashMap<Int, Int>()
+        var sampled = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (nearMask(mask, x, y, mask.width, mask.height, HALO_RADIUS)) continue
+                val color = target.get(mask.left + x, mask.top + y)
+                counts[color] = (counts[color] ?: 0) + 1
+                sampled++
+            }
+        }
+        if (sampled == 0) return
+        val paper = counts.maxByOrNull { it.value }?.takeIf { it.value >= sampled * MIN_PAPER_SHARE }?.key ?: return
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!nearMask(mask, x, y, mask.width, mask.height, HALO_RADIUS)) continue
+                val pageX = mask.left + x
+                val pageY = mask.top + y
+                if (Colors.distance(target.get(pageX, pageY), paper) <= HALO_TOLERANCE) {
+                    target.set(pageX, pageY, paper)
+                }
+            }
+        }
     }
 
     private fun resolveMode(mask: TextMask): EraseMode = when (options.mode) {
@@ -254,6 +288,11 @@ class TextEraser(
 
     private companion object {
         const val MODEL_CONTEXT = 24
+        const val FLAT_PAPER_CONTRAST = 3.5f
+        const val FLAT_PAPER_ERROR = 6f
+        const val HALO_RADIUS = 4
+        const val HALO_TOLERANCE = 10f
+        const val MIN_PAPER_SHARE = 0.4f
         const val MAX_FLAT_MODEL_DRIFT = 28.0
     }
 

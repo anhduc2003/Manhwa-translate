@@ -10,6 +10,13 @@ import com.manhwatranslate.core.model.TextRegion
  */
 object FontEstimator {
 
+    /**
+     * Stroke thickness, as a share of the line pitch, above which the bundled bold face matches the
+     * original better than the regular one. A translation is drawn smaller than the lettering it
+     * replaces, so its strokes only keep the original's thickness in the bold face.
+     */
+    private const val REGULAR_STROKE_LIMIT = 0.08f
+
     data class Result(
         val font: FontSpec,
         val strokeRatio: Float,
@@ -28,8 +35,7 @@ object FontEstimator {
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD
-            ratio < 0.10f -> FontWeightLevel.REGULAR
-            ratio < 0.16f -> FontWeightLevel.MEDIUM
+            ratio < REGULAR_STROKE_LIMIT -> FontWeightLevel.REGULAR
             ratio < 0.30f -> FontWeightLevel.BOLD
             else -> FontWeightLevel.BLACK
         }

@@ -1,11 +1,13 @@
 package com.manhwatranslate.pipeline
 
 import com.manhwatranslate.core.erase.BackgroundFiller
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
+import com.manhwatranslate.core.pipeline.AreaReading
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
@@ -54,7 +56,7 @@ class TranslationEngine(
     ): PageProcessingResult {
         val pipeline = createPipeline(settings)
         val options = settings.toPipelineOptions().copy(
-            maxTileHeight = tileHeightFor(page),
+            maxTileHeight = tileHeightFor(page.height),
         )
         return pipeline.process(page, options, onTranslating, onProgress)
     }
@@ -89,6 +91,16 @@ class TranslationEngine(
         )
     }
 
+    suspend fun readArea(
+        page: ArgbImage,
+        area: RectI,
+        settings: AppSettings,
+    ): AreaReading {
+        val rect = requireNotNull(area.clamped(page.width, page.height)) { "area lies outside the page" }
+        val options = settings.toPipelineOptions().copy(maxTileHeight = tileHeightFor(rect.height))
+        return createPipeline(settings).readArea(page, rect, options)
+    }
+
     fun recompose(
         cleaned: ArgbImage,
         regions: List<TextRegion>,
@@ -97,6 +109,6 @@ class TranslationEngine(
         options: PipelineOptions = settings.toPipelineOptions(),
     ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
 
-    private fun tileHeightFor(page: ArgbImage): Int =
-        minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, page.height / 2))
+    private fun tileHeightFor(height: Int): Int =
+        minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))
 }

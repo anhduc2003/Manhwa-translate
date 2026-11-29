@@ -17,6 +17,17 @@ class SourceLineColorMapperTest {
     }
 
     @Test
+    fun `near-identical source colors are drawn as one color`() {
+        val red = 0xFFD02020.toInt()
+        val nearRed = 0xFFC83030.toInt()
+
+        assertEquals(
+            List(3) { red },
+            SourceLineColorMapper.map(listOf(red, nearRed, red, nearRed), targetLineCount = 3),
+        )
+    }
+
+    @Test
     fun `repeats one source color across translated lines`() {
         val blue = 0xFF315A99.toInt()
         assertEquals(List(4) { blue }, SourceLineColorMapper.map(listOf(blue), targetLineCount = 4))

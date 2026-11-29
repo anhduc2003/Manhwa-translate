@@ -49,6 +49,14 @@ interface TileRecognizer {
     suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion>
 }
 
+/** One area read again by [TranslationPipeline.readArea]; translation ids follow the region order. */
+data class AreaReading(
+    val rect: RectI,
+    val cleaned: ArgbImage,
+    val regions: List<TextRegion>,
+    val translations: List<RegionTranslation>,
+)
+
 data class PipelineOptions(
     val script: SourceScript = SourceScript.AUTO,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
@@ -86,6 +94,16 @@ data class PipelineOptions(
  * short translation from looking squeezed, while still letting a whisper stay a whisper.
  */
 private const val ORIGINAL_SIZE_ALLOWANCE = 1.15f
+
+private const val LOW_CONFIDENCE = 0.7f
+private const val REREAD_MIN_PADDING = 8
+
+/**
+ * How far a bubble's size may be pulled toward the page's typical size. Bubbles of similar
+ * lettering end up the same size, but a whisper or a shout keeps its own scale.
+ */
+private const val PAGE_SIZE_PULL_MIN = 0.9f
+private const val PAGE_SIZE_PULL_MAX = 1.1f
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -454,6 +472,21 @@ class TranslationPipeline(
         )
     }
 
+    /**
+     * Reads, erases and translates one area of a page the pipeline missed. Regions come back in
+     * page coordinates, and [cleaned] is the erased crop to paste back over the same area.
+     */
+    suspend fun readArea(page: ArgbImage, area: RectI, options: PipelineOptions): AreaReading {
+        val rect = requireNotNull(area.clamped(page.width, page.height)) { "area lies outside the page" }
+        val result = process(page.crop(rect), options)
+        return AreaReading(
+            rect = rect,
+            cleaned = result.cleanedImage,
+            regions = result.regions.map { it.translated(rect.left, rect.top) },
+            translations = result.translations,
+        )
+    }
+
     /** Re-draws every region's current translation onto the already-erased page. */
     fun recompose(
         cleaned: ArgbImage,
@@ -487,7 +520,12 @@ class TranslationPipeline(
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
-        val measuredSize = pageLetteringPx ?: region.originalTextSizePx.takeIf { it > 0f }
+        val ownSize = region.originalTextSizePx.takeIf { it > 0f }
+        val measuredSize = if (pageLetteringPx != null && ownSize != null) {
+            pageLetteringPx.coerceIn(ownSize * PAGE_SIZE_PULL_MIN, ownSize * PAGE_SIZE_PULL_MAX)
+        } else {
+            pageLetteringPx ?: ownSize
+        }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
@@ -750,7 +788,8 @@ class TranslationPipeline(
         } else {
             refined
         }
-        val split = RegionSplitter.split(page, RegionGrouper.group(page, withMissed, grouperOptions), splitterOptions)
+        val reread = rereadLowConfidence(page, withMissed, options)
+        val split = RegionSplitter.split(page, RegionGrouper.group(page, reread, grouperOptions), splitterOptions)
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
@@ -764,6 +803,34 @@ class TranslationPipeline(
             ),
         )
         return grouped
+    }
+
+    /**
+     * Reads again, from a padded crop of its own box, every region the first pass was unsure of.
+     * Read on the whole tile, small italic notes come back as garbage; on their own crop the same
+     * lettering reads correctly. The re-read replaces the region only when it is more confident.
+     */
+    private suspend fun rereadLowConfidence(
+        page: ArgbImage,
+        regions: List<TextRegion>,
+        options: PipelineOptions,
+    ): List<TextRegion> = regions.map { region ->
+        val confidence = region.confidence ?: return@map region
+        if (confidence >= LOW_CONFIDENCE) return@map region
+        val padding = maxOf(REREAD_MIN_PADDING, region.box.height / 2)
+        val rect = region.box.expanded(padding).clamped(page.width, page.height) ?: return@map region
+        val tile = ImageTile(index = 0, rect = rect, image = page.crop(rect))
+        val reread = try {
+            activeRecognizer.recognize(tile, scriptFor(options))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            return@map region
+        }
+        val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
+            ?: return@map region
+        if ((best.confidence ?: 0f) <= confidence) return@map region
+        best.translated(rect.left, rect.top).copy(id = region.id)
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {

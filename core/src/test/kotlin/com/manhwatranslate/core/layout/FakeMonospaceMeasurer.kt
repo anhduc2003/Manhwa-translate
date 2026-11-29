@@ -11,10 +11,16 @@ class FakeMonospaceMeasurer(
 
     override fun lineHeight(sizePx: Float, font: FontSpec): Float = sizePx * heightFactor
 
+    override fun capHeight(sizePx: Float, font: FontSpec): Float = sizePx * CAP_HEIGHT_FACTOR
+
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (maxWidth <= 0f) return 1
         val perChar = sizePx * (widthFactor * weightFactor(font) + font.tracking)
         return (maxWidth / perChar).toInt().coerceIn(1, text.length)
+    }
+
+    private companion object {
+        const val CAP_HEIGHT_FACTOR = 0.7f
     }
 
     private fun weightFactor(font: FontSpec): Float = when (font.weight) {

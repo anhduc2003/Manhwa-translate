@@ -44,6 +44,24 @@ class TextEraserTest {
     }
 
     @Test
+    fun `solid mode leaves no faint silhouette of the letters on flat paper`() {
+        val image = ArgbImage.filled(200, 120, Colors.opaque(255, 255, 255))
+        for (y in 34 until 82) {
+            for (x in 24 until 176) image.set(x, y, Colors.opaque(253, 253, 253))
+        }
+        for (y in 40 until 76) {
+            for (x in 30 until 170) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        val mask = requireNotNull(builder.build(image, region()))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
+        for (y in 38 until 78) {
+            for (x in 28 until 172) {
+                assertEquals(Colors.opaque(255, 255, 255), image.get(x, y), "pixel ($x,$y) is off paper")
+            }
+        }
+    }
+
+    @Test
     fun `auto mode chooses solid for flat bubbles`() {
         val image = bubblePage()
         val mask = requireNotNull(builder.build(image, region()))

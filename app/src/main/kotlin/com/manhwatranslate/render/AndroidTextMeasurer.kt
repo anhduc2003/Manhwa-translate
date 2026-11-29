@@ -98,6 +98,12 @@ class AndroidTextMeasurer(
         return metrics.descent - metrics.ascent + metrics.leading
     }
 
+    override fun capHeight(sizePx: Float, font: FontSpec): Float {
+        val bounds = android.graphics.Rect()
+        paint(sizePx, font).getTextBounds("H", 0, 1, bounds)
+        return bounds.height().toFloat()
+    }
+
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (text.isEmpty() || maxWidth <= 0f) return 1
         val count = paint(sizePx, font).breakText(text, true, maxWidth, null)

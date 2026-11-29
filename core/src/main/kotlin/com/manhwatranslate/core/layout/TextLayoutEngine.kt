@@ -7,7 +7,7 @@ data class LayoutStyle(
     val maxTextSizePx: Float = 96f,
     val paddingFactor: Float = 0.05f,
     val minPaddingPx: Float = 2f,
-    val lineSpacing: Float = 1.25f,
+    val lineSpacing: Float = 1.12f,
     val maxLines: Int = 8,
     val minTextSizeRatio: Float = 0.55f,
     val font: FontSpec = FontSpec.Default,
@@ -32,6 +32,7 @@ data class TextLayout(
     val font: FontSpec,
     val fits: Boolean,
     val alignment: TextAlignment = TextAlignment.CENTER,
+    val capHeightPx: Float = 0f,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
@@ -41,9 +42,13 @@ data class TextLayout(
         TextAlignment.RIGHT -> box.right - lineWidthPx - padding
     }
 
+    /**
+     * Puts the visible capitals of the block, from the first cap top to the last baseline, at the
+     * vertical centre of [box]. Centring the line box instead leaves the text high on the bubble.
+     */
     fun baselineFor(lineIndex: Int): Float {
-        val blockTop = box.top + (box.height - blockHeightPx) / 2f
-        val firstBaseline = blockTop + textSizePx * 0.82f
+        val lastIndex = (lines.size - 1).coerceAtLeast(0)
+        val firstBaseline = box.centerY + (capHeightPx - lastIndex * lineHeightPx) / 2f
         return firstBaseline + lineIndex * lineHeightPx
     }
 
@@ -70,6 +75,15 @@ data class TextLayout(
  * hard character break when a single word is wider than the box.
  */
 class TextLayoutEngine(private val measurer: TextMeasurer) {
+
+    private companion object {
+        /** How much smaller than the largest fit the text may go to keep the original line count (one line when unknown). */
+        const val SHAPE_MATCH_SCALE = 0.75f
+
+        /** Below this share of the original size the line-count limit is allowed to give way. */
+        const val ROOMY_SIZE_RATIO = 0.85f
+        const val ROOMY_GAIN = 1.1f
+    }
 
     fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
@@ -100,19 +114,49 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             style.maxLines
         }
 
-        var size = style.maxTextSizePx
-        var lines = wrap(normalized, size, lineWidth(size, availableWidth, style), font)
-        var fits = false
-
-        while (true) {
-            val height = measurer.lineHeight(size, font) * style.lineSpacing * lines.size
-            if (lines.size <= shapeLimit && height <= availableHeight) {
-                fits = true
-                break
+        fun largestFit(wholeWords: Boolean, lineLimit: Int = shapeLimit): Pair<Float, List<String>>? {
+            var candidate = style.maxTextSizePx
+            while (true) {
+                val width = lineWidth(candidate, availableWidth, style)
+                val wrapped = wrap(normalized, candidate, width, font)
+                val height = measurer.lineHeight(candidate, font) * style.lineSpacing * wrapped.size
+                if (wrapped.size <= lineLimit && height <= availableHeight &&
+                    (!wholeWords || wordsFit(normalized, candidate, width, font))
+                ) {
+                    return candidate to wrapped
+                }
+                if (candidate <= hardFloor) return null
+                candidate -= 1f
             }
-            if (size <= hardFloor) break
-            size -= 1f
-            lines = wrap(normalized, size, lineWidth(size, availableWidth, style), font)
+        }
+
+        // A word cut across two lines reads as a typo, so a smaller size that keeps every word
+        // whole wins over a larger one that has to break one.
+        var found = largestFit(wholeWords = true) ?: largestFit(wholeWords = false)
+        // Keeping the original line count must not cost the lettering its size: when that makes the
+        // text clearly smaller than the original and the box has the height for more lines, take them.
+        if (style.preferredLines > 0 && found != null && found.first < style.maxTextSizePx * ROOMY_SIZE_RATIO) {
+            val roomier = largestFit(wholeWords = true, lineLimit = style.maxLines)
+            if (roomier != null && roomier.first >= found.first * ROOMY_GAIN) found = roomier
+        }
+        var size = found?.first ?: style.maxTextSizePx
+        var lines = found?.second ?: emptyList()
+        var fits = found != null
+
+        val targetLines = maxOf(1, style.preferredLines)
+        if (fits && lines.size > targetLines) {
+            val floor = maxOf(hardFloor, size * SHAPE_MATCH_SCALE)
+            var trial = size
+            while (trial > floor) {
+                trial -= 1f
+                val trialLines = wrap(normalized, trial, lineWidth(trial, availableWidth, style), font)
+                val trialHeight = measurer.lineHeight(trial, font) * style.lineSpacing * trialLines.size
+                if (trialLines.size <= targetLines && trialHeight <= availableHeight) {
+                    size = trial
+                    lines = trialLines
+                    break
+                }
+            }
         }
 
         if (!fits) {
@@ -140,8 +184,12 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             font = font,
             fits = fits,
             alignment = style.alignment,
+            capHeightPx = measurer.capHeight(size, font),
         )
     }
+
+    private fun wordsFit(text: String, sizePx: Float, maxWidth: Float, font: FontSpec): Boolean =
+        text.split(Regex("\\s+")).all { word -> measurer.measureWidth(word, sizePx, font) <= maxWidth || word.any { it.isCjkChar() } }
 
     /** Wrapping width for one size, leaving room for the outline that will be drawn later. */
     private fun lineWidth(sizePx: Float, availableWidth: Float, style: LayoutStyle): Float =

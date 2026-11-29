@@ -36,6 +36,7 @@ tasks.register<JavaExec>("realPage") {
     mainClass.set("com.manhwatranslate.demo.RealPageMainKt")
     workingDir = rootProject.projectDir
     jvmArgs = listOf("-Xmx3g")
+    (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }

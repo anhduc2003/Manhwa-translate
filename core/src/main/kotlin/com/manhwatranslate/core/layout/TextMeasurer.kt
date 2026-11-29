@@ -9,6 +9,9 @@ interface TextMeasurer {
 
     fun lineHeight(sizePx: Float, font: FontSpec): Float
 
+    /** Height of a capital letter, so a block of capitals can be centred on the glyphs, not on the line box. */
+    fun capHeight(sizePx: Float, font: FontSpec): Float
+
     /** How many leading characters of [text] fit into [maxWidth] at the given size (at least 1). */
     fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int
 }
