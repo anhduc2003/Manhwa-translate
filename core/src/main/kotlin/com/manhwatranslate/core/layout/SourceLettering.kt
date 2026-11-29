@@ -35,6 +35,21 @@ object SourceLetteringEstimator {
 
     /** Below this the angle is measurement noise on level lettering, not a slant. */
     private const val MIN_LINE_ANGLE_DEGREES = 1.5f
+
+    /** Columns of ink a line needs before its slope means anything: a short line fits anything. */
+    private const val MIN_ANGLE_COLUMNS = 12
+
+    /**
+     * Share of the row-to-row spread a real slant explains. Lettering drawn along a slope carries
+     * its ink down the line at one steady rate, so the fit follows almost all of it; a fit that
+     * explains less is following something else — a bubble tail beside a short last line, or the
+     * edge of a box that clipped a neighbour — and rotating the translation by it tilts a level
+     * line.
+     */
+    private const val MIN_ANGLE_FIT = 0.55
+
+    /** And the slope has to move the line by this much across its own width to be visible at all. */
+    private const val MIN_ANGLE_RISE_PX = 2.5
     private const val MAX_LINE_ANGLE_DEGREES = 15f
 
     /**
@@ -87,6 +102,7 @@ object SourceLetteringEstimator {
         var sumY = 0.0
         var sumXX = 0.0
         var sumXY = 0.0
+        var sumYY = 0.0
         var x = bounds.left
         while (x < bounds.right) {
             var total = 0
@@ -111,13 +127,23 @@ object SourceLetteringEstimator {
                 sumY += mean
                 sumXX += dx * dx
                 sumXY += dx * mean
+                sumYY += mean * mean
             }
             x += step
         }
-        if (count < 8) return null
-        val denominator = count * sumXX - sumX * sumX
-        if (abs(denominator) < 1e-6) return null
-        val slope = (count * sumXY - sumX * sumY) / denominator
+        if (count < MIN_ANGLE_COLUMNS) return null
+        val meanX = sumX / count
+        val meanY = sumY / count
+        val spread = sumXX - sumX * meanX
+        if (spread < 1e-6) return null
+        val spreadY = sumYY - sumY * meanY
+        val covariance = sumXY - sumX * meanY
+        // How much of the way the ink drifts down the line the straight fit actually explains.
+        // Without this a tail or a clipped neighbour beside one short line tilts the whole line,
+        // which is what a reader sees as text drawn at an angle on a level page.
+        if (spreadY > 1e-6 && covariance * covariance / (spread * spreadY) < MIN_ANGLE_FIT) return null
+        val slope = covariance / spread
+        if (abs(slope) * bounds.width < MIN_ANGLE_RISE_PX) return null
         return Math.toDegrees(atan(slope)).toFloat()
     }
 }

@@ -162,6 +162,37 @@ class SourceLetteringTest {
         assertTrue(abs(rotations[1] + 8f) < 2.5f, "second line read as ${rotations[1]}")
     }
 
+    /**
+     * The report from a phone: translated lines came out at an angle on a page whose lettering is
+     * level. A short line, or one whose mask carries a stray mark at one end, fits a slope out of
+     * noise; the translation then inherits it.
+     */
+    @Test
+    fun `a stray mark at the end of a level line does not tilt it`() {
+        val image = blank()
+        val data = ByteArray(width * height)
+        bar(image, data, 140.0, 100.0, 0.0, length = 150)
+        // A blob beside the line's right end, the way a bubble tail or a clipped neighbour lands in
+        // the mask: it pulls those columns down without the lettering leaning at all.
+        for (y in 112 until 132) {
+            for (x in 205 until 225) {
+                if (x !in 0 until width || y !in 0 until height) continue
+                image.set(x, y, Colors.opaque(20, 20, 24))
+                data[y * width + x] = 1
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(60, 88, 230, 135),
+            lines = listOf(TextLine(RectI(60, 88, 230, 138), "MOT")),
+            text = "MOT",
+        )
+
+        val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+
+        assertTrue(rotations.all { it == 0f }, "a level line with one stray mark was tilted to $rotations")
+    }
+
     @Test
     fun `level lettering reports no rotation at all`() {
         val image = blank()
