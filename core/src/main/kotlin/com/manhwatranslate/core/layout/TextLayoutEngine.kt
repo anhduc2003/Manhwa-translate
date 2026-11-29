@@ -35,6 +35,12 @@ data class TextLayout(
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
+    fun leftFor(lineWidthPx: Float): Float = when (alignment) {
+        TextAlignment.LEFT -> box.left + padding
+        TextAlignment.CENTER -> box.left + (box.width - lineWidthPx) / 2f
+        TextAlignment.RIGHT -> box.right - lineWidthPx - padding
+    }
+
     fun baselineFor(lineIndex: Int): Float {
         val blockTop = box.top + (box.height - blockHeightPx) / 2f
         val firstBaseline = blockTop + textSizePx * 0.82f
@@ -49,8 +55,9 @@ data class TextLayout(
      */
     fun scaleToFit(maxLineWidthPx: Float): Float {
         if (fits) return 1f
-        val widthScale = if (maxLineWidthPx > 0f) box.width / maxLineWidthPx else 1f
-        val heightScale = if (blockHeightPx > 0f) box.height / blockHeightPx else 1f
+        val widthScale = if (maxLineWidthPx > 0f) availableWidth / maxLineWidthPx else 1f
+        val availableHeight = (box.height - 2 * padding).coerceAtLeast(1f)
+        val heightScale = if (blockHeightPx > 0f) availableHeight / blockHeightPx else 1f
         return minOf(1f, widthScale, heightScale).coerceIn(0.05f, 1f)
     }
 }

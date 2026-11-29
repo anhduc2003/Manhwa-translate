@@ -1,7 +1,6 @@
 package com.manhwatranslate.demo
 
 import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.layout.TextAlignment
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import java.awt.BasicStroke
@@ -56,11 +55,7 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             val baseline = layout.baselineFor(index)
             val glyphs = font.createGlyphVector(context, line)
             val width = glyphs.logicalBounds.width.toFloat()
-            val left = when (layout.alignment) {
-                TextAlignment.LEFT -> layout.box.left.toFloat()
-                TextAlignment.CENTER -> layout.box.left + (layout.box.width - width) / 2f
-                TextAlignment.RIGHT -> layout.box.right - width
-            }
+            val left = layout.leftFor(width)
             val shape = glyphs.getOutline(left, baseline)
 
             if (style.shadowEnabled) {

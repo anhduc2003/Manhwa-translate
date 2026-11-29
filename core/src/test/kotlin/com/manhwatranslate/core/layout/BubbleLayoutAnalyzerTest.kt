@@ -87,6 +87,68 @@ class BubbleLayoutAnalyzerTest {
     }
 
     @Test
+    fun `constrainToContainer expands a tight OCR box into a safe oval interior`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(255, 255, 255))
+        for (y in 0 until 200) {
+            for (x in 0 until 300) {
+                val dx = (x - 150) / 100f
+                val dy = (y - 100) / 60f
+                if (kotlin.math.abs(dx * dx + dy * dy - 1f) < 0.05f) {
+                    image.set(x, y, Colors.opaque(10, 10, 10))
+                }
+            }
+        }
+        for (y in 151..180) {
+            val inset = (y - 151) * 20 / 29
+            image.set(130 + inset, y, Colors.opaque(10, 10, 10))
+            image.set(170 - inset, y, Colors.opaque(10, 10, 10))
+        }
+
+        val base = RectI(130, 92, 170, 108)
+        val desired = RectI(124, 90, 176, 110)
+        val interior = BubbleLayoutAnalyzer.constrainToContainer(image, base, desired)
+
+        assertTrue(interior.width > desired.width * 1.5f, "bubble space was not used: $interior")
+        assertTrue(interior.height > desired.height * 2, "bubble space was not used: $interior")
+        for ((x, y) in listOf(
+                interior.left to interior.top,
+                interior.right to interior.top,
+                interior.left to interior.bottom,
+                interior.right to interior.bottom,
+            )
+        ) {
+            assertTrue(Colors.distance(image.get(x, y), Colors.opaque(255, 255, 255)) < 48f)
+        }
+    }
+
+    @Test
+    fun `constrainToContainer finds an oval outline with erased side segments`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(238, 238, 238))
+        for (y in 0 until 200) {
+            for (x in 0 until 300) {
+                val dx = (x - 150) / 100f
+                val dy = (y - 100) / 60f
+                val distance = dx * dx + dy * dy
+                if (distance <= 1f) image.set(x, y, Colors.opaque(255, 255, 255))
+                if (kotlin.math.abs(distance - 1f) < 0.05f) image.set(x, y, Colors.opaque(10, 10, 10))
+            }
+        }
+        for (y in 92..108) {
+            for (x in 49..52) image.set(x, y, Colors.opaque(255, 255, 255))
+            for (x in 248..251) image.set(x, y, Colors.opaque(255, 255, 255))
+        }
+
+        val base = RectI(130, 92, 170, 108)
+        val desired = RectI(124, 90, 176, 110)
+        val interior = BubbleLayoutAnalyzer.constrainToContainer(image, base, desired)
+
+        assertTrue(interior.width > desired.width, "bubble space was not used: $interior")
+        assertTrue(interior.height > desired.height, "bubble space was not used: $interior")
+        assertTrue(interior.left >= 50, "left crossed the bubble edge: $interior")
+        assertTrue(interior.right <= 250, "right crossed the bubble edge: $interior")
+    }
+
+    @Test
     fun `sortPanelReadingOrder groups panels across white gutter before left-to-right sorting`() {
         val page = ArgbImage.filled(400, 400, Colors.opaque(255, 255, 255))
         // Top panel: right region first in input, left region higher or same row.

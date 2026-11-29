@@ -89,6 +89,8 @@ class TextLayoutEngineTest {
         )
         assertFalse(layout.fits)
         assertTrue(layout.lines.size > 3)
+        val widest = layout.lines.maxOf { measurer.measureWidth(it, layout.textSizePx, layout.font) }
+        assertTrue(widest * layout.scaleToFit(widest) <= layout.availableWidth + 0.01f)
     }
 
     @Test
@@ -107,6 +109,18 @@ class TextLayoutEngineTest {
         assertEquals(layout.lineHeightPx, spacing, 0.01f)
         assertTrue(layout.baselineFor(0) > box.top)
         assertTrue(layout.baselineFor(layout.lines.lastIndex) < box.bottom)
+    }
+
+    @Test
+    fun `left and right aligned lines respect bubble padding`() {
+        val box = RectI(20, 30, 220, 130)
+        val left = engine.layout("Short line", box, LayoutStyle(alignment = TextAlignment.LEFT))
+        val right = engine.layout("Short line", box, LayoutStyle(alignment = TextAlignment.RIGHT))
+        val leftWidth = measurer.measureWidth(left.lines.single(), left.textSizePx, left.font)
+        val rightWidth = measurer.measureWidth(right.lines.single(), right.textSizePx, right.font)
+
+        assertEquals(box.left + left.padding, left.leftFor(leftWidth), 0.01f)
+        assertEquals(box.right - right.padding, right.leftFor(rightWidth) + rightWidth, 0.01f)
     }
 
     @Test
