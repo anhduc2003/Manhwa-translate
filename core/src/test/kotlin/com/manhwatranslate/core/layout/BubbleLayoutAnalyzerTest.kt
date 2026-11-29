@@ -68,6 +68,25 @@ class BubbleLayoutAnalyzerTest {
     }
 
     @Test
+    fun `constrainToContainer shrinks a base box that runs past a round bubble`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(0, 0, 0))
+        for (y in 0 until 200) {
+            for (x in 0 until 300) {
+                val dx = (x - 150) / 100f
+                val dy = (y - 100) / 60f
+                if (dx * dx + dy * dy <= 1f) image.set(x, y, Colors.opaque(255, 255, 255))
+            }
+        }
+        val base = RectI(30, 60, 270, 140)
+        val expanded = RectI(16, 50, 284, 150)
+        val constrained = BubbleLayoutAnalyzer.constrainToContainer(image, base, expanded)
+        assertTrue(constrained.left >= 48, "left spilled past the bubble: ${constrained.left}")
+        assertTrue(constrained.right <= 252, "right spilled past the bubble: ${constrained.right}")
+        assertTrue(constrained.top >= 38, "top spilled past the bubble: ${constrained.top}")
+        assertTrue(constrained.bottom <= 162, "bottom spilled past the bubble: ${constrained.bottom}")
+    }
+
+    @Test
     fun `sortPanelReadingOrder groups panels across white gutter before left-to-right sorting`() {
         val page = ArgbImage.filled(400, 400, Colors.opaque(255, 255, 255))
         // Top panel: right region first in input, left region higher or same row.

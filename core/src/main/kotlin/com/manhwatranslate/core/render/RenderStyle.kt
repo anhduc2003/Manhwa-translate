@@ -20,7 +20,7 @@ data class RenderStyle(
     val textSizeScale: Float = 1f,
     val minTextSizePx: Float = 11f,
     val maxTextSizePx: Float = 96f,
-    val lineSpacing: Float = 1.08f,
+    val lineSpacing: Float = 1.25f,
     val maxLines: Int = 8,
 )
 

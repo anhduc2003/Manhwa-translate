@@ -471,6 +471,7 @@ class TranslationPipeline(
         text: String,
         options: PipelineOptions,
         cleaned: ArgbImage?,
+        pageLetteringPx: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
@@ -481,9 +482,10 @@ class TranslationPipeline(
             expanded
         }
         val font = fontFor(region, style)
-        // The size the original lettering was measured at, not the size that fills the bubble:
-        // a whispered line should stay small and a shout should stay large, exactly as on the page.
-        val measuredSize = region.originalTextSizePx.takeIf { it > 0f }
+        // The size the original lettering was measured at, not the size that fills the bubble. A page
+        // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
+        // when its own text does not fit.
+        val measuredSize = pageLetteringPx ?: region.originalTextSizePx.takeIf { it > 0f }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
@@ -967,6 +969,7 @@ class TranslationPipeline(
     ): ArgbImage {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
+        val pageLetteringPx = medianLetteringPx(regions)
         for (region in regions) {
             val translation = byId[region.id]
             val text = when {
@@ -979,7 +982,7 @@ class TranslationPipeline(
             }
             if (text.isBlank()) continue
             items += RenderItem(
-                layout = layoutFor(region, text, options, cleaned),
+                layout = layoutFor(region, text, options, cleaned, pageLetteringPx),
                 style = options.render,
                 rotationDegrees = region.rotationDegrees,
                 originalTextColorArgb = region.originalTextColorArgb,
@@ -987,5 +990,10 @@ class TranslationPipeline(
         }
         onPlanned(items.size)
         return compositor.compose(cleaned.copy(), items)
+    }
+
+    private fun medianLetteringPx(regions: List<TextRegion>): Float? {
+        val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
+        return sizes.getOrNull(sizes.size / 2)
     }
 }

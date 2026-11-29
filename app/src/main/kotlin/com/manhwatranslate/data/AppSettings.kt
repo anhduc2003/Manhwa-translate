@@ -40,7 +40,7 @@ data class AppSettings(
     val minTextSizePx: Float = 11f,
     val maxTextSizePx: Float = 96f,
     val strokeWidthFactor: Float = 0.09f,
-    val lineSpacing: Float = 1.08f,
+    val lineSpacing: Float = 1.25f,
     val maxLines: Int = 8,
     val boxExpansion: Float = 1.15f,
     val maxPagePixels: Int = 24_000_000,

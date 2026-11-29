@@ -37,9 +37,11 @@ object BubbleLayoutAnalyzer {
     }
 
     /**
-     * Clamps [desired] against strong container borders detected on [cleaned] outside [baseBox],
-     * preventing box expansion from spilling translated text onto speech bubble outlines or UI
-     * frame borders while allowing safe expansion into open paper.
+     * Clamps [desired] against strong container borders detected on [cleaned], preventing the box
+     * from spilling translated text onto speech bubble outlines or UI frame borders. Walls are
+     * searched from the centre of [baseBox] outward, so a base box that already runs past the
+     * bubble edge (OCR often boxes lettering that sits partly outside the balloon) is shrunk to
+     * the paper inside it instead of being kept at its full size.
      */
     fun constrainToContainer(
         cleaned: ArgbImage,
@@ -52,16 +54,18 @@ object BubbleLayoutAnalyzer {
         val cx = clampedBase.centerX.coerceIn(0, cleaned.width - 1)
         val cy = clampedBase.centerY.coerceIn(0, cleaned.height - 1)
         val centerPaper = cleaned.get(cx, cy)
+        val throughCenterX = RectI(cx, clampedBase.top, cx + 1, clampedBase.bottom)
+        val throughCenterY = RectI(clampedBase.left, cy, clampedBase.right, cy + 1)
 
-        val maxLeft = findWall(cleaned, clampedBase, desired.left, centerPaper, dx = -1, dy = 0)
-        val maxRight = findWall(cleaned, clampedBase, desired.right, centerPaper, dx = 1, dy = 0)
-        val maxTop = findWall(cleaned, clampedBase, desired.top, centerPaper, dx = 0, dy = -1)
-        val maxBottom = findWall(cleaned, clampedBase, desired.bottom, centerPaper, dx = 0, dy = 1)
+        val maxLeft = findWall(cleaned, throughCenterX, desired.left, centerPaper, dx = -1, dy = 0)
+        val maxRight = findWall(cleaned, throughCenterX, desired.right, centerPaper, dx = 1, dy = 0)
+        val maxTop = findWall(cleaned, throughCenterY, desired.top, centerPaper, dx = 0, dy = -1)
+        val maxBottom = findWall(cleaned, throughCenterY, desired.bottom, centerPaper, dx = 0, dy = 1)
 
-        val left = maxOf(desired.left, maxLeft).coerceAtMost(clampedBase.left)
-        val top = maxOf(desired.top, maxTop).coerceAtMost(clampedBase.top)
-        val right = minOf(desired.right, maxRight).coerceAtLeast(clampedBase.right)
-        val bottom = minOf(desired.bottom, maxBottom).coerceAtLeast(clampedBase.bottom)
+        val left = maxOf(desired.left, maxLeft)
+        val top = maxOf(desired.top, maxTop)
+        val right = minOf(desired.right, maxRight)
+        val bottom = minOf(desired.bottom, maxBottom)
         return if (right > left && bottom > top) RectI(left, top, right, bottom) else desired
     }
 

@@ -7,7 +7,7 @@ data class LayoutStyle(
     val maxTextSizePx: Float = 96f,
     val paddingFactor: Float = 0.05f,
     val minPaddingPx: Float = 2f,
-    val lineSpacing: Float = 1.08f,
+    val lineSpacing: Float = 1.25f,
     val maxLines: Int = 8,
     val minTextSizeRatio: Float = 0.55f,
     val font: FontSpec = FontSpec.Default,
