@@ -18,6 +18,8 @@ class TextMask(
     val secondaryInkArgb: Int = 0,
     val surfaceError: Float = 0f,
     val roiMask: ByteArray? = null,
+    /** Every ink colour measured in the region, primary first: black, white and a caption colour. */
+    val inkColours: List<Int> = emptyList(),
 ) {
     init {
         require(data.size == width * height) { "Mask size mismatch" }
@@ -31,4 +33,22 @@ class TextMask(
     fun markedCount(): Int = data.count { it.toInt() != 0 }
 
     fun coverage(): Float = if (data.isEmpty()) 0f else markedCount().toFloat() / data.size.toFloat()
+
+    /** The same mask seen from another origin, sharing its pixel buffer. */
+    fun translated(dx: Int, dy: Int): TextMask = TextMask(
+        left = left + dx,
+        top = top + dy,
+        width = width,
+        height = height,
+        data = data,
+        backgroundArgb = backgroundArgb,
+        backgroundContrast = backgroundContrast,
+        inkArgb = inkArgb,
+        surface = surface,
+        metrics = metrics,
+        secondaryInkArgb = secondaryInkArgb,
+        surfaceError = surfaceError,
+        roiMask = roiMask,
+        inkColours = inkColours,
+    )
 }

@@ -264,6 +264,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 image,
                 PipelineOptions(
@@ -274,6 +275,9 @@ class TranslationPipelineTest {
             )
         }
         assertEquals(pageHeight, result.image.height)
+        result.regions.forEach { r ->
+            println("RES region=${r.id} box=${r.box} corner=${Colors.luminance(result.cleanedImage.get(r.box.left + 4, r.box.top + 4))} center=${Colors.luminance(result.cleanedImage.get(r.box.centerX, r.box.centerY))}")
+        }
         assertEquals(boxes.size, result.regions.size, "every block should survive the band seams")
         assertEquals(boxes.size, result.translations.size)
         result.regions.forEachIndexed { index, region ->
@@ -326,6 +330,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 image,
                 PipelineOptions(
@@ -387,6 +392,7 @@ class TranslationPipelineTest {
             backupRecognizer = working,
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(page, PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 1800))
         }
         assertEquals(
@@ -439,6 +445,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 page,
                 PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 1800),
@@ -482,6 +489,7 @@ class TranslationPipelineTest {
         )
         val page = ArgbImage.filled(600, 3000, Colors.opaque(250, 250, 250))
         runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 page,
                 PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 700),

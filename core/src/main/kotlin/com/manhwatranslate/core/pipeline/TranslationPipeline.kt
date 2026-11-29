@@ -954,6 +954,7 @@ class TranslationPipeline(
         val measured = ArrayList<TextRegion>(kept.size)
         for (region in kept) {
             val mask = maskBuilder.build(page, region)
+            if (System.getProperty("erase.debug") != null) println("PREP region=${region.id} box=${region.box} mask=${mask?.markedCount()}")
             val lettering = mask?.let { estimateLettering(region, it, options) }
             val updated = region.copy(
                 lines = if (mask != null) {

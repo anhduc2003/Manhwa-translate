@@ -9,4 +9,16 @@ import com.manhwatranslate.core.image.ArgbImage
 interface BackgroundFiller {
     /** Rebuilds the hidden pixels in [crop]; returns null when the fill cannot run. */
     fun fill(crop: ArgbImage, mask: TextMask): ArgbImage?
+
+    /**
+     * Why the last [fill] could not use the model, or null when it did. The eraser copies this into
+     * [EraseStats] so a broken model is visible in a page report instead of being swallowed by a
+     * silent fallback to the geometric fill.
+     */
+    val lastFailure: String?
+        get() = null
+
+    /** Model windows the last [fill] ran; 0 when the model was not used. */
+    val lastTiles: Int
+        get() = 0
 }
