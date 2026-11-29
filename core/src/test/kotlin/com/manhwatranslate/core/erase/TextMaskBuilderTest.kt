@@ -149,6 +149,94 @@ class TextMaskBuilderTest {
         )
     }
 
+    /**
+     * White lettering on a dark panel has no wall for the segmenter to find: the panel is the paper
+     * and the page is the bright region, so the outline the wall search wants — a thin dark stroke on
+     * light paper — is not there. The panel's own paper region is enclosed, and that is the container.
+     */
+    @Test
+    fun `a dark panel answers with a container frame`() {
+        val image = ArgbImage.filled(400, 200, Colors.opaque(255, 255, 255))
+        val panel = RectI(120, 40, 320, 160)
+        for (y in panel.top until panel.bottom) {
+            for (x in panel.left until panel.right) image.set(x, y, Colors.opaque(20, 22, 28))
+        }
+        for (glyph in 0 until 12) {
+            val left = 124 + glyph * 12
+            for (y in 80 until 96) {
+                for (x in left until left + 7) image.set(x, y, Colors.opaque(243, 243, 243))
+            }
+        }
+        val box = RectI(120, 70, 340, 110)
+        val caption = RectI(100, 80, 336, 100)
+        val region = TextRegion(0, box, listOf(TextLine(caption, "white on a panel")), "white on a panel")
+
+        val mask = requireNotNull(builder.build(image, region))
+        val frame = requireNotNull(mask.frame) { "a closed panel around the text is a container" }
+        val at = { x: Int, y: Int -> (y - mask.top) * mask.width + (x - mask.left) }
+
+        assertTrue(frame.interior[at(panel.centerX, panel.centerY)].toInt() != 0, "the panel is the interior")
+        assertTrue(frame.interior[at(100, panel.centerY)].toInt() == 0, "the page beside it is not")
+        assertTrue(frame.ring[at(panel.left, panel.centerY)].toInt() != 0, "the panel's edge is the outline")
+        assertTrue(
+            frame.openToEdge,
+            "the panel runs out of the crop top and bottom, so its interior is a local bound",
+        )
+    }
+
+    /**
+     * The distinction the container rests on: paper with an edge inside the crop is a container
+     * whose interior is a local bound, while paper that reaches every edge is the page itself and
+     * has no container at all. A future refactor that collapses the two is what this pins.
+     */
+    @Test
+    fun `paper reaching some crop edges is a container and paper reaching all of them is not`() {
+        val box = RectI(120, 70, 320, 110)
+        val region = TextRegion(0, box, listOf(TextLine(box, "caption")), "caption")
+
+        // A panel that runs out of the crop top and bottom, closed left and right.
+        val panel = ArgbImage.filled(400, 200, Colors.opaque(255, 255, 255))
+        for (y in 0 until 200) {
+            for (x in 120 until 320) {
+                if (y in 80 until 96 && (x - 124) % 12 < 7) {
+                    panel.set(x, y, Colors.opaque(243, 243, 243))
+                } else {
+                    panel.set(x, y, Colors.opaque(20, 22, 28))
+                }
+            }
+        }
+        val panelFrame = requireNotNull(builder.build(panel, region)?.frame) {
+            "a panel with an edge inside the crop is a container"
+        }
+        assertTrue(panelFrame.openToEdge, "it runs out of the crop, so its interior is a local bound")
+
+        // The same text on paper that reaches every crop edge: that is the page, not a container.
+        val page = ArgbImage.filled(400, 200, Colors.opaque(250, 250, 250))
+        for (y in 80 until 96) {
+            for (x in 124 until 300) if ((x - 124) % 12 < 7) page.set(x, y, Colors.opaque(20, 20, 20))
+        }
+        assertNull(builder.build(page, region)?.frame, "paper reaching every edge is the page")
+    }
+
+    /** The same box on plain paper has no container: the paper runs out of the crop. */
+    @Test
+    fun `text on plain paper answers with no container rather than a guess`() {
+        val image = ArgbImage.filled(400, 200, Colors.opaque(250, 250, 250))
+        paintBlock(image, RectI(124, 80, 300, 96), Colors.opaque(20, 20, 20))
+        val box = RectI(120, 70, 320, 110)
+        val region = TextRegion(0, box, listOf(TextLine(box, "plain page text")), "plain page text")
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertNull(mask.frame, "paper that reaches the crop edge is the page, not a container")
+    }
+
+    private fun paintBlock(image: ArgbImage, rect: RectI, colour: Int) {
+        for (y in rect.top until rect.bottom) {
+            for (x in rect.left until rect.right) image.set(x, y, colour)
+        }
+    }
+
     @Test
     fun `artwork in the margin is not swallowed by the mask`() {
         val image = page()
