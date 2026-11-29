@@ -9,6 +9,7 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -48,6 +49,54 @@ class RenderPaletteTest {
 
         assertEquals(block, RenderPalette.forLine(block, RenderStyle(), 0xFF202020.toInt()))
         assertEquals(crimson, RenderPalette.forLine(block, RenderStyle(), crimson).text)
+    }
+
+    private fun pageWithShadow() = LetteringStyle(
+        // A colour the palette is willing to keep, so the measured style — shadow included — is used.
+        ink = 0xFFC0392B.toInt(),
+        shadow = com.manhwatranslate.core.layout.ShadowStyle(
+            offsetX = 3f,
+            offsetY = 5f,
+            spreadPx = 4f,
+            argb = 0xFF6E6E70.toInt(),
+        ),
+    )
+
+    private fun shadowAt(sourceSize: Float, drawnSize: Float) = RenderPalette.forBlock(
+        page(0xFFFFFFFF.toInt()),
+        layout.copy(textSizePx = drawnSize),
+        RenderStyle(),
+        originalTextColorArgb = 0,
+        lettering = pageWithShadow(),
+        sourceTextSizePx = sourceSize,
+    ).shadowStyle
+
+    @Test
+    fun `the shadow scales with the size the block is drawn at`() {
+        // The measurement is in source pixels; a block set smaller keeps a smaller shadow.
+        val smaller = shadowAt(sourceSize = 30f, drawnSize = 18f)
+        assertNotNull(smaller)
+        assertEquals(3f * 0.6f, smaller!!.offsetX, 0.01f)
+        assertEquals(5f * 0.6f, smaller.offsetY, 0.01f)
+        assertEquals(4f * 0.6f, smaller.spreadPx, 0.01f)
+
+        val larger = shadowAt(sourceSize = 30f, drawnSize = 48f)
+        assertNotNull(larger)
+        assertEquals(3f * 1.6f, larger!!.offsetX, 0.01f)
+        assertEquals(5f * 1.6f, larger.offsetY, 0.01f)
+        assertEquals(4f * 1.6f, larger.spreadPx, 0.01f)
+
+        // Drawn at the source's own size, nothing moves.
+        val same = shadowAt(sourceSize = 30f, drawnSize = 30f)
+        assertNotNull(same)
+        assertEquals(3f, same!!.offsetX, 0.001f)
+        assertEquals(5f, same.offsetY, 0.001f)
+        assertEquals(4f, same.spreadPx, 0.001f)
+
+        // A source size nobody measured keeps the shadow as it was measured.
+        val unmeasured = shadowAt(sourceSize = 0f, drawnSize = 18f)
+        assertNotNull(unmeasured)
+        assertEquals(3f, unmeasured!!.offsetX, 0.001f)
     }
 
     private fun inkFor(sourceInk: Int, background: Int = 0xFFFFFFFF.toInt()): Int = RenderPalette.forBlock(

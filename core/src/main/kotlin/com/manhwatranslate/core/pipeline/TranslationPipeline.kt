@@ -1229,6 +1229,7 @@ class TranslationPipeline(
                 lineTextColors = sourceLineColors(region, layout.lines.size),
                 strokeWidthFactor = region.strokeWidthFactor,
                 lettering = region.lettering,
+                sourceTextSizePx = region.originalTextSizePx,
                 lineRotationsDegrees = region.lineAnglesDegrees,
             )
         }

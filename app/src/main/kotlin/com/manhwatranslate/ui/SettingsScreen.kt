@@ -77,6 +77,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,7 +102,9 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
+import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontLibrary
+import com.manhwatranslate.core.layout.LetteringCoverage
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
@@ -2438,6 +2442,21 @@ private fun FontLibrarySheet(
     onSelect: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    // Which faces can draw a Vietnamese page at all, read once from the assets off the main thread.
+    val assets = LocalContext.current.assets
+    var gaps by remember { mutableStateOf<Map<String, LetteringCoverage.Gap>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        gaps = withContext(Dispatchers.IO) {
+            val coverage = FaceCoverage.of { path -> runCatching { assets.open(path).readBytes() }.getOrNull() }
+            FontLibrary.faces.associate { face -> face.file to LetteringCoverage.check(coverage, face.assetPath) }
+        }
+    }
+    val usable = FontLibrary.faces.filter { face ->
+        val gap = gaps[face.file]
+        gap == null || gap.usable
+    }
+    val hidden = FontLibrary.faces.size - usable.size
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2445,7 +2464,7 @@ private fun FontLibrarySheet(
             .padding(horizontal = 20.dp)
             .padding(bottom = 12.dp),
     ) {
-        SheetHeader(palette, "Bộ font có sẵn (${FontLibrary.faces.size})", onClose)
+        SheetHeader(palette, "Bộ font có sẵn (${usable.size})", onClose)
         Text(
             text = "Chọn một font cho cả trang dịch. Để chế độ “Theo tranh” nếu muốn app tự chọn kiểu chữ theo từng bong bóng.",
             color = palette.textSecondary,
@@ -2453,8 +2472,17 @@ private fun FontLibrarySheet(
             lineHeight = 18.sp,
             modifier = Modifier.padding(vertical = 10.dp),
         )
+        if (hidden > 0) {
+            Text(
+                text = "Đã ẩn $hidden font không có đủ chữ tiếng Việt.",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
         LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-            items(FontLibrary.faces, key = { it.file }) { face ->
+            items(usable, key = { it.file }) { face ->
                 val isSelected = face.file == selected
                 Row(
                     modifier = Modifier
@@ -2476,6 +2504,9 @@ private fun FontLibrarySheet(
                             text = buildString {
                                 append(face.weightLabel())
                                 if (face.italic) append(" · nghiêng")
+                                gaps[face.file]?.takeIf { it.needsWarning }?.let { gap ->
+                                    append(" · thiếu ").append(gap.warningLabel())
+                                }
                             },
                             color = palette.textSecondary,
                             fontSize = 11.5.sp,
@@ -2489,6 +2520,12 @@ private fun FontLibrarySheet(
         }
     }
 }
+
+/** What a face is missing, in the reader's words: digits, or the marks themselves. */
+private fun LetteringCoverage.Gap.warningLabel(): String = buildList {
+    if (missingDigits.isNotEmpty()) add("chữ số")
+    if (missingPunctuation.isNotEmpty()) add("dấu $missingPunctuation")
+}.joinToString(", ")
 
 private fun com.manhwatranslate.core.layout.FontFace.weightLabel(): String = when {
     weight >= 900 -> "rất đậm"

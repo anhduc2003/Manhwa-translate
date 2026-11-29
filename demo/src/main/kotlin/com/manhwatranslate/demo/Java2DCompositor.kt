@@ -61,6 +61,7 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             style,
             if (hasLineColors) 0 else item.originalTextColorArgb,
             item.lettering,
+            item.sourceTextSizePx,
         )
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
