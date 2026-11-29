@@ -62,7 +62,25 @@ class FontEstimatorTest {
     }
 
     @Test
-    fun `a short heavy shout picks the display face`() {
+    fun `a slight lean in the original stays upright`() {
+        // A leaning face measured at about a fifth of a pixel per row reads as upright lettering to
+        // a reader. Setting the whole bubble in italic to match it is the warped look a real page
+        // reported, so only an unmistakable slant switches the face.
+        val result = FontEstimator.estimate(
+            region = region("Đừng động vào cô ấy", RectI(0, 0, 300, 40)),
+            metrics = InkMetrics(coverage = 0.25f, strokeWidthPx = 5f, slant = 0.22f, inkCount = 300),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+        assertFalse(result.font.italic, "a 0.22 lean set the bubble in italic")
+    }
+
+    @Test
+    fun `a short heavy shout still sets in the dialogue face`() {
+        // The display face is decorative: it has no lower case and reads as a title. Dialogue is
+        // dialogue however short and heavy it is, so the automatic pick stays on the dialogue
+        // family and the display face is only used when it is chosen by name.
         val result = FontEstimator.estimate(
             region = region("BOOM", RectI(0, 0, 300, 60)),
             metrics = InkMetrics(coverage = 0.4f, strokeWidthPx = 20f, slant = 0f, inkCount = 600),
@@ -70,7 +88,8 @@ class FontEstimatorTest {
             maxSizePx = 96f,
             minSizePx = 11f,
         )
-        assertEquals(FontFamilyKind.CONDENSED, result.font.family)
+        assertEquals(FontFamilyKind.SANS, result.font.family)
+        assertEquals(FontWeightLevel.BLACK, result.font.weight)
     }
 
     @Test

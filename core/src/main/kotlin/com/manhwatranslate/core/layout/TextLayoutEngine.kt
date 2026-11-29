@@ -119,6 +119,13 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         /** What one line away from the original shape is worth against a share of the source size. */
         const val SHAPE_WEIGHT = 0.18f
 
+        /**
+         * How much bigger the text has to get for an extra line to be worth taking. A line more
+         * than the original had is a visible change to the block, so it only happens when it buys
+         * a real size gain.
+         */
+        const val SIZE_GAIN_FOR_EXTRA_LINES = 1.25f
+
         /** A line costs a little on its own, so a block of fewer lines wins when it is as even. */
         const val LINE_COST = 0.08f
         const val LAST_LINE_WEIGHT = 0.55f
@@ -199,9 +206,16 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             // smaller than the lettering around it reads as a mistake, not as a match.
             val close = candidates.filterValues { it.size >= ideal * SHAPE_MATCH_SCALE }
             val ranked = if (close.isNotEmpty()) close else candidates
-            val chosen = ranked.entries.minWith(
+            val shaped = ranked.entries.minWith(
                 compareBy({ score(it.key, it.value.size) }, { it.value.size }),
             ).value
+            // A block that cannot hold the original's line count is already set smaller than the
+            // lettering around it. When breaking it further buys a quarter more size, that is the
+            // room the bubble has and the block should use it: keeping a long translation in the
+            // original's few lines set it at a third of the source size in a roomy bubble, which is
+            // the shrunken block a real page reported.
+            val roomy = candidates.entries.maxWith(compareBy({ it.value.size }, { -it.key })).value
+            val chosen = if (roomy.size >= shaped.size * SIZE_GAIN_FOR_EXTRA_LINES) roomy else shaped
             return build(chosen, container, style, fits = true)
         }
 

@@ -18,8 +18,10 @@ class FontTrackingTest {
         )
 
     @Test
-    fun `a wide face is pulled together`() {
-        assertTrue(tracking(0.80f) < 0f)
+    fun `a wide face keeps its own width`() {
+        // Tightening a face to reach the target is what crushed the bundled dialogue faces, whose
+        // natural advances all sit above it. Wide faces are left where their designer put them.
+        assertEquals(0f, tracking(0.80f), 0.001f)
     }
 
     @Test
@@ -34,8 +36,8 @@ class FontTrackingTest {
     }
 
     @Test
-    fun `the correction is clamped so letters never collapse or float apart`() {
-        assertEquals(-0.10f, tracking(2.0f), 0.001f)
+    fun `the correction never tightens and only opens a face a little`() {
+        assertEquals(0f, tracking(2.0f), 0.001f)
         assertEquals(0.03f, tracking(0.10f), 0.001f)
     }
 

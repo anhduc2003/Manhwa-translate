@@ -145,6 +145,7 @@ fun main(args: Array<String>) {
             "%.1fpx".format(pipeline.layoutFor(region, it.translatedText, options).textSizePx)
         } ?: "-"
         println("  ${region.box} ${describeFont(region.font)} size=$size \"${region.text.take(30)}\"")
+        println(typographyLine(region, com.manhwatranslate.core.erase.TextMaskBuilder().build(source, region)))
     }
     println("Thời gian: ${elapsed}ms")
     println()
@@ -606,3 +607,21 @@ private fun describeFont(font: com.manhwatranslate.core.layout.FontSpec): String
     "${font.family}/${font.weight}" +
         (if (font.italic) "/italic" else "") +
         (if (font.tracking != 0f) "/track=%.3f".format(font.tracking) else "")
+
+/** One line of the typography report: what the source measured and what the pipeline chose. */
+internal fun typographyLine(
+    region: com.manhwatranslate.core.model.TextRegion,
+    mask: com.manhwatranslate.core.erase.TextMask?,
+): String {
+    val metrics = mask?.metrics
+    val lines = region.lines.size.coerceAtLeast(1)
+    val pitch = region.box.height.toFloat() / lines
+    val slant = metrics?.slant ?: 0f
+    val stroke = metrics?.strokeWidthPx ?: 0f
+    val letters = region.text.filter { it.isLetter() }
+    val caps = letters.isNotEmpty() && letters.all { it.isUpperCase() }
+    return "  ${region.box} slant=%.3f stroke=%.2f pitch=%.1f srcSize=%.1f face=%s caps=%s \"%s\"".format(
+        slant, stroke, pitch, region.originalTextSizePx, describeFont(region.font), caps,
+        region.text.take(24),
+    )
+}
