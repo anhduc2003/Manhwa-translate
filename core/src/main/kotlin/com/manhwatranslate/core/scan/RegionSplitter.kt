@@ -41,36 +41,62 @@ object RegionSplitter {
     ): List<TextRegion> = regions.flatMap { splitRegion(image, it, options) }
 
     private fun splitRegion(image: ArgbImage, region: TextRegion, options: Options): List<TextRegion> {
-        val lines = region.lines.sortedBy { it.box.top }
+        val lines = region.lines.sortedWith(compareBy({ it.box.top }, { it.box.left }))
         if (lines.size < 2) return listOf(region)
         if (!linesFitRegion(region, lines)) return listOf(region)
-        val threshold = maxOf(options.minGapPx, (medianHeight(lines) * options.maxGapRatio).toInt())
-        val groups = ArrayList<MutableList<TextLine>>()
-        var current = arrayListOf(lines.first())
-        for (index in 1 until lines.size) {
-            val upper = lines[index - 1]
-            val lower = lines[index]
-            val gap = lower.box.top - upper.box.bottom
-            if (gap > threshold || crossesOutline(image, upper, lower, options)) {
-                groups += current
-                current = arrayListOf(lower)
-            } else {
-                current += lower
+        val lineH = medianHeight(lines).coerceAtLeast(1)
+        val threshold = maxOf(options.minGapPx, (lineH * options.maxGapRatio).toInt())
+
+        // Cluster lines with Union-Find so interleaved side-by-side notes (outside a curved bubble
+        // border) never bridge across an inside dialogue block that happens to share the same Y band.
+        val parent = IntArray(lines.size) { it }
+        fun find(node: Int): Int {
+            var cur = node
+            while (parent[cur] != cur) {
+                parent[cur] = parent[parent[cur]]
+                cur = parent[cur]
+            }
+            return cur
+        }
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) parent[rb] = ra
+        }
+
+        for (i in lines.indices) {
+            for (j in i + 1 until lines.size) {
+                val upper = lines[i]
+                val lower = lines[j]
+                val gap = lower.box.top - upper.box.bottom
+                if (gap > threshold) break
+                val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
+                val sideBySideSeparated = gap < 0 && upper.box.horizontalOverlap(lower.box) < narrower * 0.25f
+                if (sideBySideSeparated) continue
+                if (crossesOutline(image, upper, lower, options)) continue
+                if (BubbleBoundary.separated(image, upper.box, lower.box, lineH)) continue
+                union(i, j)
             }
         }
-        groups += current
+
+        val clusters = LinkedHashMap<Int, MutableList<TextLine>>()
+        for (i in lines.indices) {
+            clusters.getOrPut(find(i)) { ArrayList() } += lines[i]
+        }
+        val groups = clusters.values.toList()
         if (groups.size == 1) return listOf(region)
         return groups.map { group ->
-            val box = group.map { it.box }.reduce { left, right -> left.union(right) }
+            val sortedGroup = group.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+            val box = sortedGroup.map { it.box }.reduce { left, right -> left.union(right) }
             val uprightHeight = if (region.rotationDegrees != 0f && region.uprightHeightPx > 0) {
-                ((region.uprightHeightPx * group.size.toFloat()) / lines.size).toInt().coerceAtLeast(12)
+                ((region.uprightHeightPx * sortedGroup.size.toFloat()) / lines.size).toInt().coerceAtLeast(12)
             } else {
                 region.uprightHeightPx
             }
             region.copy(
                 box = box,
-                lines = group,
-                text = group.joinToString(" ") { it.text }.trim(),
+                lines = sortedGroup,
+                text = sortedGroup.joinToString(" ") { it.text }.trim(),
                 uprightHeightPx = uprightHeight,
             )
         }

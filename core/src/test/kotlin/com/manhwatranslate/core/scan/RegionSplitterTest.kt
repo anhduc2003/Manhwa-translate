@@ -164,4 +164,55 @@ class RegionSplitterTest {
         val split = RegionSplitter.split(image, listOf(stacked))
         assertEquals(2, split.size, "dark UI frames should split at the glowing divider")
     }
+
+    @Test
+    fun `outer note touching a curved bubble top border is split from inner dialogue`() {
+        val image = page(600, 500)
+        // Curved oval bubble centered at (300, 270), radii (150, 90).
+        for (deg in 0 until 3600) {
+            val rad = Math.toRadians(deg / 10.0)
+            val cx = (300 + 150 * kotlin.math.cos(rad)).toInt()
+            val cy = (270 + 90 * kotlin.math.sin(rad)).toInt()
+            for (dy in -1..1) for (dx in -1..1) {
+                image.set(cx + dx, cy + dy, ink)
+            }
+        }
+        val merged = region(
+            line(90, 155, 290, 190, "Yeah, right~ hehe"),
+            line(195, 195, 405, 230, "...WERE YOU ACTING?"),
+            line(185, 236, 415, 270, "YOU WERE THE SAME AS USUAL."),
+        )
+        val split = RegionSplitter.split(image, listOf(merged))
+        assertEquals(2, split.size, "outer curved note should split from inside bubble: $split")
+        assertEquals("Yeah, right~ hehe", split[0].text)
+        assertEquals("...WERE YOU ACTING? YOU WERE THE SAME AS USUAL.", split[1].text)
+    }
+
+    @Test
+    fun `side-by-side outer note at bubble corner splits cleanly without interleaving`() {
+        val image = page(600, 500)
+        // Grey artwork behind outer bottom-right note.
+        for (y in 210 until 350) {
+            for (x in 310 until 540) image.set(x, y, Colors.opaque(140, 136, 132))
+        }
+        // White speech bubble oval centered at (210, 200), radii (120, 75).
+        for (deg in 0 until 3600) {
+            val rad = Math.toRadians(deg / 10.0)
+            val cx = (210 + 120 * kotlin.math.cos(rad)).toInt()
+            val cy = (200 + 75 * kotlin.math.sin(rad)).toInt()
+            for (dy in -1..1) for (dx in -1..1) {
+                image.set(cx + dx, cy + dy, ink)
+            }
+        }
+        val merged = region(
+            line(130, 150, 290, 182, "THAT WAS INSANE,"),
+            line(135, 188, 285, 220, "IT~ HEHE"),
+            line(320, 212, 460, 240, "I surprised"),
+            line(320, 244, 470, 272, "you, didn't I?"),
+        )
+        val split = RegionSplitter.split(image, listOf(merged))
+        assertEquals(2, split.size, "side-by-side outer note should split into its own region: $split")
+        assertEquals("THAT WAS INSANE, IT~ HEHE", split[0].text)
+        assertEquals("I surprised you, didn't I?", split[1].text)
+    }
 }

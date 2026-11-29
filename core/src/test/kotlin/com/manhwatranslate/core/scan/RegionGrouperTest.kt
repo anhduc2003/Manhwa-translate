@@ -109,4 +109,34 @@ class RegionGrouperTest {
         val grouped = RegionGrouper.group(image, listOf(slanted, level))
         assertEquals(2, grouped.size, "slanted bubble must not merge with level bubble")
     }
+
+    @Test
+    fun `outer note beside a curved speech bubble border never merges with inner dialogue`() {
+        val image = whitePage()
+        // Draw an oval speech bubble centered at (200, 260), radii (120, 80).
+        for (deg in 0 until 3600) {
+            val rad = Math.toRadians(deg / 10.0)
+            val cx = (200 + 120 * kotlin.math.cos(rad)).toInt()
+            val cy = (260 + 80 * kotlin.math.sin(rad)).toInt()
+            for (dy in -1..1) for (dx in -1..1) {
+                image.set(cx + dx, cy + dy, Colors.opaque(15, 15, 15))
+            }
+        }
+        val outerNote = block(RectI(40, 155, 195, 190), "Yeah, right~ hehe")
+        val innerDialogue = block(RectI(115, 192, 285, 222), "...WERE YOU ACTING?")
+        val grouped = RegionGrouper.group(image, listOf(outerNote, innerDialogue))
+        assertEquals(2, grouped.size, "outer note across curved oval border must stay separate")
+    }
+
+    @Test
+    fun `outer note on darker artwork near bubble corner never merges with white bubble dialogue`() {
+        val image = whitePage()
+        for (y in 230 until 400) {
+            for (x in 220 until 390) image.set(x, y, Colors.opaque(135, 130, 125))
+        }
+        val bubbleLine = block(RectI(80, 210, 210, 245), "IT~ HEHE")
+        val outsideNote = block(RectI(200, 238, 340, 272), "I surprised you, didn't I?")
+        val grouped = RegionGrouper.group(image, listOf(bubbleLine, outsideNote))
+        assertEquals(2, grouped.size, "outer note on darker artwork must stay separate from white bubble")
+    }
 }

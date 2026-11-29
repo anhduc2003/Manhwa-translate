@@ -67,6 +67,7 @@ object RegionGrouper {
         if (mergedHeight(upper.box, lower.box) > lineHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
+        if (BubbleBoundary.separated(image, upper.box, lower.box, lineHeight)) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
     }
 
