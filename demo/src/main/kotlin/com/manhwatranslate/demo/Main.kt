@@ -137,6 +137,7 @@ fun main(args: Array<String>) {
             options.render,
             if (region.lines.any { it.originalTextColorArgb != 0 }) 0 else region.originalTextColorArgb,
             region.lettering,
+            region.originalTextSizePx,
         )
         // What the source had, what the palette decided to draw with it, and what actually landed
         // on the page — three different things, and only the middle one is a choice.

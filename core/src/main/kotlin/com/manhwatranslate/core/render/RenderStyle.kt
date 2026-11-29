@@ -48,6 +48,12 @@ data class RenderItem(
     val strokeWidthFactor: Float = 0f,
     /** How the source lettering was drawn; null keeps the style's own defaults. */
     val lettering: LetteringStyle? = null,
+    /**
+     * How tall the source lettering was, in page pixels. The measured style is in those pixels, so
+     * anything derived from it — the shadow's offset and reach — is scaled by how much the
+     * translation's own size differs. Zero means the source size is unknown and nothing is scaled.
+     */
+    val sourceTextSizePx: Float = 0f,
     /** Rotation each line adds on top of [rotationDegrees], measured from its own source line. */
     val lineRotationsDegrees: List<Float> = emptyList(),
 )

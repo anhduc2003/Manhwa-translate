@@ -114,7 +114,19 @@ data class ShadowStyle(
     /** How far the shadow reaches past the glyph, which is what a blur looks like at drawing size. */
     val spreadPx: Float,
     val argb: Int,
-)
+) {
+    /**
+     * The same shadow drawn for lettering set at [drawnSizePx] when it was measured on lettering
+     * [sourceSizePx] tall. A block that shrinks keeps the shadow proportional to its own letters
+     * instead of inheriting one sized for the source.
+     */
+    fun scaledTo(sourceSizePx: Float, drawnSizePx: Float): ShadowStyle {
+        if (sourceSizePx <= 0f || drawnSizePx <= 0f) return this
+        val factor = drawnSizePx / sourceSizePx
+        if (abs(factor - 1f) < 0.01f) return this
+        return copy(offsetX = offsetX * factor, offsetY = offsetY * factor, spreadPx = spreadPx * factor)
+    }
+}
 
 /**
  * How the source lettering was drawn: its ink, its outline, its shadow and whether the ink ran

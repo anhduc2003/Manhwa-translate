@@ -81,7 +81,16 @@ object RenderPalette {
         style: RenderStyle,
         originalTextColorArgb: Int,
         lettering: LetteringStyle? = null,
-    ): TextPalette = forBox(page, layout.box, layout.textSizePx, style, originalTextColorArgb, lettering)
+        sourceTextSizePx: Float = 0f,
+    ): TextPalette = forBox(
+        page = page,
+        box = layout.box,
+        textSizePx = layout.textSizePx,
+        style = style,
+        originalTextColorArgb = originalTextColorArgb,
+        lettering = lettering,
+        sourceTextSizePx = sourceTextSizePx,
+    )
 
     /**
      * The same question asked of a bare box, for a caller that has the placement but not a finished
@@ -90,7 +99,8 @@ object RenderPalette {
      *
      * [lettering] is the style measured from the source, which colorization never touches; a caller
      * comparing two pages passes the same value to both, or null to compare the auto-contrast answer
-     * the policy would give on the page's own background.
+     * the policy would give on the page's own background. [sourceTextSizePx] is how tall the source
+     * lettering was, so a shadow measured in those pixels is scaled to [textSizePx].
      */
     fun forBox(
         page: ArgbImage,
@@ -99,6 +109,7 @@ object RenderPalette {
         style: RenderStyle,
         originalTextColorArgb: Int,
         lettering: LetteringStyle? = null,
+        sourceTextSizePx: Float = 0f,
     ): TextPalette {
         val background = meanBackground(page, box)
         if (!style.autoContrast) {
@@ -131,7 +142,7 @@ object RenderPalette {
                 gradient = measured.gradient,
                 measuredInk = measured.ink,
                 measuredOutline = measured.outline,
-                shadowStyle = measured.shadow,
+                shadowStyle = measured.shadow?.scaledTo(sourceTextSizePx, textSizePx),
             )
         }
 

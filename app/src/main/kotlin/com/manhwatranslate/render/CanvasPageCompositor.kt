@@ -45,6 +45,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             style,
             if (hasLineColors) 0 else item.originalTextColorArgb,
             item.lettering,
+            item.sourceTextSizePx,
         )
         val turned = item.rotationDegrees
         if (turned != 0f) {
