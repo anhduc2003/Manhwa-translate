@@ -49,13 +49,14 @@ class TranslationEngine(
     suspend fun processPage(
         page: ArgbImage,
         settings: AppSettings,
+        onTranslating: suspend () -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         val pipeline = createPipeline(settings)
         val options = settings.toPipelineOptions().copy(
             maxTileHeight = tileHeightFor(page),
         )
-        return pipeline.process(page, options, onProgress)
+        return pipeline.process(page, options, onTranslating, onProgress)
     }
 
     /**

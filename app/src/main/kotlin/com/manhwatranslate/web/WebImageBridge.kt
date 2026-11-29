@@ -17,10 +17,7 @@ import com.manhwatranslate.pipeline.TranslationEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -86,17 +83,14 @@ class WebImageBridge(
         private const val MAX_IMAGE_PIXELS = 12_000_000
 
         /**
-         * Pages the pipeline works on at once. It holds three page-sized buffers per image, so
-         * two at a time is what fits in a phone's heap. Downloads are cheap by comparison and run
-         * ahead of it, so an image rarely waits for its bytes once a slot frees up.
+         * Megapixel buffers the pipeline may hold at once. A page holds three buffers while it is
+         * read and erased, and two while it waits for the translation, so a 16 MP budget of pages
+         * is 48 units; a page that is only waiting on the network leaves room for the next strip
+         * to be read.
          */
-        /**
-         * Megapixels the pipeline may hold at once. Three page-sized buffers plus a bitmap per
-         * image means a 16 MP budget; a tall strip takes most of it and runs alone, a small
-         * banner takes one unit and a couple of them can run together. A larger budget lets a
-         * webtoon chapter's strips overlap instead of waiting one after the other.
-         */
-        private const val PIXEL_BUDGET_MP = 16
+        private const val PIXEL_BUDGET_UNITS = 48
+        private const val READING_BUFFERS = 3
+        private const val WAITING_BUFFERS = 2
         private const val MAX_DOWNLOADS = 4
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
@@ -118,7 +112,7 @@ class WebImageBridge(
     private var cachedBytes = 0L
     private val pending = AtomicInteger(0)
     private val completed = AtomicInteger(0)
-    private val pixelBudget = PixelBudget(PIXEL_BUDGET_MP)
+    private val pixelBudget = PixelBudget(PIXEL_BUDGET_UNITS)
     private val downloadGate = Semaphore(MAX_DOWNLOADS)
 
     private val warnings = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -194,22 +188,38 @@ class WebImageBridge(
                     ?: throw IOException(
                         "ảnh không đọc được (${bytes.size / 1024} KB, ${sniff(bytes)})",
                     )
-                val units = pixelBudget.acquire((plan.pixels + 999_999) / 1_000_000)
+                val megapixels = (plan.pixels + 999_999) / 1_000_000
+                var held = pixelBudget.acquire(megapixels * READING_BUFFERS)
                 try {
                     val page = decode(bytes, plan)
                         ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
                     val settings = settingsProvider()
                     val clock = StageClock()
                     val fast = settings.onDeviceFirst()
+                    val releaseReadingBuffers: suspend () -> Unit = {
+                        val keep = minOf(held, megapixels * WAITING_BUFFERS)
+                        pixelBudget.release(held - keep)
+                        held = keep
+                    }
                     val result = try {
                         withContext(Dispatchers.Default) {
-                            engine.processPage(page, fast) { progress -> clock.onProgress(progress) }
+                            engine.processPage(
+                                page,
+                                fast,
+                                onTranslating = releaseReadingBuffers,
+                                onProgress = { progress -> clock.onProgress(progress) },
+                            )
                         }
                     } catch (error: Throwable) {
                         if (error is kotlinx.coroutines.CancellationException) throw error
                         if (fast === settings) throw error
                         withContext(Dispatchers.Default) {
-                            engine.processPage(page, settings) { progress -> clock.onProgress(progress) }
+                            engine.processPage(
+                                page,
+                                settings,
+                                onTranslating = releaseReadingBuffers,
+                                onProgress = { progress -> clock.onProgress(progress) },
+                            )
                         }
                     }
                     clock.finish()
@@ -234,7 +244,7 @@ class WebImageBridge(
                         refine = { refinePage(image, result, settings) }
                     }
                 } finally {
-                    pixelBudget.release(units)
+                    pixelBudget.release(held)
                 }
             } catch (error: OutOfMemoryError) {
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
@@ -507,39 +517,9 @@ class WebImageBridge(
 
     /**
      * JPEG rather than PNG: a lossless encode of a 6-megapixel page costs a second or more on a
-     * phone and holds the bytes for a whole chapter in memory, while text at quality 95 stays
+     * phone and holds the bytes for a whole chapter in memory, while text at quality 98 stays
      * crisp. The reader shows the result in a WebView, so nothing needs the lossless form.
      */
-    /**
-     * Admits images by pixel cost so a chapter of tall strips cannot exhaust the heap the way a
-     * fixed number of slots did. A request either takes all its units or waits, so nothing holds
-     * half a reservation.
-     */
-    private class PixelBudget(private val total: Int) {
-        private val mutex = Mutex()
-        private var used = 0
-
-        suspend fun acquire(units: Int): Int {
-            val need = units.coerceIn(1, total)
-            while (true) {
-                val granted = mutex.withLock {
-                    if (used + need <= total) {
-                        used += need
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (granted) return need
-                delay(25)
-            }
-        }
-
-        suspend fun release(units: Int) {
-            mutex.withLock { used -= units }
-        }
-    }
-
     private suspend fun encodeJpeg(image: ArgbImage): ByteArray? = withContext(Dispatchers.Default) {
         runCatching {
             val bitmap = imageStore.toBitmap(image)

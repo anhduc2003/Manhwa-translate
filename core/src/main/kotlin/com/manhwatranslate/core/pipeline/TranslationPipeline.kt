@@ -108,6 +108,7 @@ class TranslationPipeline(
 ) {
     private val layoutEngine = TextLayoutEngine(measurer)
     private var activeRecognizer: TileRecognizer = recognizer
+    private var pageScript: SourceScript? = null
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
         linePadding = 5,
         globalTolerance = 26f,
@@ -123,13 +124,19 @@ class TranslationPipeline(
         val cleaned: ArgbImage,
     )
 
+    /**
+     * [onTranslating] runs once the page is read and erased and only the translation round trip is
+     * left, so a caller can release what the reading held while the network answers.
+     */
     suspend fun process(
         page: ArgbImage,
         options: PipelineOptions,
+        onTranslating: suspend () -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
+        pageScript = null
         val bands = planBands(page, options)
-        if (bands.size > 1) return processBands(page, bands, options, onProgress)
+        if (bands.size > 1) return processBands(page, bands, options, onTranslating, onProgress)
         return processBand(
             page = page,
             bandTop = 0,
@@ -137,6 +144,7 @@ class TranslationPipeline(
             contextTop = 0,
             contextBottom = page.height,
             options = options,
+            onTranslating = onTranslating,
             onProgress = onProgress,
             progressBase = 0f,
             progressSpan = 1f,
@@ -219,6 +227,7 @@ class TranslationPipeline(
         page: ArgbImage,
         bands: List<IntRange>,
         options: PipelineOptions,
+        onTranslating: suspend () -> Unit,
         onProgress: (PipelineProgress) -> Unit,
     ): PageProcessingResult {
         val started = System.currentTimeMillis()
@@ -285,6 +294,7 @@ class TranslationPipeline(
                 "Đang dịch ${regions.size} vùng chữ",
             ),
         )
+        onTranslating()
         val batch = translationService.translate(
             regions = regions,
             script = options.script,
@@ -339,6 +349,7 @@ class TranslationPipeline(
         contextTop: Int,
         contextBottom: Int,
         options: PipelineOptions,
+        onTranslating: suspend () -> Unit,
         onProgress: (PipelineProgress) -> Unit,
         progressBase: Float,
         progressSpan: Float,
@@ -360,12 +371,13 @@ class TranslationPipeline(
             )
         }
         scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
-        return processSlice(slice, options, scoped, coreTop, coreBottom, contextTop)
+        return processSlice(slice, options, onTranslating, scoped, coreTop, coreBottom, contextTop)
     }
 
     private suspend fun processSlice(
         page: ArgbImage,
         options: PipelineOptions,
+        onTranslating: suspend () -> Unit,
         onProgress: (PipelineProgress) -> Unit,
         coreTop: Int = 0,
         coreBottom: Int = Int.MAX_VALUE,
@@ -405,6 +417,7 @@ class TranslationPipeline(
                 "Đang dịch ${prepared.regions.size} vùng chữ",
             ),
         )
+        onTranslating()
         val batch = translationService.translate(
             regions = prepared.regions,
             script = options.script,
@@ -534,6 +547,7 @@ class TranslationPipeline(
         warnings: MutableList<String>,
         onProgress: (PipelineProgress) -> Unit,
         pageOffsetY: Int,
+        lettering: List<RectI>?,
     ): List<TextRegion> {
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
         val raw = ArrayList<TextRegion>()
@@ -552,18 +566,19 @@ class TranslationPipeline(
                 ImageTile(tile.index, tile.rect.translated(0, pageOffsetY), tile.image)
             }
             val found = try {
-                activeRecognizer.recognize(turned, options.script)
+                activeRecognizer.recognize(turned, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                retryWithBackup(error, turned, options.script, warnings, index)
+                retryWithBackup(error, turned, scriptFor(options), warnings, index)
             }
+            lockPageScript(options, found)
             raw += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
             // The tilted passes exist to catch lettering drawn along a slant, which the level
             // pass cannot see. A tile that already yields a full box of lettering at level is
-            // upright text, so the two tilted OCR passes would only duplicate work; skip them.
-            // A tile with one or no level boxes is the one that might hold a slanted line, so it
-            // still gets the tilted passes and no slanted bubble is lost.
-            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES) {
+            // upright text, so the tilted passes would only duplicate work. A tile the detector
+            // finds no lettering in has no slanted line to recover, so it is skipped too.
+            val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
+            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted) {
                 raw += readTilted(tile, options, pageOffsetY)
             }
         }
@@ -593,7 +608,7 @@ class TranslationPipeline(
                 tile.image.rotated(rotation),
             )
             val regions = try {
-                activeRecognizer.recognize(turned, options.script)
+                activeRecognizer.recognize(turned, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()
@@ -661,6 +676,19 @@ class TranslationPipeline(
         return if (smallest <= 0f) 0f else intersection / smallest
     }
 
+    private fun scriptFor(options: PipelineOptions): SourceScript =
+        if (options.script.isAuto) pageScript ?: options.script else options.script
+
+    private fun lockPageScript(options: PipelineOptions, found: List<TextRegion>) {
+        if (!options.script.isAuto || pageScript != null) return
+        val lettersByScript = found
+            .filter { !it.script.isAuto }
+            .groupingBy { it.script }
+            .fold(0) { total, region -> total + region.letterCount }
+        val (script, letters) = lettersByScript.maxByOrNull { it.value } ?: return
+        if (letters >= MIN_LETTERS_TO_LOCK_SCRIPT) pageScript = script
+    }
+
     private suspend fun retryWithBackup(
         error: Throwable,
         tile: ImageTile,
@@ -695,7 +723,8 @@ class TranslationPipeline(
         coreBottom: Int = Int.MAX_VALUE,
         pageOffsetY: Int = 0,
     ): List<TextRegion> {
-        var raw = scanTiles(page, options.maxTileHeight, options, warnings, onProgress, pageOffsetY)
+        val proposals = if (options.detectMissedText) detectProposals(page, warnings) else null
+        var raw = scanTiles(page, options.maxTileHeight, options, warnings, onProgress, pageOffsetY, proposals)
         if (raw.isEmpty() && options.maxTileHeight > MIN_RETRY_TILE_HEIGHT) {
             onProgress(
                 PipelineProgress.of(PipelineStage.DETECTING, 0.3f, "Thử lại với khung nhỏ hơn"),
@@ -707,11 +736,12 @@ class TranslationPipeline(
                 warnings = warnings,
                 onProgress = onProgress,
                 pageOffsetY = pageOffsetY,
+                lettering = proposals,
             )
         }
         val refined = RegionMerger.refine(raw, mergerOptions)
-        val withMissed = if (options.detectMissedText && textDetector != null) {
-            val extra = recognizeMissed(page, refined, options, warnings, onProgress, pageOffsetY)
+        val withMissed = if (proposals != null) {
+            val extra = recognizeMissed(page, refined, proposals, options, onProgress, pageOffsetY)
             if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions)
         } else {
             refined
@@ -732,22 +762,26 @@ class TranslationPipeline(
         return grouped
     }
 
-    private suspend fun recognizeMissed(
-        page: ArgbImage,
-        known: List<TextRegion>,
-        options: PipelineOptions,
-        warnings: MutableList<String>,
-        onProgress: (PipelineProgress) -> Unit,
-        pageOffsetY: Int,
-    ): List<TextRegion> {
-        val detector = textDetector ?: return emptyList()
-        val proposals = try {
-            HeatmapRegions.uncovered(detector.detect(page), known.map { it.box })
+    private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
+        val detector = textDetector ?: return null
+        return try {
+            detector.detect(page)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             warnings += "Dò chữ bổ sung lỗi: ${error.message ?: error.javaClass.simpleName}"
-            return emptyList()
+            null
         }
+    }
+
+    private suspend fun recognizeMissed(
+        page: ArgbImage,
+        known: List<TextRegion>,
+        lettering: List<RectI>,
+        options: PipelineOptions,
+        onProgress: (PipelineProgress) -> Unit,
+        pageOffsetY: Int,
+    ): List<TextRegion> {
+        val proposals = HeatmapRegions.uncovered(lettering, known.map { it.box })
         if (proposals.isEmpty()) return emptyList()
         onProgress(
             PipelineProgress.of(
@@ -762,7 +796,7 @@ class TranslationPipeline(
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
             val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
             val regions = try {
-                activeRecognizer.recognize(tile, options.script)
+                activeRecognizer.recognize(tile, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()
@@ -788,6 +822,12 @@ class TranslationPipeline(
          * below this count might hold a slanted line the level pass cannot see and still gets them.
          */
         const val TILTED_PASS_MIN_LEVEL_BOXES = 2
+
+        /**
+         * A tile with only a few letters can be a sound effect written in another alphabet, so the
+         * page's script waits until enough text has been read to tell which language the page is in.
+         */
+        const val MIN_LETTERS_TO_LOCK_SCRIPT = 12
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400
