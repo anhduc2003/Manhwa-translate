@@ -9,6 +9,7 @@ import com.manhwatranslate.core.scan.ComicDetectorCodec
 import com.manhwatranslate.core.scan.CtdSegCodec
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.scan.TextProposal
 import java.io.Closeable
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -19,6 +20,12 @@ import java.nio.LongBuffer
  * - `assets/onnx/comic-detector.onnx` (D-FINE speech bubble & text region detector)
  * - `assets/onnx/ctd-seg-1024.onnx` (Comic Text Detector pixel segmentation mask)
  * - `assets/textnet.onnx` (lightweight fallback heatmap detector)
+ *
+ * The two models answer different questions. The D-FINE detector names whole bubbles and blocks,
+ * which is what a level OCR pass needs; the segmentation mask names lettering pixels, including
+ * the stylised sound effects and handwritten notes drawn straight onto the artwork. The mask is
+ * regrouped into lines with the angle each is drawn at, and those turned proposals outrank the
+ * level box that contains them, because a level read of a slanted shout reads nothing.
  */
 class OnnxTextDetector(
     context: Context,
@@ -51,9 +58,9 @@ class OnnxTextDetector(
         }.getOrNull()
     }
 
-    override fun detect(image: ArgbImage): List<RectI> {
+    override fun detect(image: ArgbImage): List<TextProposal> {
         if (image.width <= 0 || image.height <= 0) return emptyList()
-        val proposals = ArrayList<RectI>()
+        val proposals = ArrayList<TextProposal>()
 
         synchronized(lock) {
             comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
@@ -74,15 +81,48 @@ class OnnxTextDetector(
             }
         }
 
-        return HeatmapRegions.mergeOverlapping(proposals)
+        return fuse(proposals)
+    }
+
+    /**
+     * One answer per place. A turned proposal wins the spot it covers, because it carries the
+     * slant the level detector cannot express; what is left is merged the way overlapping boxes
+     * from neighbouring windows always were.
+     */
+    private fun fuse(proposals: List<TextProposal>): List<TextProposal> {
+        val kept = ArrayList<TextProposal>(proposals.size)
+        for (proposal in proposals.filter { it.isTurned }.sortedByDescending { it.box.area }) {
+            if (kept.any { sameSpot(it.box, proposal.box) }) continue
+            kept += proposal
+        }
+        val level = ArrayList<RectI>()
+        for (proposal in proposals) {
+            if (proposal.isTurned) continue
+            if (kept.any { covers(it.box, proposal.box) }) continue
+            level += proposal.box
+        }
+        kept += HeatmapRegions.mergeOverlapping(level).map { TextProposal(it) }
+        return kept
+    }
+
+    private fun sameSpot(a: RectI, b: RectI): Boolean {
+        val shared = a.intersection(b)?.area ?: return false
+        val smaller = minOf(a.area, b.area).coerceAtLeast(1L)
+        return shared.toFloat() / smaller.toFloat() >= 0.55f
+    }
+
+    private fun covers(outer: RectI, inner: RectI): Boolean {
+        val shared = outer.intersection(inner)?.area ?: return false
+        val area = inner.area.coerceAtLeast(1L)
+        return shared.toFloat() / area.toFloat() >= 0.6f
     }
 
     private fun detectComicDetector(
         opened: OnnxAccelerator.ManagedSession,
         image: ArgbImage,
-    ): List<RectI> {
+    ): List<TextProposal> {
         val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width, 960))
-        val allBoxes = ArrayList<RectI>()
+        val allBoxes = ArrayList<TextProposal>()
         val imgShape = longArrayOf(1L, 3L, ComicDetectorCodec.INPUT_SIZE.toLong(), ComicDetectorCodec.INPUT_SIZE.toLong())
         val sizeShape = longArrayOf(1L, 2L)
 
@@ -123,7 +163,7 @@ class OnnxTextDetector(
                                 imageHeight = slice.height,
                             )
                             for (box in found) {
-                                allBoxes += box.translated(win.left, win.top)
+                                allBoxes += TextProposal(box.translated(win.left, win.top))
                             }
                         }
                     }
@@ -136,10 +176,13 @@ class OnnxTextDetector(
     private fun detectCtdSeg(
         opened: OnnxAccelerator.ManagedSession,
         image: ArgbImage,
-    ): List<RectI> {
-        val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width * 3 / 2, 1280))
+    ): List<TextProposal> {
+        // Windows are kept close to square so the mask is measured at, or near, the page's own
+        // resolution: a tall window was shrunk to 0.68x, and a 40 px sound effect loses most of
+        // its shape at that size before the model ever sees it.
+        val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width, CTD_MAX_WINDOW))
         val inputName = opened.session.inputNames.firstOrNull() ?: "images"
-        val allBoxes = ArrayList<RectI>()
+        val allProposals = ArrayList<TextProposal>()
 
         for (win in windows) {
             val slice = if (win.top == 0 && win.bottom == image.height) image else image.crop(win)
@@ -157,7 +200,7 @@ class OnnxTextDetector(
                             out.floatBuffer.rewind()
                             out.floatBuffer.get(it)
                         }
-                        val found = CtdSegCodec.extractBoxes(
+                        val found = CtdSegCodec.extractProposals(
                             segProb = seg,
                             width = outW,
                             height = outH,
@@ -166,25 +209,25 @@ class OnnxTextDetector(
                             sourceWidth = slice.width,
                             sourceHeight = slice.height,
                         )
-                        for (box in found) {
-                            allBoxes += box.translated(win.left, win.top)
+                        for (proposal in found) {
+                            allProposals += proposal.copy(box = proposal.box.translated(win.left, win.top))
                         }
                     }
                 }
             }
         }
-        return allBoxes
+        return allProposals
     }
 
     private fun detectTextNet(
         opened: OnnxAccelerator.ManagedSession,
         image: ArgbImage,
-    ): List<RectI> {
+    ): List<TextProposal> {
         val tiles = HeatmapRegions.tiles(image.width, image.height)
         if (tiles.isEmpty()) return emptyList()
         val inputName = opened.session.inputNames.first()
         val shape = longArrayOf(1, 3, HeatmapRegions.INPUT.toLong(), HeatmapRegions.INPUT.toLong())
-        val proposals = ArrayList<RectI>(tiles.size)
+        val proposals = ArrayList<TextProposal>(tiles.size)
         for (tile in tiles) {
             HeatmapRegions.writeInput(image, tile, textNetBuffer)
             val logits = OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(textNetBuffer), shape).use { tensor ->
@@ -198,7 +241,7 @@ class OnnxTextDetector(
             } ?: continue
             val probability = HeatmapRegions.probabilities(logits)
             for (box in HeatmapRegions.proposals(probability, threshold)) {
-                proposals += box.translated(tile.left, tile.top)
+                proposals += TextProposal(box.translated(tile.left, tile.top))
             }
         }
         return proposals
@@ -233,5 +276,8 @@ class OnnxTextDetector(
         const val CTD_SEG_ASSET = "onnx/ctd-seg-1024.onnx"
         const val TEXTNET_ASSET = "textnet.onnx"
         const val DEFAULT_THRESHOLD = 0.72f
+
+        /** Shortest window the segmentation pass uses, so narrow pages are not over-sliced. */
+        const val CTD_MAX_WINDOW = 1024
     }
 }

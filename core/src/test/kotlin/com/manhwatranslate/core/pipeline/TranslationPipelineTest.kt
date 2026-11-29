@@ -16,6 +16,7 @@ import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.scan.TextProposal
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.runBlocking
@@ -206,7 +207,7 @@ class TranslationPipelineTest {
         }
         val options = PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 200, rotationAngles = listOf(20f))
         val blind = object : TextDetector {
-            override fun detect(image: ArgbImage): List<RectI> = emptyList()
+            override fun detect(image: ArgbImage): List<TextProposal> = emptyList()
         }
 
         runBlocking { pipeline(ocr).process(grainyBubble(), options) }

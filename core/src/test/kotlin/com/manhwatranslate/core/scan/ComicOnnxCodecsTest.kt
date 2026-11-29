@@ -45,22 +45,38 @@ class ComicOnnxCodecsTest {
     }
 
     @Test
-    fun `CtdSegCodec packs multiple-of-32 input and extracts segmented text boxes`() {
+    fun `CtdSegCodec packs input the U-Net can run and extracts segmented text lines`() {
         val image = ArgbImage(320, 160, IntArray(320 * 160) { Colors.opaque(200, 100, 50) })
         val packed = CtdSegCodec.packInput(image)
         assertEquals(320, packed.inputWidth)
-        assertEquals(160, packed.inputHeight)
+        // The skip connections halve the grid four times, so 160 columns do not fit; the pass used
+        // to hand 160 to the model and the whole window failed with a concat shape error.
+        assertEquals(192, packed.inputHeight)
+        assertEquals(0, packed.inputWidth % CtdSegCodec.ALIGN)
+        assertEquals(0, packed.inputHeight % CtdSegCodec.ALIGN)
         assertEquals(200f / 255f, packed.data[0], 0.01f)
 
-        val prob = FloatArray(320 * 160)
+        val prob = FloatArray(320 * 192)
         for (y in 20 until 50) {
             for (x in 40 until 120) {
                 prob[y * 320 + x] = 0.9f
             }
         }
-        val boxes = CtdSegCodec.extractBoxes(prob, 320, 160, packed.scaleX, packed.scaleY, 320, 160)
-        assertEquals(1, boxes.size)
-        assertTrue(boxes[0].left <= 40 && boxes[0].right >= 120)
+        val proposals = CtdSegCodec.extractProposals(prob, 320, 192, 1f, 192f / 160f, 320, 160)
+        assertEquals(1, proposals.size)
+        assertTrue(proposals[0].box.left <= 40 && proposals[0].box.right >= 120)
+        assertEquals(0f, proposals[0].angleDegrees)
+    }
+
+    @Test
+    fun `CtdSegCodec keeps every page width a multiple of 64`() {
+        // 1000x1500 was the shape the old rounding turned into 672 columns, which the model threw on.
+        val image = ArgbImage(1000, 1500, IntArray(1000 * 1500) { Colors.opaque(10, 10, 10) })
+        val packed = CtdSegCodec.packInput(image)
+        assertEquals(0, packed.inputWidth % CtdSegCodec.ALIGN)
+        assertEquals(0, packed.inputHeight % CtdSegCodec.ALIGN)
+        assertTrue(packed.inputWidth <= CtdSegCodec.MAX_SIDE + CtdSegCodec.ALIGN)
+        assertTrue(packed.inputHeight <= CtdSegCodec.MAX_SIDE + CtdSegCodec.ALIGN)
     }
 
     @Test

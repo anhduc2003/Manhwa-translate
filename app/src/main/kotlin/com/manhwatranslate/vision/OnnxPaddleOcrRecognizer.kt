@@ -11,7 +11,10 @@ import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.scan.ImageTile
+import com.manhwatranslate.core.image.ImageRotation
+import com.manhwatranslate.core.image.rotated
 import com.manhwatranslate.core.scan.PaddleOnnxCodec
+import com.manhwatranslate.core.scan.TextProposal
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.TranslationException
 import kotlinx.coroutines.Dispatchers
@@ -81,16 +84,19 @@ class OnnxPaddleOcrRecognizer(
                     )
                 }
 
-                val detBoxes = detectLineBoxes(tile.image, files.detSource)
-                    .sortedWith(compareBy<RectI> { it.top }.thenBy { it.left })
-                if (detBoxes.isEmpty()) return@withContext emptyList()
+                val detProposals = detectLineBoxes(tile.image, files.detSource)
+                    .sortedWith(compareBy<TextProposal> { it.box.top }.thenBy { it.box.left })
+                if (detProposals.isEmpty()) return@withContext emptyList()
 
                 val targetHeight = resolveRecHeight(rec)
-                val regions = ArrayList<TextRegion>(detBoxes.size)
-                val paddedBoxes = ArrayList<RectI>(detBoxes.size)
-                val crops = ArrayList<ArgbImage>(detBoxes.size)
+                val regions = ArrayList<TextRegion>(detProposals.size)
+                val paddedBoxes = ArrayList<RectI>(detProposals.size)
+                val turns = ArrayList<Float>(detProposals.size)
+                val uprightSizes = ArrayList<RectI>(detProposals.size)
+                val crops = ArrayList<ArgbImage>(detProposals.size)
 
-                for (box in detBoxes) {
+                for (proposal in detProposals) {
+                    val box = proposal.box
                     val padded = RectI(
                         left = (box.left - 2).coerceIn(0, tile.image.width - 1),
                         top = (box.top - 2).coerceIn(0, tile.image.height - 1),
@@ -98,8 +104,22 @@ class OnnxPaddleOcrRecognizer(
                         bottom = (box.bottom + 2).coerceIn(1, tile.image.height),
                     )
                     if (padded.width < 6 || padded.height < 6) continue
-                    paddedBoxes += padded
-                    crops += tile.image.crop(padded)
+                    val crop = tile.image.crop(padded)
+                    // A sound effect drawn along a slant reads as nothing until it is levelled, and
+                    // the recogniser only sees the crop, so the turn happens here and is carried
+                    // back onto the page with the region.
+                    if (proposal.isTurned) {
+                        val rotation = ImageRotation.of(crop, proposal.angleDegrees)
+                        paddedBoxes += padded
+                        turns += proposal.angleDegrees
+                        uprightSizes += RectI(0, 0, rotation.width, rotation.height)
+                        crops += crop.rotated(rotation)
+                    } else {
+                        paddedBoxes += padded
+                        turns += 0f
+                        uprightSizes += RectI(0, 0, padded.width, padded.height)
+                        crops += crop
+                    }
                 }
 
                 val inputName = rec.session.inputNames.first()
@@ -148,6 +168,8 @@ class OnnxPaddleOcrRecognizer(
                                         tile.rect.top,
                                     )
                                     val cleanText = decoded.text.trim()
+                                    val turn = turns[offset + i]
+                                    val upright = uprightSizes[offset + i]
                                     regions += TextRegion(
                                         id = regions.size,
                                         box = boxInPage,
@@ -155,6 +177,9 @@ class OnnxPaddleOcrRecognizer(
                                         text = cleanText,
                                         script = inferScript(cleanText, script),
                                         confidence = decoded.confidence,
+                                        rotationDegrees = turn,
+                                        uprightWidthPx = if (turn == 0f) 0 else upright.width,
+                                        uprightHeightPx = if (turn == 0f) 0 else upright.height,
                                     )
                                 }
                             }
@@ -193,7 +218,10 @@ class OnnxPaddleOcrRecognizer(
         return (REC_BATCH_FLOAT_BUDGET / floatsPerLine).coerceIn(1L, REC_BATCH_SIZE.toLong()).toInt()
     }
 
-    private fun detectLineBoxes(image: ArgbImage, detSource: OnnxOcrModelStore.ModelSource?): List<RectI> {
+    private fun detectLineBoxes(
+        image: ArgbImage,
+        detSource: OnnxOcrModelStore.ModelSource?,
+    ): List<TextProposal> {
         if (detSource == null) {
             return fallbackDetector.detect(image)
         }
@@ -213,6 +241,8 @@ class OnnxPaddleOcrRecognizer(
                 val prob = FloatArray(outH * outW)
                 out.floatBuffer.rewind()
                 out.floatBuffer.get(prob)
+                // DBNet answers with axis-aligned line boxes; the mask path is what measures a
+                // slant, so these proposals stay level.
                 PaddleOnnxCodec.extractDetBoxes(
                     prob = prob,
                     width = outW,
@@ -221,7 +251,7 @@ class OnnxPaddleOcrRecognizer(
                     scaleY = outH.toFloat() / image.height.toFloat(),
                     sourceWidth = image.width,
                     sourceHeight = image.height,
-                )
+                ).map { TextProposal(it) }
             }
         }
     }
