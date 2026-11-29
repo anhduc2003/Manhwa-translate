@@ -159,7 +159,7 @@ object BubbleLayoutAnalyzer {
             val middle = (low + high) / 2f
             if (staysInside(middle)) low = middle else high = middle
         }
-        return rectangleAt(low * 0.9f)
+        return rectangleAt(low * 0.96f)
     }
 
     private fun rayCrossesWall(

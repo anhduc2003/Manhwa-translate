@@ -160,6 +160,32 @@ class TextLayoutEngineTest {
     }
 
     @Test
+    fun `a small shrink keeps the line count of the original lettering`() {
+        val text = "aaaa bbbb cccc dddd"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val box = RectI(0, 0, (text.length * 20f * perChar + 10f).toInt() + 1, 100)
+
+        val free = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f))
+        val matched = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 1))
+
+        assertEquals(2, free.lines.size)
+        assertEquals(1, matched.lines.size)
+        assertTrue(matched.textSizePx >= 22f * 0.85f, "shrank too far: ${matched.textSizePx}")
+    }
+
+    @Test
+    fun `the line count is not forced when it would shrink the text too far`() {
+        val text = "aaaa bbbb cccc dddd"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val box = RectI(0, 0, (text.length * 12f * perChar + 10f).toInt(), 100)
+
+        val matched = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 1))
+
+        assertTrue(matched.lines.size > 1)
+        assertTrue(matched.textSizePx > 12f * 1.2f, "text collapsed to ${matched.textSizePx}")
+    }
+
+    @Test
     fun `the outline is reserved so stroked text stays inside`() {
         val text = "Ngươi nghĩ mình có thể chạy thoát khỏi ta sao"
         val layout = engine.layout(

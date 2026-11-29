@@ -5,11 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.image.Colors
-import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
-import com.manhwatranslate.core.render.RenderStyle
+import com.manhwatranslate.core.render.RenderPalette
 
 /**
  * Draws translations onto the erased page. The page is uploaded into a Bitmap once, every
@@ -36,7 +34,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         if (layout.lines.isEmpty()) return
 
         val hasLineColors = item.lineTextColors.any { it != 0 }
-        val palette = paletteFor(
+        val palette = RenderPalette.forBlock(
             page,
             layout,
             style,
@@ -71,7 +69,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         val strokeWidth = layout.textSizePx * style.strokeWidthFactor * palette.strokeScale
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
-            val linePalette = paletteForLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
+            val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
             val width = paint.measureText(line)
             val left = layout.leftFor(width)
@@ -104,88 +102,5 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()
-    }
-
-    private data class Palette(
-        val text: Int,
-        val stroke: Int,
-        val shadow: Int,
-        val strokeScale: Float = 1f,
-        val backgroundArgb: Int = 0,
-    )
-
-    private fun paletteForLine(palette: Palette, style: RenderStyle, originalTextColorArgb: Int): Palette {
-        if (!style.autoContrast || originalTextColorArgb == 0 ||
-            Colors.saturation(originalTextColorArgb) <= 65 ||
-            Colors.distance(originalTextColorArgb, palette.backgroundArgb) < 85f
-        ) {
-            return palette
-        }
-        val stroke = if (Colors.isDark(originalTextColorArgb)) 0xE6FFFFFF.toInt() else 0xCC080808.toInt()
-        return palette.copy(text = originalTextColorArgb, stroke = stroke)
-    }
-
-    /**
-     * Bubbles are usually white, but manhwa also uses black bubbles, dark UI windows, and
-     * coloured shout text. Reading the cleaned background under the box keeps translations
-     * legible and faithful to the original ink colour.
-     */
-    private fun paletteFor(
-        page: ArgbImage,
-        layout: TextLayout,
-        style: RenderStyle,
-        originalTextColorArgb: Int,
-    ): Palette {
-        if (!style.autoContrast) {
-            return Palette(style.textColor, style.strokeColor, style.shadowColor)
-        }
-        var sum = 0f
-        var sumR = 0L
-        var sumG = 0L
-        var sumB = 0L
-        var count = 0
-        val step = maxOf(1, minOf(page.width, page.height) / 400)
-        var y = layout.box.top.coerceAtLeast(0)
-        while (y < layout.box.bottom && y < page.height) {
-            var x = layout.box.left.coerceAtLeast(0)
-            while (x < layout.box.right && x < page.width) {
-                val p = page.get(x, y)
-                sum += Colors.luminance(p)
-                sumR += Colors.red(p)
-                sumG += Colors.green(p)
-                sumB += Colors.blue(p)
-                count++
-                x += step
-            }
-            y += step
-        }
-        val mean = if (count == 0) 255f else sum / count
-        val meanBg = if (count == 0) 0xFFFFFFFF.toInt() else {
-            Colors.opaque((sumR / count).toInt(), (sumG / count).toInt(), (sumB / count).toInt())
-        }
-        if (originalTextColorArgb != 0 &&
-            Colors.saturation(originalTextColorArgb) > 65 &&
-            Colors.distance(originalTextColorArgb, meanBg) >= 85f
-        ) {
-            val stroke = if (Colors.isDark(originalTextColorArgb)) 0xE6FFFFFF.toInt() else 0xCC080808.toInt()
-            return Palette(originalTextColorArgb, stroke, 0x55000000, backgroundArgb = meanBg)
-        }
-        return if (mean < 118f) {
-            val darkStrokeScale = if (layout.textSizePx < 13f) 0f else 0.55f
-            Palette(
-                0xFFF6F6F6.toInt(),
-                0xAA040812.toInt(),
-                0x66000000,
-                strokeScale = darkStrokeScale,
-                backgroundArgb = meanBg,
-            )
-        } else {
-            Palette(
-                style.textColor,
-                if (Colors.isDark(style.textColor)) 0xFFFFFFFF.toInt() else 0xFF080808.toInt(),
-                0x55000000,
-                backgroundArgb = meanBg,
-            )
-        }
     }
 }

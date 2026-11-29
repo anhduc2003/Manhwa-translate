@@ -71,6 +71,11 @@ data class TextLayout(
  */
 class TextLayoutEngine(private val measurer: TextMeasurer) {
 
+    private companion object {
+        /** How much smaller than the largest fit the text may go to keep the original line count. */
+        const val SHAPE_MATCH_SCALE = 0.85f
+    }
+
     fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
         val padding = maxOf(style.minPaddingPx, minOf(box.width, box.height) * style.paddingFactor)
@@ -113,6 +118,21 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             if (size <= hardFloor) break
             size -= 1f
             lines = wrap(normalized, size, lineWidth(size, availableWidth, style), font)
+        }
+
+        if (fits && style.preferredLines > 0 && lines.size > style.preferredLines) {
+            val floor = maxOf(hardFloor, size * SHAPE_MATCH_SCALE)
+            var trial = size
+            while (trial > floor) {
+                trial -= 1f
+                val trialLines = wrap(normalized, trial, lineWidth(trial, availableWidth, style), font)
+                val trialHeight = measurer.lineHeight(trial, font) * style.lineSpacing * trialLines.size
+                if (trialLines.size <= style.preferredLines && trialHeight <= availableHeight) {
+                    size = trial
+                    lines = trialLines
+                    break
+                }
+            }
         }
 
         if (!fits) {

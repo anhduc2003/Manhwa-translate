@@ -88,6 +88,13 @@ data class PipelineOptions(
 private const val ORIGINAL_SIZE_ALLOWANCE = 1.15f
 
 /**
+ * How far a bubble's size may be pulled toward the page's typical size. Bubbles of similar
+ * lettering end up the same size, but a whisper or a shout keeps its own scale.
+ */
+private const val PAGE_SIZE_PULL_MIN = 0.9f
+private const val PAGE_SIZE_PULL_MAX = 1.1f
+
+/**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
  * it, draw the translation back into the same bubbles with a font matched to the original.
  */
@@ -487,7 +494,12 @@ class TranslationPipeline(
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
-        val measuredSize = pageLetteringPx ?: region.originalTextSizePx.takeIf { it > 0f }
+        val ownSize = region.originalTextSizePx.takeIf { it > 0f }
+        val measuredSize = if (pageLetteringPx != null && ownSize != null) {
+            pageLetteringPx.coerceIn(ownSize * PAGE_SIZE_PULL_MIN, ownSize * PAGE_SIZE_PULL_MAX)
+        } else {
+            pageLetteringPx ?: ownSize
+        }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
