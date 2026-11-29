@@ -39,6 +39,11 @@ class TranslationEngine(
      * library and a face the reader imported, so a translation is never drawn as a blank box.
      */
     private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
+    /**
+     * Colors a greyscale page after cleaning, when the graph is on disk. Null keeps every page as
+     * cleaned, which is also what a device without the download gets.
+     */
+    private val colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null,
 ) {
 
     private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
@@ -52,6 +57,7 @@ class TranslationEngine(
         backupRecognizer = backupRecognizer,
         textDetector = textDetector,
         backgroundFiller = backgroundFiller,
+        colorizer = colorizeModel?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
         faceCoverage = faceCoverage,
     )
 

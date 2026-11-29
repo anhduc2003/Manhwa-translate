@@ -43,6 +43,18 @@ tasks.register<JavaExec>("migan") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("colorize") {
+    group = "application"
+    description = "Colorizes a greyscale page with a manga colorization graph and writes the render"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.ColorizeMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"

@@ -1,5 +1,7 @@
 package com.manhwatranslate.core.pipeline
 
+import com.manhwatranslate.core.colorize.ColorizeEngine
+import com.manhwatranslate.core.colorize.PaletteStability
 import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
@@ -137,7 +139,20 @@ class TranslationPipeline(
      * draw from the font library or a user's own file passes a loader for those.
      */
     private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
+    /**
+     * Colors a greyscale page after cleaning and before lettering. The stage decides for itself
+     * whether a page needs it; null keeps every page exactly as cleaned.
+     */
+    private val colorizer: ColorizeEngine? = null,
 ) {
+    /** What the last page's colorize stage measured, for a page report. */
+    var lastColorize: ColorizeEngine.Stats? = null
+        private set
+
+    /** Whether the last page's lettering palette survived colorization, box by box. */
+    var lastPaletteStability: PaletteStability.Result? = null
+        private set
+
     private val layoutEngine = TextLayoutEngine(measurer)
     private var activeRecognizer: TileRecognizer = recognizer
     private var pageScript: SourceScript? = null
@@ -978,6 +993,47 @@ class TranslationPipeline(
         return true
     }
 
+    /**
+     * Colors a greyscale page, then checks it did not move what the lettering stage will draw.
+     *
+     * Both halves are recorded rather than assumed: the gate says why a page was skipped, the stats
+     * carry how much colour was added and how far any pixel's lightness moved, and the palette check
+     * asks [RenderPalette] the same question about every text box before and after. A box whose
+     * palette moved is reported as a warning, because a recoloured bubble that flips the ink is a
+     * legibility bug nothing downstream would catch.
+     *
+     * The measured lettering style is the same value on both sides — colorization never touches it —
+     * so what the check actually compares is the auto-contrast answer on the recoloured background.
+     */
+    private fun applyColorize(
+        working: ArgbImage,
+        regions: List<TextRegion>,
+        warnings: MutableList<String>,
+        style: RenderStyle,
+    ) {
+        val engine = colorizer ?: return
+        val boxes = regions.map {
+            PaletteStability.Box(rect = it.box, textSizePx = it.originalTextSizePx)
+        }
+        val before = working.copy()
+        val stats = engine.colorize(working)
+        lastColorize = stats
+        if (!stats.applied) {
+            lastPaletteStability = null
+            return
+        }
+        val stability = PaletteStability.measure(
+            original = before,
+            colorized = working,
+            boxes = boxes,
+            style = style,
+        )
+        lastPaletteStability = stability
+        if (!stability.stable) {
+            warnings += "Tô màu làm đổi màu chữ ở ${stability.changes.size} khung"
+        }
+    }
+
     private fun prepare(
         page: ArgbImage,
         detected: List<TextRegion>,
@@ -1034,6 +1090,7 @@ class TranslationPipeline(
         if (eraser.budgetSkips > 0) {
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
         }
+        applyColorize(working, measured, warnings, options.render)
         return PreparedPage(measured, skipped, working)
     }
 
