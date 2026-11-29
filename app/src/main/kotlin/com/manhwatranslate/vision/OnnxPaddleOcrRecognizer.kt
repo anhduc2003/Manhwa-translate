@@ -103,8 +103,16 @@ class OnnxPaddleOcrRecognizer(
                 }
 
                 val inputName = rec.session.inputNames.first()
+                // How much of one answer this model produces decides how many lines may ride in one
+                // run. The bundled small recorder answers 18,710 classes per step, so eight lines at
+                // once is over a hundred megabytes of logits — more than a phone can hold beside the
+                // page, which is the crash a reader sees on that model and not on the small ones.
+                val batchLimit = recBatchLimit(rec)
                 var offset = 0
-                for (batchCrops in crops.chunked(REC_BATCH_SIZE)) {
+                var cursor = 0
+                while (cursor < crops.size) {
+                    val batchCrops = crops.subList(cursor, minOf(crops.size, cursor + batchLimit))
+                    cursor += batchCrops.size
                     val packed = PaddleOnnxCodec.packRecBatch(
                         crops = batchCrops,
                         targetHeight = targetHeight,
@@ -125,12 +133,14 @@ class OnnxPaddleOcrRecognizer(
                             val steps = outShape[1].toInt()
                             val classes = outShape[2].toInt()
                             val sampleStride = steps * classes
-                            val rawOut = FloatArray(batch * sampleStride)
-                            outputTensor.floatBuffer.rewind()
-                            outputTensor.floatBuffer.get(rawOut)
+                            // One answer at a time, read straight out of the tensor: copying the
+                            // whole batch first doubles the peak for no benefit, and the copy is the
+                            // part the garbage collector cannot free while the run is still open.
+                            val buffer = outputTensor.floatBuffer
+                            val slice = FloatArray(sampleStride)
 
                             for (i in 0 until minOf(batch, batchCrops.size)) {
-                                val slice = rawOut.copyOfRange(i * sampleStride, (i + 1) * sampleStride)
+                                buffer.get(i * sampleStride, slice, 0, sampleStride)
                                 val decoded = PaddleOnnxCodec.ctcDecode(slice, steps, classes, dict)
                                 if (decoded.text.isNotBlank() && decoded.confidence >= MIN_CONFIDENCE) {
                                     val boxInPage = paddedBoxes[offset + i].translated(
@@ -155,6 +165,20 @@ class OnnxPaddleOcrRecognizer(
                 regions
             }
         }
+
+    /**
+     * Lines that may share one run, sized by the logits that run returns. A recorder's answer is
+     * `steps × classes` floats per line, and the classes are what differ between models: the
+     * bundled small recorder carries 18,710 of them, the Latin one 504. Keeping one batch inside a
+     * fixed budget keeps a phone out of the native allocator's hands.
+     */
+    private fun recBatchLimit(rec: OnnxAccelerator.ManagedSession): Int {
+        val classes = (rec.session.outputInfo.values.firstOrNull()?.info as? TensorInfo)
+            ?.shape?.lastOrNull()?.toInt() ?: 0
+        if (classes <= 0) return REC_BATCH_SIZE
+        val floatsPerLine = (REC_MAX_STEPS.toLong() * classes.toLong()).coerceAtLeast(1L)
+        return (REC_BATCH_FLOAT_BUDGET / floatsPerLine).coerceIn(1L, REC_BATCH_SIZE.toLong()).toInt()
+    }
 
     private fun detectLineBoxes(image: ArgbImage, detSource: OnnxOcrModelStore.ModelSource?): List<RectI> {
         if (detSource == null) {
@@ -223,12 +247,23 @@ class OnnxPaddleOcrRecognizer(
             preferGpuForAuto = false,
         )
         is OnnxOcrModelStore.ModelSource.BundledAsset -> {
-            val bytes = assets.open(source.assetPath).use { it.readBytes() }
-            accelerator.openFromBytes(
-                modelName = modelName,
-                bytes = bytes,
-                preferGpuForAuto = false,
-            )
+            // A bundled model is opened from a file: a 21 MB model read into a byte array costs that
+            // much heap on top of the session itself, on the model that answers the most classes.
+            val file = runCatching { modelStore.materialize(source.assetPath) }.getOrNull()
+            if (file != null) {
+                accelerator.openFromFile(
+                    modelName = modelName,
+                    filePath = file.absolutePath,
+                    preferGpuForAuto = false,
+                )
+            } else {
+                val bytes = assets.open(source.assetPath).use { it.readBytes() }
+                accelerator.openFromBytes(
+                    modelName = modelName,
+                    bytes = bytes,
+                    preferGpuForAuto = false,
+                )
+            }
         }
     }
 
@@ -285,5 +320,11 @@ class OnnxPaddleOcrRecognizer(
     private companion object {
         const val REC_BATCH_SIZE = 8
         const val MIN_CONFIDENCE = 0.35f
+
+        /** Steps one packed line can produce: the widest crop the codec packs, over its stride. */
+        const val REC_MAX_STEPS = 160
+
+        /** Logits held at once by one run, about 24 MB: two lines of the widest recorder. */
+        const val REC_BATCH_FLOAT_BUDGET = 6_000_000L
     }
 }
