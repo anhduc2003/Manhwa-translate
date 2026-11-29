@@ -2421,6 +2421,15 @@ private fun TypographySheet(
                     }
                 }
             }
+            Text(
+                text = "Đang dùng một font cho cả trang: mọi bong bóng, kể cả lời thoại, đều vẽ bằng " +
+                    "font này — font nghiêng thì chữ ra nghiêng. Độ đậm vẫn theo nét chữ gốc trừ " +
+                    "khi bạn chọn bên dưới. Muốn app tự chọn kiểu chữ theo từng bong bóng thì " +
+                    "chọn “Theo tranh”.",
+                color = palette.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+            )
         }
 
         SettingsSectionLabel("Độ đậm nét chữ", palette)

@@ -193,7 +193,13 @@ internal fun EditorContent(
                 } else {
                     "Bản dịch"
                 },
-                subtitle = page?.let { "${it.regions.size} vùng · ${it.providerName}" },
+                subtitle = page?.let {
+                    listOfNotNull(
+                        "${it.regions.size} vùng",
+                        it.providerName,
+                        state.faceLabel.takeIf { label -> label.isNotBlank() },
+                    ).joinToString(" · ")
+                },
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { scanMode = !scanMode }) {
