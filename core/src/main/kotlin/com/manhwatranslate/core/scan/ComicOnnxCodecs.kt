@@ -222,11 +222,21 @@ object MiganCodec {
      * clockwise into the `256x128` landscape frame so aspect ratio is preserved cleanly.
      */
     fun packInput(crop: ArgbImage, mask: TextMask, rotate90: Boolean = false): FloatArray {
+        val out = FloatArray(4 * MODEL_WIDTH * MODEL_HEIGHT)
+        packInputInto(crop, mask, rotate90, out)
+        return out
+    }
+
+    /**
+     * Packs one window into a caller-owned buffer, so tiled inference reuses one allocation per
+     * session instead of one 512 KB tensor per tile.
+     */
+    fun packInputInto(crop: ArgbImage, mask: TextMask, rotate90: Boolean, out: FloatArray) {
+        java.util.Arrays.fill(out, 0f)
         val w = MODEL_WIDTH
         val h = MODEL_HEIGHT
         val plane = w * h
-        val out = FloatArray(4 * plane)
-        if (crop.width <= 0 || crop.height <= 0) return out
+        if (crop.width <= 0 || crop.height <= 0) return
 
         val logicalW = if (rotate90) crop.height else crop.width
         val logicalH = if (rotate90) crop.width else crop.height
@@ -278,7 +288,6 @@ object MiganCodec {
                 }
             }
         }
-        return out
     }
 
     /**
@@ -291,9 +300,24 @@ object MiganCodec {
         mask: TextMask,
         rotate90: Boolean = false,
     ): ArgbImage {
+        val rebuilt = crop.copy()
+        unpackMasked(output, rebuilt, mask, rotate90)
+        return rebuilt
+    }
+
+    /**
+     * Writes the network's reconstruction of the masked pixels straight into [target], which must
+     * already hold the window's source pixels. Non-masked pixels are never touched.
+     */
+    fun unpackMasked(
+        output: FloatArray,
+        target: ArgbImage,
+        mask: TextMask,
+        rotate90: Boolean = false,
+    ) {
         val plane = MODEL_WIDTH * MODEL_HEIGHT
-        if (output.size < 3 * plane) return crop.copy()
-        val rebuilt = ArgbImage(crop.width, crop.height, crop.pixels.copyOf())
+        if (output.size < 3 * plane) return
+        val crop = target
         val logicalW = if (rotate90) crop.height else crop.width
         val logicalH = if (rotate90) crop.width else crop.height
 
@@ -315,10 +339,9 @@ object MiganCodec {
                 val r = sampleNormChannel(output, 0, fx, fy)
                 val g = sampleNormChannel(output, plane, fx, fy)
                 val b = sampleNormChannel(output, 2 * plane, fx, fy)
-                rebuilt.set(dstX, dstY, Colors.opaque(r, g, b))
+                target.set(dstX, dstY, Colors.opaque(r, g, b))
             }
         }
-        return rebuilt
     }
 
     private fun sampleNormChannel(buf: FloatArray, planeOffset: Int, fx: Float, fy: Float): Int {

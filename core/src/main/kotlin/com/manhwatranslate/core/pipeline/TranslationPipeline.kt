@@ -1016,6 +1016,9 @@ class TranslationPipeline(
                 }
             }
         }
+        if (eraser.budgetSkips > 0) {
+            warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
+        }
         return PreparedPage(measured, skipped, working)
     }
 

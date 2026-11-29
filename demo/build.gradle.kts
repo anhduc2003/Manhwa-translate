@@ -23,10 +23,24 @@ application {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libs.onnxruntime.desktop)
 }
 
 tasks.named<JavaExec>("run") {
     workingDir = rootProject.projectDir
+}
+
+tasks.register<JavaExec>("migan") {
+    group = "application"
+    description = "Scores SOLID, DIFFUSION, MODEL and AUTO erase on the synthetic page with the real MI-GAN graph"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.MiganMainKt")
+    workingDir = rootProject.projectDir
+    (project.findProperty("debug") as String?)?.let { systemProperty("glyph.debug", it) }
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
 }
 
 tasks.register<JavaExec>("realPage") {
