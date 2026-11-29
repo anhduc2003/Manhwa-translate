@@ -219,4 +219,41 @@ class TextLayoutEngineTest {
         val widest = layout.lines.maxOf { measurer.measureWidth(it, layout.textSizePx, layout.font) }
         assertTrue(widest + layout.textSizePx * 0.09f * 2f <= layout.box.width, "outline spills past the box")
     }
+
+    @Test
+    fun `a block laid out after its neighbour does not land on the neighbour's block`() {
+        val first = engine.layout(
+            "Cánh cổng này đã đóng suốt trăm năm rồi",
+            TextContainer.rectangle(RectI(0, 0, 300, 200)),
+            LayoutStyle(maxTextSizePx = 36f),
+        )
+        val firstRect = first.drawnRect(first.lines.map { measurer.measureWidth(it, first.textSizePx, first.font) })
+
+        val secondBox = RectI(50, 60, 350, 260)
+        val secondContainer = TextContainer.rectangle(secondBox)
+        val text = "Chưa ai quay về còn sống cả"
+        val plain = engine.layout(text, secondContainer, LayoutStyle(maxTextSizePx = 36f))
+        val plainRect = plain.drawnRect(plain.lines.map { measurer.measureWidth(it, plain.textSizePx, plain.font) })
+        assertTrue(firstRect.intersects(plainRect), "the test needs two blocks that would collide, got $firstRect vs $plainRect")
+
+        val kept = engine.layout(text, secondContainer, LayoutStyle(maxTextSizePx = 36f), listOf(firstRect))
+        val keptRect = kept.drawnRect(kept.lines.map { measurer.measureWidth(it, kept.textSizePx, kept.font) })
+        assertFalse(firstRect.intersects(keptRect), "blocks still overlap: $firstRect vs $keptRect")
+        assertTrue(
+            keptRect.left >= secondBox.left && keptRect.right <= secondBox.right &&
+                keptRect.top >= secondBox.top && keptRect.bottom <= secondBox.bottom,
+            "avoiding the neighbour pushed the block out of its own box: $keptRect vs $secondBox",
+        )
+    }
+
+    @Test
+    fun `drawnRect wraps exactly the area the lines are drawn over`() {
+        val layout = engine.layout("Xin chào bạn", RectI(10, 20, 310, 220), LayoutStyle(maxTextSizePx = 30f))
+        val widths = layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) }
+        val rect = layout.drawnRect(widths)
+        val widestLine = widths.max()
+        val blockHeight = (layout.lines.size - 1) * layout.lineHeightPx + layout.capHeightPx + layout.textSizePx * TextLayout.DESCENDER_SHARE
+        assertTrue(rect.width >= widestLine - 1f, "rect ${rect.width} narrower than the widest line ${widestLine}")
+        assertTrue(rect.height >= blockHeight - 1f, "rect ${rect.height} shorter than the block $blockHeight")
+    }
 }

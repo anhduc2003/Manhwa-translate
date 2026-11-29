@@ -105,6 +105,40 @@ data class TextLayout(
         val heightScale = if (blockHeightPx > 0f) availableHeight / blockHeightPx else 1f
         return minOf(1f, widthScale, heightScale).coerceIn(0.05f, 1f)
     }
+
+    /**
+     * The rectangle the drawn block actually covers, from the measured width of each line: every
+     * line's extent between its cap top and its descender bottom. This is what a block compares
+     * against the blocks drawn before it, and the pivot a compositor scales the block around.
+     */
+    fun drawnRect(lineWidthsPx: List<Float>): RectI {
+        var left = Float.POSITIVE_INFINITY
+        var top = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var bottom = Float.NEGATIVE_INFINITY
+        for ((index, line) in lines.withIndex()) {
+            if (line.isEmpty()) continue
+            val width = lineWidthsPx.getOrNull(index) ?: continue
+            val lineLeft = leftFor(width, index)
+            val baseline = baselineFor(index)
+            left = minOf(left, lineLeft)
+            right = maxOf(right, lineLeft + width)
+            top = minOf(top, baseline - capHeightPx)
+            bottom = maxOf(bottom, baseline + textSizePx * DESCENDER_SHARE)
+        }
+        if (left >= right || top >= bottom) return box
+        return RectI(
+            kotlin.math.floor(left).toInt(),
+            kotlin.math.floor(top).toInt(),
+            kotlin.math.ceil(right).toInt(),
+            kotlin.math.ceil(bottom).toInt(),
+        )
+    }
+
+    companion object {
+        /** Descenders are drawn below the cap band, so the line has to fit that much lower too. */
+        const val DESCENDER_SHARE = 0.16f
+    }
 }
 
 /**
@@ -140,15 +174,24 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         const val SHORT_LAST_PENALTY = 0.35f
         const val HYPHEN_PENALTY = 1.2f
         const val SPAN_ITERATIONS = 4
-
-        /** Descenders are drawn below the cap band, so the line has to fit that much lower too. */
-        const val DESCENDER_SHARE = 0.16f
     }
 
     fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout =
         layout(text, TextContainer.rectangle(box, paddingFor(box, style)), style)
 
-    fun layout(text: String, container: TextContainer, style: LayoutStyle): TextLayout {
+    fun layout(text: String, box: RectI, style: LayoutStyle, avoid: List<RectI>): TextLayout =
+        layout(text, TextContainer.rectangle(box, paddingFor(box, style)), style, avoid)
+
+    fun layout(text: String, container: TextContainer, style: LayoutStyle): TextLayout =
+        layout(text, container, style, avoid = emptyList())
+
+    /**
+     * Fits translated text into [container], keeping the drawn block out of [avoid] — the areas
+     * the blocks before it took on the page. A candidate whose block would land on an earlier
+     * one loses to the next-best candidate, and the block itself is shifted to the nearest clear
+     * spot before anything is drawn on top of anything else.
+     */
+    fun layout(text: String, container: TextContainer, style: LayoutStyle, avoid: List<RectI>): TextLayout {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
         val box = container.bounds
         val padding = container.paddingPx
@@ -222,7 +265,11 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             // the shrunken block a real page reported.
             val roomy = candidates.entries.maxWith(compareBy({ it.value.size }, { -it.key })).value
             val chosen = if (roomy.size >= shaped.size * SIZE_GAIN_FOR_EXTRA_LINES) roomy else shaped
-            return build(chosen, container, style, fits = true)
+            val byScore = compareBy<Map.Entry<Int, Solution>>({ score(it.key, it.value.size) }, { it.value.size })
+            val preference = (listOf(chosen) + ranked.entries.sortedWith(byScore).map { it.value } +
+                candidates.entries.filter { it.value !in ranked.values }.sortedWith(byScore).map { it.value }).distinct()
+            val solution = if (avoid.isEmpty()) chosen else avoiding(preference, chosen, container, style, avoid, ignoreHeight = false)
+            return build(solution, container, style, fits = true)
         }
 
         // Nothing fits at a readable size: keep the text at the floor and let the compositor scale it.
@@ -253,11 +300,14 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             style = style,
             ignoreHeight = true,
         )
-        return if (fallback != null) {
-            build(fallback, container, style, fits = false)
+        if (fallback != null) {
+            val solution = if (avoid.isEmpty()) fallback else {
+                avoiding(listOf(fallback), fallback, container, style, avoid, ignoreHeight = true)
+            }
+            return build(solution, container, style, fits = false)
         } else {
             val whole = normalized.replace('\n', ' ')
-            build(
+            return build(
                 Solution(
                     size = absoluteFloor,
                     lines = listOf(SolutionLine(0, 1, whole)),
@@ -401,6 +451,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         style: LayoutStyle,
         font: FontSpec,
         ignoreHeight: Boolean,
+        wantedCenter: Float? = null,
     ): Placement? {
         val capHeight = measurer.capHeight(size, font)
         val natural = measurer.lineHeight(size, font)
@@ -412,7 +463,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val pitch = sourceScaled.coerceIn(natural * 0.95f, natural * 1.85f)
         if (!ignoreHeight && pitch * count > box.height + 0.5f) return null
         val band = (count - 1) * pitch + capHeight
-        val wanted = style.capBandCenterYPx ?: box.centerY.toFloat()
+        val wanted = wantedCenter ?: style.capBandCenterYPx ?: box.centerY.toFloat()
         val minCenter = box.top + band / 2f
         val maxCenter = box.bottom - band / 2f
         val anchor = if (minCenter > maxCenter) (box.top + box.bottom) / 2f else wanted.coerceIn(minCenter, maxCenter)
@@ -425,7 +476,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val blockTop = placement.anchor - ((count - 1) * placement.pitch + placement.capHeight) / 2f
         return Array(count) { index ->
             val glyphTop = blockTop + index * placement.pitch
-            val glyphBottom = glyphTop + placement.capHeight + size * DESCENDER_SHARE
+            val glyphBottom = glyphTop + placement.capHeight + size * TextLayout.DESCENDER_SHARE
             val span = container.spanBetween(glyphTop, glyphBottom)
             TextSpan(span.left + inset, span.right - inset)
         }
@@ -491,6 +542,66 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         return validated(lines, size, container, style, font, ignoreHeight)
     }
 
+    /** The area the block will draw over, in page coordinates. */
+    private fun blockRect(solution: Solution, container: TextContainer, style: LayoutStyle): RectI =
+        build(solution, container, style, fits = true)
+            .drawnRect(solution.lines.map { it.width })
+
+    private fun clearOf(solution: Solution, container: TextContainer, style: LayoutStyle, avoid: List<RectI>): Boolean {
+        if (avoid.isEmpty()) return true
+        val rect = blockRect(solution, container, style)
+        return avoid.none { it.intersects(rect) }
+    }
+
+    /**
+     * Picks the first candidate whose block stays clear of [avoid]; when none does, the chosen
+     * block is moved to the nearest clear spot inside its own container. A block is never moved
+     * out of the space it was fitted into, so a page whose regions genuinely share one area keeps
+     * today's layout rather than a worse one.
+     */
+    private fun avoiding(
+        preference: List<Solution>,
+        chosen: Solution,
+        container: TextContainer,
+        style: LayoutStyle,
+        avoid: List<RectI>,
+        ignoreHeight: Boolean,
+    ): Solution {
+        for (candidate in preference) {
+            if (clearOf(candidate, container, style, avoid)) return candidate
+        }
+        return shiftedClear(chosen, container, style, avoid, ignoreHeight) ?: chosen
+    }
+
+    /** Moves the block above or below everything it collides with, whichever shift is smaller. */
+    private fun shiftedClear(
+        solution: Solution,
+        container: TextContainer,
+        style: LayoutStyle,
+        avoid: List<RectI>,
+        ignoreHeight: Boolean,
+    ): Solution? {
+        val rect = blockRect(solution, container, style)
+        val blockers = avoid.filter { it.intersects(rect) }
+        if (blockers.isEmpty()) return solution
+        val down = (blockers.maxOf { it.bottom } - rect.top).toFloat()
+        val up = (blockers.minOf { it.top } - rect.bottom).toFloat()
+        for (dy in listOf(down, up).sortedBy { kotlin.math.abs(it) }) {
+            if (dy == 0f) continue
+            val shifted = validated(
+                solution.lines,
+                solution.size,
+                container,
+                style,
+                style.font,
+                ignoreHeight,
+                wantedCenter = solution.anchor + dy,
+            ) ?: continue
+            if (clearOf(shifted, container, style, avoid)) return shifted
+        }
+        return null
+    }
+
     /** Accepts a solution only when every line really fits the span it will be drawn in. */
     private fun validated(
         lines: List<SolutionLine>,
@@ -499,14 +610,15 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         style: LayoutStyle,
         font: FontSpec,
         ignoreHeight: Boolean,
+        wantedCenter: Float? = null,
     ): Solution? {
-        val exact = placement(size, lines.size, container.bounds, style, font, ignoreHeight) ?: return null
+        val exact = placement(size, lines.size, container.bounds, style, font, ignoreHeight, wantedCenter) ?: return null
         val blockTop = exact.anchor - ((lines.size - 1) * exact.pitch + exact.capHeight) / 2f
         val inset = size * style.strokeWidthFactor
         val spans = ArrayList<TextSpan>(lines.size)
         for ((index, line) in lines.withIndex()) {
             val glyphTop = blockTop + index * exact.pitch
-            val glyphBottom = glyphTop + exact.capHeight + size * DESCENDER_SHARE
+            val glyphBottom = glyphTop + exact.capHeight + size * TextLayout.DESCENDER_SHARE
             val span = container.spanBetween(glyphTop, glyphBottom)
             val usable = TextSpan(span.left + inset, span.right - inset)
             if (usable.width < 1f || line.width > usable.width + 0.01f) return null

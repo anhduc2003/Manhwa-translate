@@ -5,6 +5,8 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
+import com.manhwatranslate.core.layout.TextLayout
+import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
@@ -17,6 +19,7 @@ import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.math.sqrt
@@ -535,6 +538,93 @@ class TranslationPipelineTest {
                 box = box,
                 lines = listOf(TextLine(box, "TEXT BLOCK $index")),
                 text = "TEXT BLOCK $index",
+            )
+        }
+    }
+
+    /** Flat white page, so both regions fall back to plain rectangular containers. */
+    private fun whitePage(width: Int, height: Int): ArgbImage =
+        ArgbImage(width, height, IntArray(width * height) { Colors.opaque(250, 250, 250) })
+
+    private fun drawnRect(layout: TextLayout, measurer: FakeMonospaceMeasurer): RectI =
+        layout.drawnRect(layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) })
+
+    @Test
+    fun `two overlapping regions are not drawn over each other`() {
+        val measurer = FakeMonospaceMeasurer()
+        val pipeline = pipeline()
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val cleaned = whitePage(600, 500)
+        val firstBox = RectI(40, 80, 420, 280)
+        val secondBox = RectI(100, 100, 480, 300)
+        val regions = listOf(
+            TextRegion(
+                id = 0,
+                box = firstBox,
+                lines = listOf(TextLine(firstBox, "CANH CONG NAY DA DONG SUOT TRAM NAM ROI")),
+                text = "CANH CONG NAY DA DONG SUOT TRAM NAM ROI",
+                originalTextSizePx = 24f,
+            ),
+            TextRegion(
+                id = 1,
+                box = secondBox,
+                lines = listOf(TextLine(secondBox, "CHUA AI QUAY VE CON SONG CA")),
+                text = "CHUA AI QUAY VE CON SONG CA",
+                originalTextSizePx = 24f,
+            ),
+        )
+        val translations = listOf(
+            RegionTranslation(0, regions[0].text, "Cánh cổng này đã đóng suốt trăm năm rồi"),
+            RegionTranslation(1, regions[1].text, "Chưa ai quay về còn sống cả"),
+        )
+
+        val plainRects = listOf(
+            drawnRect(pipeline.layoutFor(regions[0], translations[0].translatedText, options, cleaned), measurer),
+            drawnRect(pipeline.layoutFor(regions[1], translations[1].translatedText, options, cleaned), measurer),
+        )
+        assertTrue(
+            plainRects[0].intersects(plainRects[1]),
+            "the test needs two regions whose blocks would collide, got $plainRects",
+        )
+
+        val layouts = pipeline.layoutsFor(cleaned, regions, translations, options)
+        assertEquals(2, layouts.size)
+        val rects = layouts.map { drawnRect(it, measurer) }
+        assertFalse(rects[0].intersects(rects[1]), "drawn blocks overlap: $rects")
+        layouts.forEachIndexed { index, layout ->
+            val bounds = layout.container?.bounds
+            assertTrue(
+                bounds == null || (
+                    rects[index].left >= bounds.left && rects[index].right <= bounds.right &&
+                        rects[index].top >= bounds.top && rects[index].bottom <= bounds.bottom
+                    ),
+                "block $index left its container: ${rects[index]} vs $bounds",
+            )
+        }
+    }
+
+    @Test
+    fun `the layout reserves room for the outline the compositor will draw`() {
+        val measurer = FakeMonospaceMeasurer()
+        val pipeline = pipeline()
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HELLO THERE OLD FRIEND")),
+            text = "HELLO THERE OLD FRIEND",
+            originalTextSizePx = 24f,
+            strokeWidthFactor = 0.3f,
+        )
+
+        val layout = pipeline.layoutFor(region, "Cánh cổng này đã đóng suốt trăm năm rồi", options)
+        val inset = layout.textSizePx * 0.3f
+        layout.lines.forEachIndexed { index, line ->
+            val span = layout.lineSpans[index]
+            val width = measurer.measureWidth(line, layout.textSizePx, layout.font)
+            assertTrue(
+                width <= span.width - 2 * inset + 0.5f,
+                "line '$line' fills its span to the edge, leaving no room for the 0.3 outline",
             )
         }
     }
