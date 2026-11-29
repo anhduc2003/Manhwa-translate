@@ -34,7 +34,128 @@ object BubbleBoundary {
         if (lumA != null && lumB != null && abs(lumA - lumB) > MAX_BG_LUMINANCE_DIFF) {
             return true
         }
+        if (crossesDirectWallRidge(image, a, b, lh)) return true
         return crossesWall(image, a, b, lh)
+    }
+
+    /**
+     * Fast local wall check strictly across the gap/corridor between [a] and [b]. Unlike connected
+     * component labeling, this never breaks down when a speech bubble's outline touches a panel
+     * frame or dark artwork elsewhere on the page.
+     */
+    private fun crossesDirectWallRidge(image: ArgbImage, a: RectI, b: RectI, lineHeight: Int): Boolean {
+        // 1) Side-by-side words/boxes separated by a vertical/curved bubble outline.
+        val leftBox = if (a.left <= b.left) a else b
+        val rightBox = if (leftBox === a) b else a
+        val overlapTop = maxOf(leftBox.top, rightBox.top).coerceIn(0, image.height - 1)
+        val overlapBottom = minOf(leftBox.bottom, rightBox.bottom).coerceIn(overlapTop, image.height)
+        val overlapH = overlapBottom - overlapTop
+        if (leftBox.right < rightBox.left && overlapH >= 5) {
+            val gapLeft = (leftBox.right + 1).coerceIn(0, image.width - 1)
+            val gapRight = (rightBox.left).coerceIn(gapLeft, image.width)
+            if (gapRight - gapLeft >= 2 && gapRight - gapLeft <= lineHeight * 4) {
+                val band = RectI(gapLeft, overlapTop, gapRight, overlapBottom)
+                val paper = cropBackgroundLuminance(image, band.expanded(4).clamped(image.width, image.height) ?: band)
+                if (paper >= PAPER_BRIGHT_FLOOR) {
+                    val darkCutoff = minOf(BORDER_DARK_CEILING, paper - 50f)
+                    var hitRows = 0
+                    for (y in overlapTop until overlapBottom) {
+                        var hit = false
+                        for (x in gapLeft until gapRight) {
+                            if (Colors.luminance(image.get(x, y)) < darkCutoff) {
+                                hit = true
+                                break
+                            }
+                        }
+                        if (hit) hitRows++
+                    }
+                    if (hitRows >= maxOf(4, (overlapH * 0.65f).roundToInt())) return true
+                }
+            }
+        }
+
+        // 2) Vertically stacked boxes separated by a curved/diagonal bubble border across columns.
+        val upper = if (a.top <= b.top) a else b
+        val lower = if (upper === a) b else a
+        if (upper.bottom + 2 < lower.top) {
+            val sharedLeft = maxOf(upper.left, lower.left)
+            val sharedRight = minOf(upper.right, lower.right)
+            val spanLeft = if (sharedRight - sharedLeft >= 12) sharedLeft else minOf(upper.centerX, lower.centerX)
+            val spanRight = if (sharedRight - sharedLeft >= 12) sharedRight else maxOf(upper.centerX, lower.centerX)
+            val colLeft = spanLeft.coerceIn(0, image.width - 1)
+            val colRight = spanRight.coerceIn(colLeft + 1, image.width)
+            val bandTop = (upper.bottom + 1).coerceIn(0, image.height - 1)
+            val bandBottom = (lower.top - 1).coerceIn(bandTop, image.height)
+            val colSpan = colRight - colLeft
+            if (colSpan >= 10 && bandBottom - bandTop in 1..lineHeight * 3) {
+                val band = RectI(colLeft, bandTop, colRight, bandBottom)
+                val paper = cropBackgroundLuminance(image, band.expanded(4).clamped(image.width, image.height) ?: band)
+                if (paper >= PAPER_BRIGHT_FLOOR) {
+                    val darkCutoff = minOf(BORDER_DARK_CEILING, paper - 50f)
+                    var hitCols = 0
+                    for (x in colLeft until colRight) {
+                        var hit = false
+                        for (y in bandTop until bandBottom) {
+                            if (Colors.luminance(image.get(x, y)) < darkCutoff) {
+                                hit = true
+                                break
+                            }
+                        }
+                        if (hit) hitCols++
+                    }
+                    if (hitCols >= maxOf(8, (colSpan * 0.50f).roundToInt())) return true
+                }
+            }
+        }
+
+        // 3) Parallel rays between centers: a continuous dark ridge crossing bright paper at a
+        // consistent mid-corridor distance across all 5 parallel rays separates two boxes even when
+        // they sit diagonally and overlap slightly in both axes.
+        val dx = (b.centerX - a.centerX).toDouble()
+        val dy = (b.centerY - a.centerY).toDouble()
+        val length = hypot(dx, dy)
+        if (length >= maxOf(14.0, lineHeight * 0.9)) {
+            val nx = -dy / length
+            val ny = dx / length
+            val steps = (length * 2.0).roundToInt().coerceIn(12, 512)
+            val firstT = IntArray(5) { -1 }
+            var rayHits = 0
+            for ((rayIdx, offset) in intArrayOf(-6, -3, 0, 3, 6).withIndex()) {
+                val sx = a.centerX + nx * offset
+                val sy = a.centerY + ny * offset
+                val ex = b.centerX + nx * offset
+                val ey = b.centerY + ny * offset
+                var maxLum = 0f
+                var minLum = 255f
+                var darkStep = -1
+                val fromStep = (steps * 0.08).roundToInt().coerceAtLeast(1)
+                val toStep = (steps * 0.92).roundToInt().coerceAtMost(steps - 1)
+                for (step in fromStep..toStep) {
+                    val t = step.toDouble() / steps.toDouble()
+                    val px = (sx + (ex - sx) * t).roundToInt()
+                    val py = (sy + (ey - sy) * t).roundToInt()
+                    if (px !in 0 until image.width || py !in 0 until image.height) continue
+                    // Only inspect the corridor strictly outside both glyph boxes so dark letter
+                    // strokes inside [a] or [b] are never mistaken for a separating wall.
+                    if (a.contains(px, py) || b.contains(px, py)) continue
+                    val lum = Colors.luminance(image.get(px, py))
+                    if (lum > maxLum) maxLum = lum
+                    if (lum < minLum) {
+                        minLum = lum
+                        darkStep = step
+                    }
+                }
+                if (maxLum >= 175f && minLum < BORDER_DARK_CEILING && maxLum - minLum >= 60f) {
+                    firstT[rayIdx] = darkStep
+                    rayHits++
+                }
+            }
+            if (rayHits >= 4) {
+                val valid = firstT.filter { it >= 0 }
+                if (valid.max() - valid.min() <= maxOf(6, (steps * 0.16).roundToInt())) return true
+            }
+        }
+        return false
     }
 
     private fun localBackgroundLuminance(image: ArgbImage, box: RectI): Float? {

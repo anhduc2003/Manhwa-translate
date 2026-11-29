@@ -242,4 +242,48 @@ class RegionSplitterTest {
         val split = RegionSplitter.split(image, listOf(merged))
         assertEquals(2, split.size, "1px grey oval touching dark panel should split outer note: $split")
     }
+
+    @Test
+    fun `horizontal and diagonal ridge separates bubble from outer note even when border touches complex dark artwork`() {
+        val image = page(600, 500)
+        // Paint messy dark artwork (many runs per row) connected straight into the bottom of a speech bubble!
+        for (y in 240 until 450) {
+            for (x in 150 until 480) {
+                if ((x + y) % 5 < 2) image.set(x, y, ink)
+            }
+        }
+        // Clear white interior for bubble on top-left and light grey wall behind outer note on bottom-right.
+        for (y in 120 until 290) {
+            for (x in 100 until 320) {
+                val d = kotlin.math.hypot((x - 210) / 110.0, (y - 205) / 85.0)
+                if (d < 0.96) image.set(x, y, paper)
+                else if (d <= 1.03) image.set(x, y, ink)
+            }
+        }
+        val boxInner = RectI(135, 190, 285, 225)
+        val boxOuter = RectI(322, 200, 440, 232)
+        assertEquals(true, BubbleBoundary.separated(image, boxInner, boxOuter, 25))
+    }
+
+    @Test
+    fun `tightly stacked bold lines inside one white bubble are never falsely split`() {
+        val image = page(500, 400)
+        // Paint thick horizontal ink bars filling the bottoms/tops of two normal lines inside one bubble.
+        for (y in 120 until 148) {
+            for (x in 120 until 320 step 8) {
+                for (dx in 0 until 5) image.set(x + dx, y, ink)
+            }
+        }
+        for (y in 154 until 182) {
+            for (x in 120 until 320 step 8) {
+                for (dx in 0 until 5) image.set(x + dx, y, ink)
+            }
+        }
+        val stacked = region(
+            line(120, 120, 320, 148, "THAT WAS"),
+            line(120, 154, 320, 182, "INSANE, WASN'T"),
+        )
+        val split = RegionSplitter.split(image, listOf(stacked))
+        assertEquals(1, split.size, "normal lines inside one white bubble must stay together")
+    }
 }

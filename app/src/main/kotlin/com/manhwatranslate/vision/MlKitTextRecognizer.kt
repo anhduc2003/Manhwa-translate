@@ -17,6 +17,7 @@ import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.scan.BubbleBoundary
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.OcrGeometry
+import com.manhwatranslate.core.scan.RegionSplitter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -69,7 +70,7 @@ class MlKitTextRecognizer : TileRecognizer {
                     }
                 }.awaitAll()
             }
-            val mapped = perModel.map { model -> model.map { it.movedToPage(scale, tile) } }
+            val mapped = perModel.map { model -> model.map { it.translatedToPage(tile) } }
             if (models.size == 1) mapped.first() else merge(mapped)
         } finally {
             bitmap.recycle()
@@ -98,10 +99,8 @@ class MlKitTextRecognizer : TileRecognizer {
         const val RECOGNIZE_PIXEL_BUDGET = 3_400_000f
     }
 
-    private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {
-        fun toPage(box: RectI) = OcrGeometry.toPage(box, scale, tile.rect.left, tile.rect.top)
-        return copy(box = toPage(box), lines = lines.map { it.copy(box = toPage(it.box)) })
-    }
+    private fun TextRegion.translatedToPage(tile: ImageTile): TextRegion =
+        translated(tile.rect.left, tile.rect.top)
 
     private suspend fun recognizeWith(
         script: SourceScript,
@@ -117,22 +116,29 @@ class MlKitTextRecognizer : TileRecognizer {
             val lines = block.lines.flatMap { splitLineByElements(it, tile, scale) }
                 .filter { it.text.isNotBlank() }
             if (lines.isEmpty()) continue
-            val box = lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }
-            regions += TextRegion(
+            // Convert lines directly into tile-local pixels so RegionSplitter can split any
+            // ML Kit block that merged inner bubble dialogue with adjacent outer handwriting.
+            val tileLines = lines.map { line ->
+                line.copy(box = OcrGeometry.toPage(line.box, scale, 0, 0))
+            }
+            val tileBox = tileLines.map { it.box }.reduce { acc, rect -> acc.union(rect) }
+            val rawRegion = TextRegion(
                 id = index,
-                box = box,
-                lines = lines,
-                text = lines.joinToString(" ") { it.text },
+                box = tileBox,
+                lines = tileLines,
+                text = tileLines.joinToString(" ") { it.text },
                 script = script,
                 confidence = null,
             )
+            regions += RegionSplitter.split(tile.image, listOf(rawRegion))
         }
-        return regions
+        return regions.mapIndexed { idx, region -> region.copy(id = idx) }
     }
 
     /**
      * Splits a single ML Kit [Text.Line] at word (`element`) boundaries when an adjacent outer note
-     * sitting near the same Y baseline was fused into the line across a bubble border or wide gap.
+     * sitting near the same Y baseline was fused into the line across a bubble border, wide gap,
+     * or sudden height/style discontinuity.
      */
     private fun splitLineByElements(
         line: Text.Line,
@@ -154,11 +160,13 @@ class MlKitTextRecognizer : TileRecognizer {
             val prevTile = OcrGeometry.toPage(RectI(prevRect.left, prevRect.top, prevRect.right, prevRect.bottom), scale, 0, 0)
             val currTile = OcrGeometry.toPage(RectI(currRect.left, currRect.top, currRect.right, currRect.bottom), scale, 0, 0)
             val lh = maxOf(prevTile.height, currTile.height, 10)
+            val minH = minOf(prevTile.height, currTile.height).coerceAtLeast(1)
             val gapX = currTile.left - prevTile.right
-            val shiftedY = kotlin.math.abs(currTile.centerY - prevTile.centerY) > lh * 0.85f
-            val wideGap = gapX > maxOf((lh * 1.5f).toInt(), 20)
+            val shiftedY = kotlin.math.abs(currTile.centerY - prevTile.centerY) > lh * 0.75f
+            val wideGap = gapX > maxOf((lh * 1.35f).toInt(), 18)
+            val styleJump = minH <= lh * 0.62f && gapX >= lh * 0.45f
             val wallBetween = BubbleBoundary.separated(tile.image, prevTile, currTile, lh)
-            if (wideGap || shiftedY || wallBetween) {
+            if (wideGap || shiftedY || styleJump || wallBetween) {
                 chunks += current
                 current = arrayListOf(curr)
             } else {
