@@ -237,6 +237,70 @@ class TextMaskBuilderTest {
         }
     }
 
+    /**
+     * A bubble outline that runs beside the lettering, the way dialogue sits in a tight bubble. The
+     * line boxes widened for the aggressive retry reach over to the outline, which seeds it as
+     * lettering: a thin stroke, thinner than a glyph, that barely enters the padded boxes at its
+     * ends. Masking it paints the outline with the bubble's paper and leaves a broken border.
+     */
+    @Test
+    fun `an outline running beside the lettering survives the widened boxes`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(250, 250, 250))
+        // A dark ellipse ring whose inner edge passes 9px from the lettering.
+        for (y in 40 until 160) {
+            for (x in 40 until 260) {
+                val dx = (x - 150) / 105f
+                val dy = (y - 100) / 55f
+                val r = dx * dx + dy * dy
+                if (r in 0.88f..1.0f) image.set(x, y, Colors.opaque(24, 24, 28))
+            }
+        }
+        val text = RectI(60, 84, 240, 116)
+        paintBlock(image, text, Colors.opaque(16, 16, 16))
+        val box = RectI(56, 80, 244, 120)
+        val region = TextRegion(0, box, listOf(TextLine(text, "touching")), "touching")
+
+        val widened = TextMaskBuilder.Options(linePadding = 5, dilation = 4)
+        val mask = requireNotNull(builder.build(image, region, widened))
+
+        assertTrue(mask.at(100 - mask.left, 100 - mask.top), "the lettering itself must be erased")
+        assertFalse(
+            mask.at(48 - mask.left, 100 - mask.top),
+            "the outline beside the lettering must survive the erase",
+        )
+        assertFalse(
+            mask.at(252 - mask.left, 100 - mask.top),
+            "the far side of the outline must survive the erase",
+        )
+    }
+
+    /** The same outline when the box OCR reported already touches it: no widening needed. */
+    @Test
+    fun `an outline the box itself touches is not taken for lettering`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(250, 250, 250))
+        for (y in 40 until 160) {
+            for (x in 40 until 260) {
+                val dx = (x - 150) / 105f
+                val dy = (y - 100) / 55f
+                val r = dx * dx + dy * dy
+                if (r in 0.88f..1.0f) image.set(x, y, Colors.opaque(24, 24, 28))
+            }
+        }
+        val text = RectI(60, 84, 240, 116)
+        paintBlock(image, text, Colors.opaque(16, 16, 16))
+        // The box reaches one pixel past the outline's inner edge.
+        val box = RectI(52, 80, 244, 120)
+        val region = TextRegion(0, box, listOf(TextLine(text, "touching")), "touching")
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(mask.at(100 - mask.left, 100 - mask.top), "the lettering itself must be erased")
+        assertFalse(
+            mask.at(48 - mask.left, 100 - mask.top),
+            "the outline the box touches must survive the erase",
+        )
+    }
+
     @Test
     fun `artwork in the margin is not swallowed by the mask`() {
         val image = page()
