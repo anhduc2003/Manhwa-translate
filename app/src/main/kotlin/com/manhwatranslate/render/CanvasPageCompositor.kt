@@ -7,6 +7,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.model.PlateShape
 import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
@@ -63,17 +64,19 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             paint.isAntiAlias = true
             paint.style = Paint.Style.FILL
             paint.color = item.plateColorArgb
-            val pad = maxOf(4f, layout.padding)
-            val corner = minOf(layout.box.width, layout.box.height) * 0.22f
-            canvas.drawRoundRect(
-                layout.box.left - pad * 0.4f,
-                layout.box.top - pad * 0.4f,
-                layout.box.right + pad * 0.4f,
-                layout.box.bottom + pad * 0.4f,
-                corner,
-                corner,
-                paint,
-            )
+            val pad = if (item.platePaddingPx > 0f) item.platePaddingPx else maxOf(4f, layout.padding) * 0.4f
+            val l = layout.box.left - pad
+            val t = layout.box.top - pad
+            val r = layout.box.right + pad
+            val b = layout.box.bottom + pad
+            when (item.plateShape) {
+                PlateShape.RECTANGLE -> canvas.drawRect(l, t, r, b, paint)
+                PlateShape.OVAL -> canvas.drawOval(l, t, r, b, paint)
+                PlateShape.ROUNDED -> {
+                    val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+                    canvas.drawRoundRect(l, t, r, b, corner, corner, paint)
+                }
+            }
         }
         paint.reset()
         paint.isAntiAlias = true
@@ -113,10 +116,10 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         } else {
             palette.shadow
         }
-        val shadowRadius = (measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
-            .coerceAtMost(layout.textSizePx * 0.35f)
-        val shadowDx = measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
-        val shadowDy = measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
+        val shadowRadius = (item.shadowSpreadPx ?: measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
+            .coerceAtMost(layout.textSizePx * 0.6f)
+        val shadowDx = item.shadowOffsetX ?: measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
+        val shadowDy = item.shadowOffsetY ?: measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)

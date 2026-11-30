@@ -56,10 +56,15 @@ data class RenderItem(
     val sourceTextSizePx: Float = 0f,
     /** Rotation each line adds on top of [rotationDegrees], measured from its own source line. */
     val lineRotationsDegrees: List<Float> = emptyList(),
-    /** Optional rounded backdrop plate ARGB behind the text block (0 = none). */
+    /** Optional backdrop plate ARGB behind the text block (0 = none). */
     val plateColorArgb: Int = 0,
+    val plateShape: com.manhwatranslate.core.model.PlateShape = com.manhwatranslate.core.model.PlateShape.ROUNDED,
+    val platePaddingPx: Float = 0f,
     /** True when [strokeWidthFactor] was explicitly chosen (so 0f disables stroke instead of using style default). */
     val explicitStrokeWidth: Boolean = false,
+    val shadowOffsetX: Float? = null,
+    val shadowOffsetY: Float? = null,
+    val shadowSpreadPx: Float? = null,
 )
 
 /**

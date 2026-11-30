@@ -32,11 +32,58 @@ import org.junit.jupiter.api.Test
 class EditorCanvasCoreTest {
 
     @Test
-    fun `registry exposes exactly 50 unique numbered editor tools across 6 categories`() {
-        assertEquals(50, EditorTool.entries.size)
-        assertEquals((1..50).toList(), EditorTool.entries.map { it.number })
-        assertEquals(6, ToolCategory.entries.size)
+    fun `registry exposes exactly 150 unique numbered editor tools across 10 categories`() {
+        assertEquals(150, EditorTool.entries.size)
+        assertEquals((1..150).toList(), EditorTool.entries.map { it.number })
+        assertEquals(10, ToolCategory.entries.size)
         assertTrue(EditorTool.entries.all { it.title.isNotBlank() && it.shortLabel.isNotBlank() && it.description.isNotBlank() })
+    }
+
+    @Test
+    fun `extended text and layout operations transform Vietnamese manhwa dialogue cleanly`() {
+        assertEquals("Thần Kiếm Vô Song", TextEditOperations.toTitleCase("thần kiếm vô song"))
+        assertEquals("— Chào anh\n— Em đây", TextEditOperations.insertDialogueDash("Chào anh\n— Em đây"))
+        assertEquals("Cái gì…", TextEditOperations.cycleEndingPunctuation("Cái gì."))
+        assertEquals("Cái gì!", TextEditOperations.cycleEndingPunctuation("Cái gì…"))
+        assertEquals("「Nghĩ thầm」", TextEditOperations.wrapWithBrackets("Nghĩ thầm", "「", "」"))
+        assertEquals("Nghĩ thầm", TextEditOperations.wrapWithBrackets("「Nghĩ thầm」", "「", "」"))
+        assertEquals(
+            "Tớ sẽ đi với Cậu ngay",
+            TextEditOperations.applyPronounPairs("Tôi sẽ đi với Bạn ngay", listOf("tôi" to "tớ", "bạn" to "cậu")),
+        )
+        val wrapped2 = TextEditOperations.wrapBalancedLines("Đây là một câu thoại khá dài cần chia đều", 2)
+        assertEquals(2, wrapped2.split('\n').size)
+        val wrapped3 = TextEditOperations.wrapBalancedLines("Đây là một câu thoại khá dài cần chia làm ba dòng", 3)
+        assertEquals(3, wrapped3.split('\n').size)
+        assertEquals("Một hai ba", TextEditOperations.joinSingleLine("Một\nhai\n  ba"))
+    }
+
+    @Test
+    fun `extended retouch and image FX tools modify and undo cleanly`() {
+        val white = Colors.opaque(255, 255, 255)
+        val dark = Colors.opaque(30, 30, 30)
+        val img = ArgbImage.filled(100, 100, white)
+        val src = ArgbImage.filled(100, 100, dark)
+
+        // Flood fill & restore rect
+        assertNotNull(CanvasRetouch.drawBoxClean(img, RectI(10, 10, 60, 60), rounded = true))
+        assertNotNull(CanvasRetouch.floodFillBucket(img, 30, 30, Colors.opaque(200, 220, 255)))
+        assertEquals(Colors.opaque(200, 220, 255), img.get(30, 30))
+        assertNotNull(CanvasRetouch.drawSpeechTail(img, PointF2(40f, 60f), PointF2(70f, 90f)))
+        assertNotNull(CanvasRetouch.pixelateStroke(img, listOf(PointF2(30f, 30f)), 10f))
+        assertNotNull(CanvasRetouch.toneBrushStroke(img, listOf(PointF2(30f, 30f)), 8f, delta = -20))
+        assertNotNull(CanvasRetouch.adjustBrightness(img, RectI(10, 10, 50, 50), 10))
+        assertNotNull(CanvasRetouch.adjustContrast(img, RectI(10, 10, 50, 50), 1.2f))
+        assertNotNull(CanvasRetouch.sharpen(img, RectI(10, 10, 50, 50)))
+        assertNotNull(CanvasRetouch.denoise(img, RectI(10, 10, 50, 50)))
+        assertNotNull(CanvasRetouch.toGrayscale(img, RectI(10, 10, 50, 50)))
+        assertNotNull(CanvasRetouch.toSepia(img, RectI(10, 10, 50, 50)))
+        assertNotNull(CanvasRetouch.invertColors(img, RectI(10, 10, 50, 50)))
+
+        // Restore region to original source pixels
+        val restorePatch = CanvasRetouch.restoreRectFromSource(img, src, RectI(20, 20, 40, 40), paddingPx = 2)
+        assertNotNull(restorePatch)
+        assertEquals(dark, img.get(30, 30))
     }
 
     @Test

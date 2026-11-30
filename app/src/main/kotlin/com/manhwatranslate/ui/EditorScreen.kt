@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -49,16 +48,24 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Redo
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -81,6 +88,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -104,6 +112,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.edit.EditorTool
 import com.manhwatranslate.core.edit.PointF2
+import com.manhwatranslate.core.edit.ToolCategory
 import com.manhwatranslate.core.edit.ToolInteractionMode
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.model.TextRegion
@@ -114,6 +123,7 @@ import com.manhwatranslate.ui.editor.CategoryToolStrip
 import com.manhwatranslate.ui.editor.FindReplaceDialog
 import com.manhwatranslate.ui.editor.ToolCategoryBar
 import com.manhwatranslate.ui.editor.ToolControlContent
+import com.manhwatranslate.ui.editor.TranslatorNoteDialog
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import kotlin.math.abs
@@ -143,6 +153,7 @@ fun EditorScreen(
             when (event) {
                 is EditorEvent.Message -> snackbar.showSnackbar(event.text)
                 is EditorEvent.Share -> context.startActivity(event.intent)
+                is EditorEvent.NavigateToPage -> onNavigateToPage(event.pageId)
                 EditorEvent.Closed -> onBack()
             }
         }
@@ -196,7 +207,7 @@ internal fun EditorContent(
                 subtitle = page?.let {
                     listOfNotNull(
                         "${it.regions.size} vùng",
-                        state.activeTool.shortLabel,
+                        "#${state.activeTool.number} ${state.activeTool.shortLabel}",
                         state.faceLabel.takeIf { label -> label.isNotBlank() },
                     ).joinToString(" · ")
                 },
@@ -224,7 +235,7 @@ internal fun EditorContent(
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("Tất cả 50 công cụ") },
+                                text = { Text("Tất cả ${EditorTool.entries.size} công cụ") },
                                 leadingIcon = { Icon(Icons.Outlined.Apps, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
@@ -277,6 +288,14 @@ internal fun EditorContent(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Lưu ảnh nền sạch (Raw Clean)") },
+                                leadingIcon = { Icon(Icons.Outlined.SaveAlt, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.saveToGallery(cleanedOnly = true)
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Chia sẻ") },
                                 leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                                 onClick = {
@@ -310,21 +329,24 @@ internal fun EditorContent(
                 .padding(padding),
         ) {
             val bitmap = state.image
-            if (bitmap != null) {
+            if (bitmap != null && page != null) {
                 InteractiveCanvasViewport(
+                    pageId = page.id,
                     bitmap = bitmap,
-                    regions = page?.regions.orEmpty(),
+                    regions = page.regions,
                     selectedRegionId = state.selectedRegionId,
-                    showBoxes = state.showBoxes && !state.showOriginal,
+                    showBoxes = state.showBoxes && !state.showOriginal && !state.peekCleanedOnly,
                     showGrid = state.showGrid,
+                    lockSingleFingerPan = state.lockSingleFingerPan,
                     activeTool = state.activeTool,
                     brushSizePx = state.brushSizePx,
                     brushColorArgb = state.brushColorArgb,
                     cloneAnchor = state.cloneAnchor,
-                    fitZoomNonce = state.fitZoomNonce,
+                    zoomCommand = state.zoomCommand,
                     onSelectRegion = { viewModel.selectRegion(it) },
                     onMoveRegion = { dx, dy -> viewModel.moveSelectedRegionBy(dx, dy) },
                     onResizeRegion = { box -> viewModel.resizeSelectedRegion(box) },
+                    onDragLine = { start, end -> viewModel.applyRetouchLine(start, end) },
                     onDragRect = { rect ->
                         when (state.activeTool) {
                             EditorTool.ADD_TEXT_BOX -> viewModel.addManualTextBox(rect)
@@ -332,20 +354,123 @@ internal fun EditorContent(
                                 viewModel.activateTool(EditorTool.SELECT_MOVE)
                                 viewModel.readArea(rect)
                             }
-                            EditorTool.FILL_RECT, EditorTool.DRAW_BUBBLE_OVAL -> viewModel.applyRetouchRect(rect)
+                            EditorTool.FILL_RECT,
+                            EditorTool.DRAW_BUBBLE_OVAL,
+                            EditorTool.DRAW_RECT_BOX_CLEAN,
+                            EditorTool.DRAW_ROUNDED_BOX_CLEAN,
+                            EditorTool.CLEAN_RESIDUAL_INK_RECT,
+                            EditorTool.RESTORE_RECT_ORIGINAL -> viewModel.applyRetouchRect(rect)
                             else -> Unit
                         }
                     },
                     onBrushStroke = { points -> viewModel.applyRetouchStroke(points) },
                     onSetCloneAnchor = { pt -> viewModel.setCloneAnchor(pt) },
-                    onPickColor = { x, y -> viewModel.pickColorFromCanvas(x, y) },
+                    onTapPointTool = { x, y -> viewModel.handleCanvasTapEyedropperOrBucket(x, y) },
                 )
             }
+
             if (state.loading) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             }
+
+            // Floating compact Zoom & Canvas Expand HUD (top-right)
+            if (!state.loading && page != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.activateTool(EditorTool.ZOOM_OUT) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.ZoomOut, contentDescription = "Thu nhỏ", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.activateTool(EditorTool.ZOOM_IN) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.ZoomIn, contentDescription = "Phóng to", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.requestFitZoom() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.ZoomOutMap, contentDescription = "Vừa màn hình", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.toggleDockCollapsed() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                if (state.dockCollapsed) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                                contentDescription = if (state.dockCollapsed) "Mở thanh công cụ" else "Rộng vùng Canvas",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating quick pill when a region is selected (fast 1-tap restore/edit/delete without opening full dock)
+            val selRegion = state.selectedRegion
+            if (selRegion != null && !state.showOriginal) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = if (groupPages.size > 1) 52.dp else 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = {
+                                viewModel.activateTool(EditorTool.EDIT_TEXT)
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = "Sửa chữ", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.restoreSelectedRegionToOriginal() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Restore,
+                                contentDescription = "Khôi phục vùng gốc",
+                                modifier = Modifier.size(17.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.activateTool(EditorTool.ZOOM_TO_SELECTED) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.ZoomIn, contentDescription = "Zoom vào khung", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.deleteSelected() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Xóa khung", modifier = Modifier.size(17.dp))
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(
                 visible = groupPages.size > 1 && currentIndex >= 0,
                 enter = fadeIn(tween(Motion.Panel, easing = Motion.Standard)) +
@@ -354,7 +479,7 @@ internal fun EditorContent(
                     slideOutVertically(tween(Motion.Panel, easing = Motion.Emphasized)) { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 10.dp),
+                    .padding(bottom = 8.dp),
             ) {
                 PageSwitcher(
                     index = currentIndex.coerceAtLeast(0),
@@ -367,6 +492,7 @@ internal fun EditorContent(
                     } else null,
                 )
             }
+
             AnimatedVisibility(
                 visible = state.busy,
                 enter = fadeIn() + slideInVertically { -it / 3 },
@@ -394,13 +520,15 @@ internal fun EditorContent(
                     }
                 }
             }
+
             state.message?.let { message ->
                 LaunchedEffect(message) {
                     snackbar.showSnackbar(message)
                     viewModel.consumeMessage()
                 }
             }
-            if (state.showOriginal) {
+
+            if (state.showOriginal || state.peekCleanedOnly) {
                 Surface(
                     shape = CircleShape,
                     color = accents.selection.copy(alpha = 0.92f),
@@ -409,7 +537,7 @@ internal fun EditorContent(
                         .padding(12.dp),
                 ) {
                     Text(
-                        text = "Bản gốc",
+                        text = if (state.showOriginal) "Bản gốc" else "Nền đã tẩy",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.Black.copy(alpha = 0.85f),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -437,33 +565,47 @@ internal fun EditorContent(
             onDismiss = { viewModel.setFindReplaceVisible(false) },
         )
     }
+
+    if (state.showNoteDialog) {
+        TranslatorNoteDialog(
+            note = state.editingNote,
+            onNoteChange = { viewModel.updateEditingNote(it) },
+            onSave = { viewModel.saveSelectedNote() },
+            onDismiss = { viewModel.setNoteDialogVisible(false) },
+        )
+    }
 }
 
 private enum class DragCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
 @Composable
 private fun InteractiveCanvasViewport(
+    pageId: String,
     bitmap: ImageBitmap,
     regions: List<TextRegion>,
     selectedRegionId: Int?,
     showBoxes: Boolean,
     showGrid: Boolean,
+    lockSingleFingerPan: Boolean,
     activeTool: EditorTool,
     brushSizePx: Float,
     brushColorArgb: Int,
     cloneAnchor: PointF2?,
-    fitZoomNonce: Int,
+    zoomCommand: ZoomCommand?,
     onSelectRegion: (Int?) -> Unit,
     onMoveRegion: (Int, Int) -> Unit,
     onResizeRegion: (RectI) -> Unit,
+    onDragLine: (PointF2, PointF2) -> Unit,
     onDragRect: (RectI) -> Unit,
     onBrushStroke: (List<PointF2>) -> Unit,
     onSetCloneAnchor: (PointF2) -> Unit,
-    onPickColor: (Int, Int) -> Unit,
+    onTapPointTool: (Int, Int) -> Unit,
 ) {
     var canvasSize by remember { mutableStateOf(Size.Zero) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var lastCanvasSize by remember(pageId) { mutableStateOf(Size.Zero) }
+    var viewportInitialized by remember(pageId) { mutableStateOf(false) }
+    var scale by remember(pageId) { mutableFloatStateOf(1f) }
+    var offset by remember(pageId) { mutableStateOf(Offset.Zero) }
 
     var previewRectStart by remember { mutableStateOf<Offset?>(null) }
     var previewRectEnd by remember { mutableStateOf<Offset?>(null) }
@@ -476,8 +618,9 @@ private fun InteractiveCanvasViewport(
     val currentSelectedId by rememberUpdatedState(selectedRegionId)
     val currentTool by rememberUpdatedState(activeTool)
     val currentCloneAnchor by rememberUpdatedState(cloneAnchor)
+    val currentLockPan by rememberUpdatedState(lockSingleFingerPan)
 
-    val fitScale = remember(canvasSize, bitmap) {
+    val fitScale = remember(canvasSize, bitmap.width, bitmap.height) {
         if (canvasSize.width <= 0f || canvasSize.height <= 0f) 1f
         else min(
             canvasSize.width / bitmap.width.toFloat(),
@@ -485,13 +628,76 @@ private fun InteractiveCanvasViewport(
         )
     }
 
-    LaunchedEffect(canvasSize, bitmap.width, bitmap.height, fitZoomNonce) {
-        if (canvasSize.width > 0f && canvasSize.height > 0f) {
+    // Initialize viewport once per page, and when dock height changes preserve current zoom & visual center!
+    LaunchedEffect(pageId, canvasSize, bitmap.width, bitmap.height) {
+        if (canvasSize.width <= 0f || canvasSize.height <= 0f) return@LaunchedEffect
+        if (!viewportInitialized) {
             scale = fitScale
             offset = Offset(
                 (canvasSize.width - bitmap.width * fitScale) / 2f,
                 (canvasSize.height - bitmap.height * fitScale) / 2f,
             )
+            viewportInitialized = true
+            lastCanvasSize = canvasSize
+        } else if (lastCanvasSize != canvasSize && lastCanvasSize.width > 0f && lastCanvasSize.height > 0f) {
+            // Keep what the user is zoomed on centered when bottom dock expands/collapses
+            offset += Offset(
+                (canvasSize.width - lastCanvasSize.width) / 2f,
+                (canvasSize.height - lastCanvasSize.height) / 2f,
+            )
+            lastCanvasSize = canvasSize
+        }
+    }
+
+    // Explicit zoom commands (#121..#126)
+    LaunchedEffect(zoomCommand?.nonce) {
+        val cmd = zoomCommand ?: return@LaunchedEffect
+        if (canvasSize.width <= 0f || canvasSize.height <= 0f) return@LaunchedEffect
+        val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
+        when (cmd.action) {
+            ZoomAction.FIT -> {
+                scale = fitScale
+                offset = Offset(
+                    (canvasSize.width - bitmap.width * fitScale) / 2f,
+                    (canvasSize.height - bitmap.height * fitScale) / 2f,
+                )
+            }
+            ZoomAction.ZOOM_IN -> {
+                val next = (scale * 1.35f).coerceIn(fitScale * 0.6f, max(fitScale * 14f, 6f))
+                val factor = next / scale
+                offset = (offset - center) * factor + center
+                scale = next
+            }
+            ZoomAction.ZOOM_OUT -> {
+                val next = (scale * 0.74f).coerceIn(fitScale * 0.6f, max(fitScale * 14f, 6f))
+                val factor = next / scale
+                offset = (offset - center) * factor + center
+                scale = next
+            }
+            ZoomAction.ZOOM_100 -> {
+                val next = 1f.coerceIn(fitScale * 0.6f, max(fitScale * 14f, 6f))
+                val factor = next / scale
+                offset = (offset - center) * factor + center
+                scale = next
+            }
+            ZoomAction.ZOOM_200 -> {
+                val next = 2f.coerceIn(fitScale * 0.6f, max(fitScale * 14f, 6f))
+                val factor = next / scale
+                offset = (offset - center) * factor + center
+                scale = next
+            }
+            ZoomAction.ZOOM_TO_SELECTED -> {
+                val sel = currentRegions.firstOrNull { it.id == currentSelectedId } ?: return@LaunchedEffect
+                val targetScale = min(
+                    canvasSize.width / (sel.box.width * 1.8f).coerceAtLeast(80f),
+                    canvasSize.height / (sel.box.height * 2.2f).coerceAtLeast(80f),
+                ).coerceIn(fitScale, max(fitScale * 14f, 6f))
+                scale = targetScale
+                offset = Offset(
+                    center.x - sel.box.centerX * targetScale,
+                    center.y - sel.box.centerY * targetScale,
+                )
+            }
         }
     }
 
@@ -512,15 +718,17 @@ private fun InteractiveCanvasViewport(
             ?.first
     }
 
+    val isSegmentTool = activeTool == EditorTool.LINE_BRUSH || activeTool == EditorTool.DRAW_SPEECH_TAIL
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .onSizeChanged { canvasSize = Size(it.width.toFloat(), it.height.toFloat()) }
-            .pointerInput(fitScale) {
+            .pointerInput(pageId) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
-                    val mode = currentTool.interactionMode
+                    val mode = if (currentLockPan) ToolInteractionMode.INSTANT_OR_PANEL else currentTool.interactionMode
                     val startImg = screenToImage(firstDown.position)
                     val selected = currentRegions.firstOrNull { it.id == currentSelectedId }
                     val locked = selected?.styleOverride?.locked == true
@@ -562,7 +770,8 @@ private fun InteractiveCanvasViewport(
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = false)
-                            val newScale = (scale * zoomChange).coerceIn(fitScale * 0.8f, fitScale * 10f)
+                            val maxZoom = max(fitScale * 14f, 6f)
+                            val newScale = (scale * zoomChange).coerceIn(fitScale * 0.6f, maxZoom)
                             val factor = newScale / scale
                             offset = (offset - centroid) * factor + centroid + panChange
                             scale = newScale
@@ -587,21 +796,18 @@ private fun InteractiveCanvasViewport(
                                 previewRectEnd = curImg
                                 change.consume()
                             }
-                            ToolInteractionMode.EYEDROPPER -> {
-                                change.consume()
-                            }
+                            ToolInteractionMode.EYEDROPPER -> change.consume()
                             ToolInteractionMode.REGION_MANIPULATION -> {
                                 if (dragCorner != null && selected != null) {
                                     val b = selected.box
                                     val ix = curImg.x.roundToInt()
                                     val iy = curImg.y.roundToInt()
-                                    val candidate = when (dragCorner) {
+                                    previewResizeBox = when (dragCorner) {
                                         DragCorner.TOP_LEFT -> RectI(min(ix, b.right - 20), min(iy, b.bottom - 20), b.right, b.bottom)
                                         DragCorner.TOP_RIGHT -> RectI(b.left, min(iy, b.bottom - 20), max(ix, b.left + 20), b.bottom)
                                         DragCorner.BOTTOM_LEFT -> RectI(min(ix, b.right - 20), b.top, b.right, max(iy, b.top + 20))
                                         DragCorner.BOTTOM_RIGHT -> RectI(b.left, b.top, max(ix, b.left + 20), max(iy, b.top + 20))
                                     }
-                                    previewResizeBox = candidate
                                     change.consume()
                                 } else if (draggingMove) {
                                     previewMoveDelta = Offset(curImg.x - startImg.x, curImg.y - startImg.y)
@@ -637,14 +843,18 @@ private fun InteractiveCanvasViewport(
                                 previewRectStart = null
                                 previewRectEnd = null
                                 if (s != null && e != null && !wasTap) {
-                                    onDragRect(
-                                        RectI(
-                                            min(s.x, e.x).roundToInt(),
-                                            min(s.y, e.y).roundToInt(),
-                                            max(s.x, e.x).roundToInt(),
-                                            max(s.y, e.y).roundToInt(),
-                                        ),
-                                    )
+                                    if (currentTool == EditorTool.LINE_BRUSH || currentTool == EditorTool.DRAW_SPEECH_TAIL) {
+                                        onDragLine(PointF2(s.x, s.y), PointF2(e.x, e.y))
+                                    } else {
+                                        onDragRect(
+                                            RectI(
+                                                min(s.x, e.x).roundToInt(),
+                                                min(s.y, e.y).roundToInt(),
+                                                max(s.x, e.x).roundToInt(),
+                                                max(s.y, e.y).roundToInt(),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                             ToolInteractionMode.REGION_MANIPULATION, ToolInteractionMode.INSTANT_OR_PANEL -> {
@@ -655,7 +865,7 @@ private fun InteractiveCanvasViewport(
                                 when {
                                     resized != null -> onResizeRegion(resized)
                                     draggingMove && !wasTap -> onMoveRegion(moved.x.roundToInt(), moved.y.roundToInt())
-                                    wasTap -> {
+                                    wasTap && !currentLockPan -> {
                                         val hit = currentRegions.firstOrNull { region ->
                                             region.box.expanded(12).contains(startImg.x.roundToInt(), startImg.y.roundToInt())
                                         }
@@ -665,7 +875,7 @@ private fun InteractiveCanvasViewport(
                             }
                             ToolInteractionMode.EYEDROPPER -> {
                                 val pickImg = screenToImage(lastScreen)
-                                onPickColor(pickImg.x.roundToInt(), pickImg.y.roundToInt())
+                                onTapPointTool(pickImg.x.roundToInt(), pickImg.y.roundToInt())
                             }
                         }
                     }
@@ -739,9 +949,7 @@ private fun InteractiveCanvasViewport(
                             size = rectSize,
                             style = Stroke(
                                 width = if (selected) strokeWidth * 2 else strokeWidth,
-                                pathEffect = if (isHidden) {
-                                    PathEffect.dashPathEffect(floatArrayOf(10f / scale, 6f / scale))
-                                } else null,
+                                pathEffect = if (isHidden) PathEffect.dashPathEffect(floatArrayOf(10f / scale, 6f / scale)) else null,
                             ),
                         )
                         if (selected && !isLocked && activeTool.interactionMode == ToolInteractionMode.REGION_MANIPULATION) {
@@ -762,43 +970,51 @@ private fun InteractiveCanvasViewport(
                 val rs = previewRectStart
                 val re = previewRectEnd
                 if (rs != null && re != null) {
-                    val topLeft = Offset(min(rs.x, re.x), min(rs.y, re.y))
-                    val size = Size(abs(re.x - rs.x), abs(re.y - rs.y))
-                    if (activeTool == EditorTool.DRAW_BUBBLE_OVAL) {
-                        drawOval(Color.White.copy(alpha = 0.65f), topLeft = topLeft, size = size)
-                        drawOval(Color.Black, topLeft = topLeft, size = size, style = Stroke(width = max(2f, 3f / scale)))
-                    } else {
-                        drawRect(accents.selection.copy(alpha = 0.16f), topLeft = topLeft, size = size)
-                        drawRect(
-                            color = accents.selection,
-                            topLeft = topLeft,
-                            size = size,
-                            style = Stroke(width = max(1.8f, 2.5f / scale)),
+                    if (isSegmentTool) {
+                        drawLine(
+                            color = if (activeTool == EditorTool.LINE_BRUSH) Color(brushColorArgb) else Color.White,
+                            start = rs,
+                            end = re,
+                            strokeWidth = max(2f, brushSizePx / 4f),
+                            cap = StrokeCap.Round,
                         )
+                    } else {
+                        val topLeft = Offset(min(rs.x, re.x), min(rs.y, re.y))
+                        val size = Size(abs(re.x - rs.x), abs(re.y - rs.y))
+                        when (activeTool) {
+                            EditorTool.DRAW_BUBBLE_OVAL -> {
+                                drawOval(Color.White.copy(alpha = 0.65f), topLeft = topLeft, size = size)
+                                drawOval(Color.Black, topLeft = topLeft, size = size, style = Stroke(width = max(2f, 3f / scale)))
+                            }
+                            EditorTool.DRAW_ROUNDED_BOX_CLEAN -> {
+                                val r = min(size.width, size.height) * 0.2f
+                                drawRoundRect(Color.White.copy(alpha = 0.65f), topLeft, size, CornerRadius(r, r))
+                                drawRoundRect(Color.Black, topLeft, size, CornerRadius(r, r), style = Stroke(width = max(2f, 3f / scale)))
+                            }
+                            else -> {
+                                drawRect(accents.selection.copy(alpha = 0.16f), topLeft = topLeft, size = size)
+                                drawRect(accents.selection, topLeft = topLeft, size = size, style = Stroke(width = max(1.8f, 2.5f / scale)))
+                            }
+                        }
                     }
                 }
 
                 if (previewStroke.isNotEmpty()) {
                     val path = Path().apply {
                         moveTo(previewStroke.first().x, previewStroke.first().y)
-                        for (i in 1 until previewStroke.size) {
-                            lineTo(previewStroke[i].x, previewStroke[i].y)
-                        }
+                        for (i in 1 until previewStroke.size) lineTo(previewStroke[i].x, previewStroke[i].y)
                     }
                     val previewColor = when (activeTool) {
                         EditorTool.BRUSH_PAINT -> Color(brushColorArgb).copy(alpha = 0.7f)
                         EditorTool.SMART_INPAINT_BRUSH -> Color(0x88EC4899)
                         EditorTool.RESTORE_ORIGINAL_BRUSH -> Color(0x8822C55E)
+                        EditorTool.PIXELATE_BRUSH -> Color(0x88F59E0B)
                         else -> Color(0x8838BDF8)
                     }
                     drawPath(
                         path = path,
                         color = previewColor,
-                        style = Stroke(
-                            width = brushSizePx,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
+                        style = Stroke(width = brushSizePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                     val head = previewStroke.last()
                     drawCircle(
@@ -832,7 +1048,7 @@ private fun CanvasEditorDock(
     val accents = LocalAccents.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         border = BorderStroke(
             1.dp,
             Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)),
@@ -843,75 +1059,132 @@ private fun CanvasEditorDock(
                 .fillMaxWidth()
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(top = 10.dp, bottom = 10.dp)
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 8.dp)
                 .animateContentSize(tween(Motion.Panel, easing = Motion.Standard)),
         ) {
-            if (page.regions.isNotEmpty()) {
-                val chipListState = rememberLazyListState()
-                val selectedIndex = page.regions.indexOfFirst { it.id == state.selectedRegionId }
-                LaunchedEffect(selectedIndex) {
-                    if (selectedIndex >= 0) chipListState.animateScrollToItem(selectedIndex)
-                }
-                LazyRow(
-                    state = chipListState,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
+            // Compact header bar with Dock Collapse/Expand toggle for maximum Canvas comfort
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (state.dockCollapsed) 0.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    items(page.regions, key = { it.id }) { region ->
-                        val translation = page.translations.firstOrNull { it.regionId == region.id }
-                        val selected = region.id == state.selectedRegionId
-                        RegionChip(
-                            label = "#${region.id + 1}",
-                            text = translation?.translatedText.orEmpty().ifBlank { region.text },
-                            selected = selected,
-                            locked = region.styleOverride?.locked == true,
-                            hidden = region.styleOverride?.hidden == true,
-                            onClick = { viewModel.selectRegion(if (selected) null else region.id) },
-                        )
+                    Surface(
+                        onClick = { viewModel.setAllToolsSheetVisible(true) },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("${EditorTool.entries.size}", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "#${state.activeTool.number} ${state.activeTool.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.toggleDockCollapsed() },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        if (state.dockCollapsed) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (state.dockCollapsed) "Mở rộng bảng công cụ" else "Thu gọn bảng công cụ",
+                    )
                 }
             }
 
-            ToolCategoryBar(
-                activeCategory = state.activeCategory,
-                onSelectCategory = { viewModel.selectCategory(it) },
-                onOpenAllTools = { viewModel.setAllToolsSheetVisible(true) },
-            )
+            if (!state.dockCollapsed) {
+                if (page.regions.isNotEmpty()) {
+                    val chipListState = rememberLazyListState()
+                    val selectedIndex = page.regions.indexOfFirst { it.id == state.selectedRegionId }
+                    LaunchedEffect(selectedIndex) {
+                        if (selectedIndex >= 0) chipListState.animateScrollToItem(selectedIndex)
+                    }
+                    LazyRow(
+                        state = chipListState,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 6.dp),
+                    ) {
+                        items(page.regions, key = { it.id }) { region ->
+                            val translation = page.translations.firstOrNull { it.regionId == region.id }
+                            val selected = region.id == state.selectedRegionId
+                            RegionChip(
+                                label = "#${region.id + 1}",
+                                text = translation?.translatedText.orEmpty().ifBlank { region.text },
+                                selected = selected,
+                                locked = region.styleOverride?.locked == true,
+                                hidden = region.styleOverride?.hidden == true,
+                                onClick = { viewModel.selectRegion(if (selected) null else region.id) },
+                            )
+                        }
+                    }
+                }
 
-            CategoryToolStrip(
-                category = state.activeCategory,
-                activeTool = state.activeTool,
-                state = state,
-                onSelectTool = { viewModel.activateTool(it) },
-            )
+                ToolCategoryBar(
+                    activeCategory = state.activeCategory,
+                    onSelectCategory = { viewModel.selectCategory(it) },
+                    onOpenAllTools = { viewModel.setAllToolsSheetVisible(true) },
+                )
 
-            ToolControlContent(
-                page = page,
-                state = state,
-                onTextChange = { viewModel.updateEditingText(it) },
-                onInsertSymbol = { viewModel.insertSymbol(it) },
-                onApplyText = { viewModel.applyEdit() },
-                onRetranslate = { viewModel.retranslateSelected() },
-                onSetFont = { f, p -> viewModel.setSelectedFont(f, p) },
-                onSetFontSize = { viewModel.setSelectedFontSize(it) },
-                onSetLineSpacing = { viewModel.setSelectedLineSpacing(it) },
-                onSetLetterSpacing = { viewModel.setSelectedLetterSpacing(it) },
-                onSetRotation = { viewModel.setSelectedRotation(it) },
-                onSetTextColor = { viewModel.setSelectedTextColor(it) },
-                onSetStrokeColor = { viewModel.setSelectedStrokeColor(it) },
-                onSetStrokeWidth = { viewModel.setSelectedStrokeWidth(it) },
-                onSetShadow = { e, c -> viewModel.setSelectedShadow(e, c) },
-                onSetOpacity = { viewModel.setSelectedOpacity(it) },
-                onSetPlateBg = { viewModel.setSelectedPlateBackground(it) },
-                onSetEyedropperTarget = { viewModel.setEyedropperTarget(it) },
-                onCopyStyle = { viewModel.copySelectedStyle() },
-                onPasteStyle = { viewModel.pasteStyleToSelected() },
-                onApplyStyleAll = { viewModel.applySelectedStyleToAll() },
-                onSetBrushParams = { c, s, h, f -> viewModel.setBrushParams(c, s, h, f) },
-                onClearCloneAnchor = { viewModel.clearCloneAnchor() },
-                onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
-            )
+                CategoryToolStrip(
+                    category = state.activeCategory,
+                    activeTool = state.activeTool,
+                    state = state,
+                    onSelectTool = { viewModel.activateTool(it) },
+                )
+
+                ToolControlContent(
+                    page = page,
+                    state = state,
+                    onTextChange = { viewModel.updateEditingText(it) },
+                    onInsertSymbol = { viewModel.insertSymbol(it) },
+                    onApplyText = { viewModel.applyEdit() },
+                    onRetranslate = { viewModel.retranslateSelected() },
+                    onRestoreRegionOriginal = { viewModel.restoreSelectedRegionToOriginal() },
+                    onWrapBrackets = { op, cl -> viewModel.wrapSelectedWithBrackets(op, cl) },
+                    onApplyPronouns = { pairs, wholePage -> viewModel.applyPronounPairsToPageOrSelected(pairs, wholePage) },
+                    onSetNudgeStep = { viewModel.setNudgeStep(it) },
+                    onSetFontSizeStep = { viewModel.setFontSizeStep(it) },
+                    onSetFont = { f, p -> viewModel.setSelectedFont(f, p) },
+                    onSetWeight = { viewModel.setSelectedWeight(it) },
+                    onSetFontSize = { viewModel.setSelectedFontSize(it) },
+                    onSetLineSpacing = { viewModel.setSelectedLineSpacing(it) },
+                    onSetLetterSpacing = { viewModel.setSelectedLetterSpacing(it) },
+                    onSetRotation = { viewModel.setSelectedRotation(it) },
+                    onSetTextColor = { viewModel.setSelectedTextColor(it) },
+                    onSetStrokeColor = { viewModel.setSelectedStrokeColor(it) },
+                    onSetStrokeWidth = { viewModel.setSelectedStrokeWidth(it) },
+                    onSetShadow = { e, c -> viewModel.setSelectedShadow(e, c) },
+                    onSetShadowGeometry = { ox, oy, sp -> viewModel.setSelectedShadowGeometry(ox, oy, sp) },
+                    onSetOpacity = { viewModel.setSelectedOpacity(it) },
+                    onSetPlateBg = { viewModel.setSelectedPlateBackground(it) },
+                    onSetPlateStyle = { shape, pad -> viewModel.setSelectedPlateStyle(shape, pad) },
+                    onSetEyedropperTarget = { viewModel.setEyedropperTarget(it) },
+                    onCopyStyle = { viewModel.copySelectedStyle() },
+                    onPasteStyle = { viewModel.pasteStyleToSelected() },
+                    onApplyStyleAll = { viewModel.applySelectedStyleToAll() },
+                    onSetRetouchParams = { c, s, h, st, bw, tol, ms, fs, fx ->
+                        viewModel.setRetouchParams(c, s, h, st, bw, tol, ms, fs, fx)
+                    },
+                    onClearCloneAnchor = { viewModel.clearCloneAnchor() },
+                    onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
+                )
+            }
         }
     }
 }
@@ -975,7 +1248,7 @@ private fun RegionChip(
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (locked) {
@@ -995,7 +1268,7 @@ private fun RegionChip(
                     color = content.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp),
+                    modifier = Modifier.widthIn(max = 110.dp),
                 )
             }
         }

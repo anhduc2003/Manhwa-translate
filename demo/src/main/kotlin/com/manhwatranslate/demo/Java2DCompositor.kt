@@ -52,24 +52,26 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
         val layout = item.layout
         val style = item.style
         if (item.plateColorArgb != 0) {
-            val pad = maxOf(4f, layout.padding) * 0.4f
-            val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+            val pad = if (item.platePaddingPx > 0f) item.platePaddingPx else maxOf(4f, layout.padding) * 0.4f
+            val l = layout.box.left - pad
+            val t = layout.box.top - pad
+            val w = layout.box.width + pad * 2f
+            val h = layout.box.height + pad * 2f
             graphics.color = Color(
                 Colors.red(item.plateColorArgb),
                 Colors.green(item.plateColorArgb),
                 Colors.blue(item.plateColorArgb),
                 Colors.alpha(item.plateColorArgb),
             )
-            graphics.fill(
-                java.awt.geom.RoundRectangle2D.Float(
-                    layout.box.left - pad,
-                    layout.box.top - pad,
-                    layout.box.width + pad * 2f,
-                    layout.box.height + pad * 2f,
-                    corner,
-                    corner,
-                ),
-            )
+            val shape = when (item.plateShape) {
+                com.manhwatranslate.core.model.PlateShape.RECTANGLE -> java.awt.geom.Rectangle2D.Float(l, t, w, h)
+                com.manhwatranslate.core.model.PlateShape.OVAL -> java.awt.geom.Ellipse2D.Float(l, t, w, h)
+                com.manhwatranslate.core.model.PlateShape.ROUNDED -> {
+                    val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+                    java.awt.geom.RoundRectangle2D.Float(l, t, w, h, corner, corner)
+                }
+            }
+            graphics.fill(shape)
         }
         val font = measurer.font(layout.textSizePx, layout.font)
         val context = graphics.fontRenderContext
@@ -103,9 +105,9 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 Color(Colors.red(it), Colors.green(it), Colors.blue(it), Colors.alpha(it))
             }
         }
-        val shadowOffsetX = measuredShadow?.offsetX ?: 1.5f
-        val shadowOffsetY = measuredShadow?.offsetY ?: 2.0f
-        val shadowSpread = (measuredShadow?.spreadPx ?: 0f).coerceAtMost(layout.textSizePx * 0.35f)
+        val shadowOffsetX = item.shadowOffsetX ?: measuredShadow?.offsetX ?: 1.5f
+        val shadowOffsetY = item.shadowOffsetY ?: measuredShadow?.offsetY ?: 2.0f
+        val shadowSpread = (item.shadowSpreadPx ?: measuredShadow?.spreadPx ?: 0f).coerceAtMost(layout.textSizePx * 0.6f)
 
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue

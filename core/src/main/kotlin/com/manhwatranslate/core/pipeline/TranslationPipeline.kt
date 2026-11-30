@@ -1274,7 +1274,8 @@ class TranslationPipeline(
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
-        for (region in regions) {
+        val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
+        for (region in orderedRegions) {
             val override = region.styleOverride
             if (override?.hidden == true) continue
             val translation = byId[region.id]
@@ -1321,7 +1322,12 @@ class TranslationPipeline(
                 sourceTextSizePx = region.originalTextSizePx,
                 lineRotationsDegrees = sourceLineRotations(region.lineAnglesDegrees, layout.lines.size),
                 plateColorArgb = override?.backgroundColorArgb ?: 0,
+                plateShape = override?.plateShape ?: com.manhwatranslate.core.model.PlateShape.ROUNDED,
+                platePaddingPx = override?.platePaddingPx ?: 0f,
                 explicitStrokeWidth = override?.strokeWidthFactor != null,
+                shadowOffsetX = override?.shadowOffsetX,
+                shadowOffsetY = override?.shadowOffsetY,
+                shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
         return items

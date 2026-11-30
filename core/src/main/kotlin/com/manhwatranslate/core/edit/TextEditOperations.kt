@@ -6,6 +6,7 @@ import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Pure, testable text & region geometry operations for the Manhwa canvas editor.
@@ -34,6 +35,115 @@ object TextEditOperations {
             }
         }
         return out.toString()
+    }
+
+    fun toTitleCase(text: String): String {
+        val lower = text.lowercase(vietnameseLocale)
+        val out = StringBuilder(lower.length)
+        var capitalizeNext = true
+        for (ch in lower) {
+            if (capitalizeNext && ch.isLetter()) {
+                out.append(ch.toString().uppercase(vietnameseLocale))
+                capitalizeNext = false
+            } else {
+                out.append(ch)
+                capitalizeNext = ch.isWhitespace() || ch == '-' || ch == '/' || ch == '(' || ch == '「'
+            }
+        }
+        return out.toString()
+    }
+
+    fun insertDialogueDash(text: String): String {
+        val lines = text.replace("\r\n", "\n").split('\n')
+        return lines.joinToString("\n") { line ->
+            val trimmed = line.trimStart()
+            when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("—") || trimmed.startsWith("-") -> trimmed
+                else -> "— $trimmed"
+            }
+        }
+    }
+
+    fun cycleEndingPunctuation(text: String): String {
+        val trimmed = text.trimEnd()
+        if (trimmed.isEmpty()) return text
+        val cycle = listOf(".", "…", "!", "?!")
+        val matched = cycle.firstOrNull { trimmed.endsWith(it) }
+        return if (matched == null) {
+            "$trimmed…"
+        } else {
+            val base = trimmed.removeSuffix(matched)
+            val next = cycle[(cycle.indexOf(matched) + 1) % cycle.size]
+            "$base$next"
+        }
+    }
+
+    fun wrapBalancedLines(text: String, lineCount: Int): String {
+        val clean = text.replace("\r\n", "\n").replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty() || lineCount <= 1) return clean
+        val words = clean.split(' ')
+        if (words.size <= lineCount) return words.joinToString("\n")
+        val targetLen = clean.length.toFloat() / lineCount
+        val out = ArrayList<String>(lineCount)
+        var idx = 0
+        for (lineIdx in 0 until lineCount) {
+            if (idx >= words.size) break
+            if (lineIdx == lineCount - 1) {
+                out += words.subList(idx, words.size).joinToString(" ")
+                break
+            }
+            val current = StringBuilder(words[idx++])
+            val remainingLines = lineCount - lineIdx - 1
+            while (idx < words.size && words.size - idx > remainingLines) {
+                val candidateLen = current.length + 1 + words[idx].length
+                if (abs(candidateLen - targetLen) <= abs(current.length - targetLen)) {
+                    current.append(' ').append(words[idx++])
+                } else {
+                    break
+                }
+            }
+            out += current.toString()
+        }
+        return out.joinToString("\n")
+    }
+
+    fun joinSingleLine(text: String): String =
+        text.replace("\r\n", "\n").replace('\n', ' ').replace(Regex("\\s{2,}"), " ").trim()
+
+    fun stripExtraSpaces(text: String): String =
+        text.replace("\r\n", "\n")
+            .lines()
+            .map { it.trim().replace(Regex("[ \t]{2,}"), " ") }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+
+    fun wrapWithBrackets(text: String, open: String, close: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return trimmed
+        return if (trimmed.startsWith(open) && trimmed.endsWith(close)) {
+            trimmed.removePrefix(open).removeSuffix(close).trim()
+        } else {
+            "$open$trimmed$close"
+        }
+    }
+
+    fun applyPronounPairs(text: String, pairs: List<Pair<String, String>>): String {
+        var out = text
+        for ((from, to) in pairs) {
+            if (from.isBlank()) continue
+            val regex = Regex("\\b${Regex.escape(from)}\\b", RegexOption.IGNORE_CASE)
+            out = regex.replace(out) { match ->
+                val src = match.value
+                when {
+                    src.all { it.isUpperCase() } -> to.uppercase(vietnameseLocale)
+                    src.firstOrNull()?.isUpperCase() == true ->
+                        to.replaceFirstChar { it.uppercase(vietnameseLocale) }
+                    else -> to.lowercase(vietnameseLocale)
+                }
+            }
+        }
+        return out
     }
 
     /** Normalizes common OCR/translation punctuation quirks for clean Manhwa lettering. */
@@ -117,12 +227,14 @@ object TextEditOperations {
                 val t = fixed.top + ((line.box.top - region.box.top) * scaleY).toInt()
                 val r = fixed.left + ((line.box.right - region.box.left) * scaleX).toInt()
                 val b = fixed.top + ((line.box.bottom - region.box.top) * scaleY).toInt()
+                val cl = l.coerceIn(fixed.left, fixed.right - 4)
+                val ct = t.coerceIn(fixed.top, fixed.bottom - 4)
                 line.copy(
                     box = RectI(
-                        l.coerceIn(fixed.left, fixed.right - 4),
-                        t.coerceIn(fixed.top, fixed.bottom - 4),
-                        r.coerceIn(l.coerceIn(fixed.left, fixed.right - 4) + 4, fixed.right),
-                        b.coerceIn(t.coerceIn(fixed.top, fixed.bottom - 4) + 4, fixed.bottom),
+                        cl,
+                        ct,
+                        r.coerceIn(cl + 4, fixed.right),
+                        b.coerceIn(ct + 4, fixed.bottom),
                     ),
                 )
             }
@@ -135,11 +247,54 @@ object TextEditOperations {
         )
     }
 
+    fun expandOrShrinkRegion(region: TextRegion, deltaPx: Int, pageWidth: Int, pageHeight: Int): TextRegion {
+        val next = RectI(
+            left = region.box.left - deltaPx,
+            top = region.box.top - deltaPx,
+            right = region.box.right + deltaPx,
+            bottom = region.box.bottom + deltaPx,
+        )
+        return resizeRegion(region, next, pageWidth, pageHeight)
+    }
+
     fun centerHorizontally(region: TextRegion, pageWidth: Int): TextRegion {
         val targetLeft = ((pageWidth - region.box.width) / 2).coerceAtLeast(0)
         val dx = targetLeft - region.box.left
         return moveRegion(region, dx, 0, pageWidth, Int.MAX_VALUE / 2)
     }
+
+    fun centerVertically(region: TextRegion, pageHeight: Int): TextRegion {
+        val targetTop = ((pageHeight - region.box.height) / 2).coerceAtLeast(0)
+        val dy = targetTop - region.box.top
+        return moveRegion(region, 0, dy, Int.MAX_VALUE / 2, pageHeight)
+    }
+
+    fun alignToPageMargin(region: TextRegion, pageWidth: Int, alignLeft: Boolean, marginPx: Int = 24): TextRegion {
+        val targetLeft = if (alignLeft) marginPx.coerceAtMost((pageWidth - region.box.width).coerceAtLeast(0))
+        else (pageWidth - region.box.width - marginPx).coerceAtLeast(0)
+        return moveRegion(region, targetLeft - region.box.left, 0, pageWidth, Int.MAX_VALUE / 2)
+    }
+
+    fun matchSizeOf(region: TextRegion, reference: TextRegion, pageWidth: Int, pageHeight: Int): TextRegion {
+        val cx = region.box.centerX
+        val cy = region.box.centerY
+        val halfW = reference.box.width / 2
+        val halfH = reference.box.height / 2
+        return resizeRegion(
+            region,
+            RectI(cx - halfW, cy - halfH, cx + reference.box.width - halfW, cy + reference.box.height - halfH),
+            pageWidth,
+            pageHeight,
+        )
+    }
+
+    fun snapCenterXTo(region: TextRegion, reference: TextRegion, pageWidth: Int, pageHeight: Int): TextRegion {
+        val dx = reference.box.centerX - region.box.centerX
+        return moveRegion(region, dx, 0, pageWidth, pageHeight)
+    }
+
+    fun sortReadingOrder(regions: List<TextRegion>): List<TextRegion> =
+        regions.sortedWith(compareBy<TextRegion> { it.box.top / 40 }.thenBy { it.box.left })
 
     fun addManualRegion(
         box: RectI,
@@ -226,10 +381,6 @@ object TextEditOperations {
         return mergedRegion to mergedTranslation
     }
 
-    /**
-     * Splits a multi-line region (or multi-line translation) into individual single-line regions.
-     * Returns null when the region only has one line and cannot be split.
-     */
     fun splitRegion(
         region: TextRegion,
         translation: RegionTranslation?,
