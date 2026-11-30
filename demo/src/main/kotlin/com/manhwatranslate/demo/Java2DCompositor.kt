@@ -51,6 +51,26 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
     private fun drawBody(graphics: Graphics2D, page: ArgbImage, item: RenderItem) {
         val layout = item.layout
         val style = item.style
+        if (item.plateColorArgb != 0) {
+            val pad = maxOf(4f, layout.padding) * 0.4f
+            val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+            graphics.color = Color(
+                Colors.red(item.plateColorArgb),
+                Colors.green(item.plateColorArgb),
+                Colors.blue(item.plateColorArgb),
+                Colors.alpha(item.plateColorArgb),
+            )
+            graphics.fill(
+                java.awt.geom.RoundRectangle2D.Float(
+                    layout.box.left - pad,
+                    layout.box.top - pad,
+                    layout.box.width + pad * 2f,
+                    layout.box.height + pad * 2f,
+                    corner,
+                    corner,
+                ),
+            )
+        }
         val font = measurer.font(layout.textSizePx, layout.font)
         val context = graphics.fontRenderContext
         val alpha = (style.opacity.coerceIn(0f, 1f) * 255).toInt()
@@ -63,7 +83,11 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             item.lettering,
             item.sourceTextSizePx,
         )
-        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val strokeFactor = if (item.explicitStrokeWidth || item.strokeWidthFactor > 0f) {
+            item.strokeWidthFactor
+        } else {
+            style.strokeWidthFactor
+        }
         val outlineWeight = layout.textSizePx * strokeFactor
         // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
         val measuredShadow = palette.shadowStyle

@@ -40,9 +40,19 @@ class AndroidTextMeasurer(
 
 
     fun typefaceFor(font: FontSpec): Typeface {
-        val key = "${font.family}-${font.weight}-${font.italic}"
+        val key = "${font.family}-${font.weight}-${font.italic}-${font.customFacePath.orEmpty()}"
         return typefaces.getOrPut(key) {
             val style = if (font.italic) Typeface.ITALIC else Typeface.NORMAL
+            val customAsset = font.customFacePath?.let { path ->
+                assets?.let { manager ->
+                    assetTypefaces.getOrPut(path) {
+                        runCatching { Typeface.createFromAsset(manager, path) }.getOrNull()
+                    }
+                }
+            }
+            if (customAsset != null) {
+                return@getOrPut customAsset
+            }
             val base = when (font.family) {
                 FontFamilyKind.CUSTOM ->
                     return@getOrPut bundledTypeface ?: customTypeface ?: manhwa(font) ?: Typeface.SANS_SERIF
@@ -82,12 +92,13 @@ class AndroidTextMeasurer(
     }
 
     private fun paint(sizePx: Float, font: FontSpec): Paint {
-        val key = (sizePx.toBits().toLong() shl 20) or
-            (font.tracking.toRawBits().toLong() shl 12) or
-            (font.family.ordinal.toLong() shl 4) or
-            (font.weight.ordinal.toLong() shl 1) or
-            (if (font.italic) 1L else 0L)
-        return paints.getOrPut(key) { newPaint(sizePx, font) }
+        var hash = sizePx.toBits().toLong()
+        hash = hash * 31L + font.tracking.toRawBits().toLong()
+        hash = hash * 31L + font.family.ordinal.toLong()
+        hash = hash * 31L + font.weight.ordinal.toLong()
+        hash = hash * 31L + (if (font.italic) 1L else 0L)
+        hash = hash * 31L + (font.customFacePath?.hashCode()?.toLong() ?: 0L)
+        return paints.getOrPut(hash) { newPaint(sizePx, font) }
     }
 
     override fun measureWidth(text: String, sizePx: Float, font: FontSpec): Float =

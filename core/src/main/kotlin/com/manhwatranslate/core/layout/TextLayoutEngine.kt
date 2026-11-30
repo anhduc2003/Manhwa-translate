@@ -33,6 +33,8 @@ data class LayoutStyle(
      * replaces rather than on the box, which is what keeps text off a bubble's chin.
      */
     val capBandCenterYPx: Float? = null,
+    /** When true, keeps the caller's explicit `\n` line breaks instead of re-wrapping words. */
+    val preserveLineBreaks: Boolean = false,
 )
 
 /**
@@ -176,6 +178,10 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val shapeLimit = if (preferred > 0) minOf(style.maxLines, preferred + 1) else style.maxLines
         val topSize = style.maxTextSizePx.coerceAtLeast(hardFloor)
 
+        if (style.preserveLineBreaks) {
+            return layoutPreservingLineBreaks(normalized, container, style, hardFloor, topSize)
+        }
+
         val ideal = (if (style.preferredSizePx > 0f) style.preferredSizePx else topSize).coerceAtMost(topSize)
         val caches = HashMap<Int, MeasureCache>()
 
@@ -271,6 +277,57 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
                 fits = false,
             )
         }
+    }
+
+    private fun layoutPreservingLineBreaks(
+        normalized: String,
+        container: TextContainer,
+        style: LayoutStyle,
+        hardFloor: Float,
+        topSize: Float,
+    ): TextLayout {
+        val manualLines = normalized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(normalized) }
+        val box = container.bounds
+        val font = style.font
+        val strokeReserve = 2f * style.strokeWidthFactor.coerceAtLeast(0f)
+
+        fun tryManualAt(size: Float, ignoreBounds: Boolean): Solution? {
+            val placed = placement(size, manualLines.size, box, style, font, ignoreHeight = ignoreBounds)
+                ?: return null
+            val spans = spansFor(manualLines.size, placed, container, style, size)
+            val outline = size * strokeReserve
+            val solutionLines = ArrayList<SolutionLine>(manualLines.size)
+            for ((index, lineText) in manualLines.withIndex()) {
+                val width = measurer.measureWidth(lineText, size, font)
+                if (!ignoreBounds && width + outline > spans[index].width + 0.5f) return null
+                solutionLines += SolutionLine(index, index + 1, lineText, width)
+            }
+            return Solution(size, solutionLines, placed.pitch, placed.capHeight, placed.anchor, spans.toList())
+        }
+
+        var low = kotlin.math.ceil(hardFloor).toInt()
+        var high = kotlin.math.floor(topSize).toInt()
+        var best: Solution? = null
+        while (low <= high) {
+            val mid = (low + high) / 2
+            val attempt = tryManualAt(mid.toFloat(), ignoreBounds = false)
+            if (attempt != null) {
+                best = attempt
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        if (best != null) return build(best, container, style, fits = true)
+        val fallback = tryManualAt(hardFloor, ignoreBounds = true) ?: Solution(
+            size = hardFloor,
+            lines = manualLines.mapIndexed { index, text ->
+                SolutionLine(index, index + 1, text, measurer.measureWidth(text, hardFloor, font))
+            },
+            spans = List(manualLines.size) { TextSpan(box.left.toFloat(), box.right.toFloat()) },
+        )
+        return build(fallback, container, style, fits = false)
     }
 
     /** Largest size that arrives at exactly [lines] lines inside the container. */

@@ -39,6 +39,8 @@ data class FontSpec(
      * rather than leaving lines loose or cramped depending on which face was picked.
      */
     val tracking: Float = 0f,
+    /** Optional asset path (e.g. from [FontLibrary]) overriding the family's default asset. */
+    val customFacePath: String? = null,
 ) {
     val isBold: Boolean get() = weight.androidWeight >= FontWeightLevel.BOLD.androidWeight
 

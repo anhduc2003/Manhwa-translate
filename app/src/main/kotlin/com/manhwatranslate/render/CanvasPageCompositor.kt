@@ -47,11 +47,33 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             item.lettering,
             item.sourceTextSizePx,
         )
+        val layerAlpha = (style.opacity.coerceIn(0.05f, 1f) * 255).toInt()
+        val useAlphaLayer = layerAlpha < 254
+        if (useAlphaLayer) {
+            canvas.saveLayerAlpha(null, layerAlpha)
+        }
         val turned = item.rotationDegrees
         if (turned != 0f) {
             // Lettering drawn along a slant is translated along the same line, not levelled out.
             canvas.save()
             canvas.rotate(turned, layout.box.centerX.toFloat(), layout.box.centerY.toFloat())
+        }
+        if (item.plateColorArgb != 0) {
+            paint.reset()
+            paint.isAntiAlias = true
+            paint.style = Paint.Style.FILL
+            paint.color = item.plateColorArgb
+            val pad = maxOf(4f, layout.padding)
+            val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+            canvas.drawRoundRect(
+                layout.box.left - pad * 0.4f,
+                layout.box.top - pad * 0.4f,
+                layout.box.right + pad * 0.4f,
+                layout.box.bottom + pad * 0.4f,
+                corner,
+                corner,
+                paint,
+            )
         }
         paint.reset()
         paint.isAntiAlias = true
@@ -73,7 +95,11 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             )
         }
 
-        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val strokeFactor = if (item.explicitStrokeWidth || item.strokeWidthFactor > 0f) {
+            item.strokeWidthFactor
+        } else {
+            style.strokeWidthFactor
+        }
         val outlineWeight = layout.textSizePx * strokeFactor
         // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
         val measuredShadow = palette.shadowStyle
@@ -133,6 +159,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()
+        if (useAlphaLayer) canvas.restore()
     }
 
     /**
