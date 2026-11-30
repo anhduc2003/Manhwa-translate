@@ -146,9 +146,9 @@ class LetteringStylerTest {
             gradient = null,
         )
 
-        assertTrue(!LetteringStyler.isLegible(faint, paper, 85f), "pale ink on pale paper cannot be read")
+        assertTrue(!LetteringStyler.isLegible(faint, paper), "pale ink on pale paper cannot be read")
         assertTrue(
-            LetteringStyler.isLegible(outlined, paper, 85f),
+            LetteringStyler.isLegible(outlined, paper),
             "gold on pale paper reads because of the dark line around it",
         )
     }
@@ -164,7 +164,7 @@ class LetteringStylerTest {
             ),
         )
 
-        assertTrue(!LetteringStyler.isLegible(style, paper, 85f))
+        assertTrue(!LetteringStyler.isLegible(style, paper))
     }
 
     @Test

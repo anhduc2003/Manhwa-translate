@@ -91,7 +91,9 @@ data class AppSettings(
         autoSizeFromOriginal = autoSizeFromOriginal,
         autoContrast = autoContrast,
         textColor = textColor,
-        strokeColor = if (autoContrast) 0xFFFFFFFF.toInt() else 0xFF0A0A0A.toInt(),
+        // The ring is a separation device, not a decoration: the palette drops it where it would
+        // not show (the ink's own colour, or the paper's), so its colour is the light default.
+        strokeColor = 0xFFFFFFFF.toInt(),
         strokeWidthFactor = strokeWidthFactor,
         shadowEnabled = true,
         minTextSizePx = minTextSizePx,

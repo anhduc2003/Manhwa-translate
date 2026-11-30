@@ -207,4 +207,162 @@ class RenderPaletteTest {
         )
         assertEquals(null, greyGradient.gradient, "a grey gradient is shading, not a design")
     }
+
+    private fun paletteWith(lettering: LetteringStyle?, originalTextColorArgb: Int = 0) =
+        RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = originalTextColorArgb,
+            lettering = lettering,
+        )
+
+    @Test
+    fun `a source with no outline is lettered without an invented one`() {
+        // Pure black on a white bubble: the page's own ink. The old palette drew a white ring around
+        // it, which is invisible on white paper and eats the counters of every small letter.
+        val palette = paletteWith(LetteringStyle(ink = 0xFF101010.toInt()))
+
+        assertEquals(RenderStyle().textColor, palette.text)
+        assertEquals(0, palette.stroke)
+        assertEquals(0f, palette.strokeScale, 0.001f)
+    }
+
+    @Test
+    fun `an outline the colour of its ink is not drawn`() {
+        // The reader's block: dark red letters with a dark red ring. Drawing that ring adds its
+        // width to every glyph, which is the "black text with a black outline" that reads too heavy.
+        val palette = paletteWith(
+            LetteringStyle(ink = 0xFFC0392B.toInt(), outline = 0xFFB0301F.toInt()),
+        )
+
+        assertEquals(0xFFC0392B.toInt(), palette.text, "the artist's ink is still kept")
+        assertEquals(0, palette.stroke, "a ring that is a shade of the ink is not a ring")
+        assertEquals(0f, palette.strokeScale, 0.001f)
+    }
+
+    @Test
+    fun `an outline the colour of the paper is not drawn`() {
+        val palette = paletteWith(
+            LetteringStyle(ink = 0xFFC0392B.toInt(), outline = 0xFFFAFAFA.toInt()),
+        )
+
+        assertEquals(0, palette.stroke, "a ring nobody can see only thickens the letters")
+    }
+
+    @Test
+    fun `a source outline that does separate the letters is kept at its measured weight`() {
+        val black = 0xFF101010.toInt()
+        val palette = paletteWith(LetteringStyle(ink = 0xFFC0392B.toInt(), outline = black))
+
+        assertEquals(black, palette.stroke)
+        assertEquals(1f, palette.strokeScale, 0.001f)
+    }
+
+    @Test
+    fun `a light grey source outline on a light grey bubble is not drawn`() {
+        val greyPage = page(0xFFEDEDED.toInt())
+        val palette = RenderPalette.forBlock(
+            greyPage,
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = 0xFFC0392B.toInt(), outline = 0xFFDCDCDC.toInt()),
+        )
+
+        assertEquals(0, palette.stroke, "a ring a shade off the bubble cannot be seen")
+    }
+
+    @Test
+    fun `as picked, black text is never ringed in black`() {
+        // Automatic contrast off, with the black-on-black pair the app used to hand the palette.
+        val fixed = RenderStyle(
+            autoContrast = false,
+            textColor = 0xFF101010.toInt(),
+            strokeColor = 0xFF0A0A0A.toInt(),
+        )
+        val palette = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, fixed, originalTextColorArgb = 0)
+
+        assertEquals(fixed.textColor, palette.text, "the reader's ink is kept")
+        assertEquals(0f, palette.strokeScale, 0.001f, "the reader's ring is dropped rather than fattened")
+    }
+
+    @Test
+    fun `light source lettering on a coloured bubble stays light`() {
+        // White dialogue on a dusty rose panel. Black would score a higher ratio there, but the
+        // artist lettered the bubble light and the translation is lettered light too.
+        val rose = 0xFFC97E8E.toInt()
+        val palette = RenderPalette.forBlock(
+            page(rose),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = 0xFFFFFFFF.toInt()),
+        )
+
+        assertEquals(0xFFF6F6F6.toInt(), palette.text)
+    }
+
+    @Test
+    fun `a washed out pale ink on white paper still lands on the dark ink`() {
+        val palette = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = 0xFFB0B0B0.toInt()),
+        )
+
+        assertEquals(RenderStyle().textColor, palette.text, "a pale ink cannot choose the light tone on white paper")
+    }
+
+    @Test
+    fun `a default shadow is not drawn under the ink it matches`() {
+        // The style's black drop shadow under near-black letters is the ink drawn twice, a pixel
+        // and a half down: it only thickens the block, so it is dropped.
+        val palette = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
+
+        assertEquals(0, palette.shadow, "a black shadow under black ink separates nothing")
+    }
+
+    @Test
+    fun `a default shadow is kept over an ink it separates from`() {
+        val gold = 0xFFD4AF37.toInt()
+        val palette = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = gold)
+
+        assertEquals(gold, palette.text)
+        assertEquals(RenderStyle().shadowColor, palette.shadow, "a black shadow lifts gold lettering off white paper")
+    }
+
+    @Test
+    fun `a box that reaches over a dark border still letters on the bubble`() {
+        // Three quarters bubble, one quarter black border: the average of the box is a grey nothing
+        // on the page has, and ink chosen for that grey comes out light where the bubble is white.
+        val page = ArgbImage(100, 60, IntArray(100 * 60) { index ->
+            val x = index % 100
+            if (x < 75) 0xFFFFFFFF.toInt() else 0xFF101010.toInt()
+        })
+        val palette = RenderPalette.forBlock(page, layout, RenderStyle(), originalTextColorArgb = 0)
+
+        assertEquals(RenderStyle().textColor, palette.text, "the bubble is white, so the ink is dark")
+        assertTrue(Colors.distance(palette.backgroundArgb, 0xFFFFFFFF.toInt()) < 24f, "paper brought along: ${palette.backgroundArgb}")
+    }
+
+    @Test
+    fun `a line takes the block's ring only when the ring separates it`() {
+        val block = TextPalette(
+            text = 0xFFC0392B.toInt(),
+            stroke = 0xFF101010.toInt(),
+            shadow = 0,
+            strokeScale = 1f,
+            backgroundArgb = 0xFFFFFFFF.toInt(),
+        )
+        val crimsonLine = RenderPalette.forLine(block, RenderStyle(), 0xFF1E5FD0.toInt())
+        assertEquals(0xFF101010.toInt(), crimsonLine.stroke, "a black ring still separates a royal blue")
+
+        val ringFree = block.copy(stroke = 0, strokeScale = 0f)
+        val line = RenderPalette.forLine(ringFree, RenderStyle(), 0xFF1E5FD0.toInt())
+        assertEquals(0f, line.strokeScale, 0.001f, "a block with no ring does not grow one on one line")
+        assertEquals(0, line.stroke)
+    }
 }
