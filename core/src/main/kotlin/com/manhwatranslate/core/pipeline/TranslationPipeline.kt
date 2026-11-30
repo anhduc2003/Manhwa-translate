@@ -795,6 +795,8 @@ class TranslationPipeline(
                 val replaceLevelFragment = isTilted &&
                     other.rotationDegrees == 0f &&
                     other.letterCount <= 2 &&
+                    region.lines.size <= 1 &&
+                    region.uprightWidthPx >= other.box.width * 2 &&
                     region.letterCount >= maxOf(4, other.letterCount * 3)
                 val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
                     region.letterCount > other.letterCount
@@ -1276,7 +1278,7 @@ class TranslationPipeline(
                 strokeWidthFactor = region.strokeWidthFactor,
                 lettering = region.lettering,
                 sourceTextSizePx = region.originalTextSizePx,
-                lineRotationsDegrees = region.lineAnglesDegrees,
+                lineRotationsDegrees = sourceLineRotations(region.lineAnglesDegrees, layout.lines.size),
             )
         }
         return items
@@ -1285,6 +1287,24 @@ class TranslationPipeline(
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
         val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         return sizes.getOrNull(sizes.size / 2)
+    }
+
+    private fun sourceLineRotations(sourceAngles: List<Float>, targetLineCount: Int): List<Float> {
+        if (sourceAngles.isEmpty() || targetLineCount <= 0 || sourceAngles.all { it == 0f }) return emptyList()
+        if (sourceAngles.size == targetLineCount) return sourceAngles
+        if (targetLineCount == 1) {
+            val mean = sourceAngles.average().toFloat()
+            return if (kotlin.math.abs(mean) < SourceLetteringEstimator.MIN_LINE_ANGLE_DEGREES) emptyList() else listOf(mean)
+        }
+        val mapped = List(targetLineCount) { targetIndex ->
+            val pos = targetIndex.toFloat() * sourceAngles.lastIndex / (targetLineCount - 1)
+            val lo = pos.toInt().coerceIn(0, sourceAngles.lastIndex)
+            val hi = (lo + 1).coerceIn(0, sourceAngles.lastIndex)
+            val frac = pos - lo
+            val angle = sourceAngles[lo] * (1f - frac) + sourceAngles[hi] * frac
+            if (kotlin.math.abs(angle) < SourceLetteringEstimator.MIN_LINE_ANGLE_DEGREES) 0f else angle
+        }
+        return if (mapped.all { it == 0f }) emptyList() else mapped
     }
 
     private fun sourceLineColors(region: TextRegion, targetLineCount: Int): List<Int> {

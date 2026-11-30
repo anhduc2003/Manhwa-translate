@@ -37,11 +37,19 @@ object SourceLetteringEstimator {
     private const val MAX_MEASURED_OUTLINE = 0.12f
 
     /** Below this the angle is measurement noise on level lettering, not a slant. */
-    private const val MIN_LINE_ANGLE_DEGREES = 2.5f
+    const val MIN_LINE_ANGLE_DEGREES = 2.5f
 
     /** How far the two edges of a line's strokes may disagree before the angle is disbelieved. */
     private const val MAX_EDGE_DISAGREEMENT_DEGREES = 3f
     private const val MAX_LINE_ANGLE_DEGREES = 15f
+
+    /** Minimum vertical climb/drop across a line before a tilt is accepted as real geometry. */
+    private const val MIN_LINE_RISE_PX = 5f
+    private const val MIN_LINE_RISE_HEIGHT_SHARE = 0.22f
+
+    /** Minimum share of vertical variance a real tilt must explain, vs glyph-shape scatter. */
+    private const val MIN_LINE_R_SQUARED = 0.65f
+    private const val MIN_LINE_SPAN_SHARE = 0.45f
 
     /**
      * Outline weight for the translation, from the thickness the mask measured.
@@ -81,9 +89,18 @@ object SourceLetteringEstimator {
      */
     fun lineRotations(mask: TextMask, region: TextRegion): List<Float> {
         if (region.lines.isEmpty()) return emptyList()
-        val angles = region.lines.map { lineAngle(mask, lineAnchor(region, it.box)) }
-        if (angles.all { it == null }) return emptyList()
         val block = region.rotationDegrees
+        val angles = region.lines.map { lineAngle(mask, lineAnchor(region, it.box)) }
+        if (block == 0f) {
+            return angles.map { angle ->
+                if (angle == null || abs(angle) < MIN_LINE_ANGLE_DEGREES) {
+                    0f
+                } else {
+                    angle.coerceIn(-MAX_LINE_ANGLE_DEGREES, MAX_LINE_ANGLE_DEGREES)
+                }
+            }
+        }
+        if (angles.all { it == null }) return emptyList()
         return angles.map { angle ->
             val relative = (angle ?: block) - block
             if (abs(relative) < MIN_LINE_ANGLE_DEGREES) 0f else relative.coerceIn(-MAX_LINE_ANGLE_DEGREES, MAX_LINE_ANGLE_DEGREES)
@@ -102,35 +119,74 @@ object SourceLetteringEstimator {
     /**
      * Angle of a line's stroke across its width, in degrees clockwise.
      *
-     * The line is read one column at a time, and only through the one run of ink that is its own
-     * stroke: a column that also catches the dots of the line above, or the tail of the line below,
-     * would otherwise shift its middle and invent a slant that is not on the page. The columns that
-     * survive are the ordinary ones, and the angle is the median of the slopes between them, which
-     * a handful of odd columns cannot bend. Both edges of the strokes have to agree on it: text that
-     * is really set at an angle turns as a whole, while a misread column moves only one edge.
+     * Real lettering is full of short horizontal bars, bowls, dots, and stacked Hangul jamo whose
+     * single longest run in a column jumps between the top and bottom of a letter. Measuring
+     * those fragments makes level dialogue read as tilted by several degrees.
+     *
+     * Instead, we first track the line's main vertical band (excluding stray dots from adjacent
+     * lines), merge each column's ink inside that band into its full glyph span, keep the
+     * full-height glyph columns, and only accept a tilt when both top and bottom envelopes slope
+     * the same way with a real vertical rise and a tight linear fit.
      */
     private fun lineAngle(mask: TextMask, box: RectI): Float? {
         val bounds = box.intersection(RectI(mask.left, mask.top, mask.right, mask.bottom)) ?: return null
         if (bounds.width < 24 || bounds.height < 4) return null
         val step = if (bounds.width > 240) 2 else 1
-        val runs = ArrayList<IntArray>(bounds.width)
+        val columnRuns = ArrayList<Pair<Int, List<IntArray>>>(bounds.width)
+        val primaryRuns = ArrayList<IntArray>(bounds.width)
         var x = bounds.left
         while (x < bounds.right) {
-            val stroke = longestRun(mask, bounds, x)
-            if (stroke != null) runs += intArrayOf(x - bounds.left, stroke[0], stroke[1])
+            val runs = verticalRuns(mask, bounds, x)
+            if (runs.isNotEmpty()) {
+                val relX = x - bounds.left
+                columnRuns += relX to runs
+                // Longest run that does not span the whole window (a full-height bridge can join
+                // two lines) anchors the vertical position of this line in column x.
+                val anchor = runs.filter { it[2] < bounds.height - 1 }.maxByOrNull { it[2] }
+                if (anchor != null) primaryRuns += intArrayOf(relX, anchor[0], anchor[1])
+            }
             x += step
         }
-        if (runs.size < 10) return null
-        val heights = runs.map { it[2] - it[1] + 1 }.sorted()
-        val median = heights[heights.size / 2]
-        // An ordinary stroke column is about as tall as the median one. A column carrying a dot
-        // above or below its letter is far taller, and the full stop far shorter; neither can say
-        // where the line runs.
-        val kept = runs.filter {
+        if (primaryRuns.size < 10) return null
+
+        val primaryHeights = primaryRuns.map { it[2] - it[1] + 1 }.sorted()
+        val glyphHeight = primaryHeights[((primaryHeights.size - 1) * 85) / 100].coerceAtLeast(3)
+        val primaryCentres = primaryRuns.map { it[0].toFloat() to (it[1] + it[2]) / 2f }
+        val coarseSlope = medianSlope(sampleEvenly(primaryCentres, 80)) ?: 0f
+        val coarseIntercept = medianFloat(primaryCentres.map { it.second - coarseSlope * it.first })
+        val bandHalf = maxOf(6f, glyphHeight * 0.75f)
+
+        val spans = ArrayList<IntArray>(columnRuns.size)
+        for ((relX, runs) in columnRuns) {
+            val bandCenter = coarseIntercept + coarseSlope * relX
+            var minTop = Int.MAX_VALUE
+            var maxBottom = -1
+            for (run in runs) {
+                if (run[2] >= bounds.height - 1 && bounds.height > glyphHeight * 1.6f) continue
+                val runMid = (run[0] + run[1]) / 2f
+                if (abs(runMid - bandCenter) <= bandHalf) {
+                    if (run[0] < minTop) minTop = run[0]
+                    if (run[1] > maxBottom) maxBottom = run[1]
+                }
+            }
+            if (maxBottom >= minTop) {
+                spans += intArrayOf(relX, minTop, maxBottom)
+            }
+        }
+        if (spans.size < 10) return null
+
+        val spanHeights = spans.map { it[2] - it[1] + 1 }.sorted()
+        val fullHeight = spanHeights[((spanHeights.size - 1) * 80) / 100].coerceAtLeast(3)
+        // Keep columns that span the full glyph body (filtering out punctuation, hyphens, and
+        // partial horizontal bars whose vertical position depends on the character shape).
+        val kept = spans.filter {
             val height = it[2] - it[1] + 1
-            height >= median * 0.75f && height <= median * 1.4f
+            height >= fullHeight * 0.72f && height <= fullHeight * 1.35f
         }
         if (kept.size < 10) return null
+        val xSpan = (kept.last()[0] - kept.first()[0]).toFloat()
+        if (xSpan < maxOf(24f, bounds.width * MIN_LINE_SPAN_SHARE)) return null
+
         val sample = if (kept.size > 120) kept.filterIndexed { index, _ -> index % (kept.size / 120 + 1) == 0 } else kept
         val centres = sample.map { it[0].toFloat() to (it[1] + it[2]) / 2f }
         val bottoms = sample.map { it[0].toFloat() to it[2].toFloat() }
@@ -139,33 +195,60 @@ object SourceLetteringEstimator {
         val bottom = medianSlope(bottoms) ?: return null
         val top = medianSlope(tops) ?: return null
         val degrees = Math.toDegrees(atan(middle.toDouble())).toFloat()
+        if (abs(degrees) < MIN_LINE_ANGLE_DEGREES) return null
         val bottomDegrees = Math.toDegrees(atan(bottom.toDouble())).toFloat()
         val topDegrees = Math.toDegrees(atan(top.toDouble())).toFloat()
+        if (topDegrees * degrees <= 0f || bottomDegrees * degrees <= 0f) return null
         if (abs(bottomDegrees - degrees) > MAX_EDGE_DISAGREEMENT_DEGREES) return null
         if (abs(topDegrees - degrees) > MAX_EDGE_DISAGREEMENT_DEGREES) return null
+
+        val risePx = abs(middle) * xSpan
+        if (risePx < maxOf(MIN_LINE_RISE_PX, fullHeight * MIN_LINE_RISE_HEIGHT_SHARE)) return null
+        if (rSquared(centres, middle) < MIN_LINE_R_SQUARED) return null
         return degrees
     }
 
-    /**
-     * The one contiguous run of ink in a column that can be this line's own stroke: the longest,
-     * so a dot of the line above loses to the letters it sits over.
-     */
-    private fun longestRun(mask: TextMask, bounds: RectI, x: Int): IntArray? {
-        var best: IntArray? = null
+    /** Every contiguous vertical run `[top, bottom, length]` of ink in column [x]. */
+    private fun verticalRuns(mask: TextMask, bounds: RectI, x: Int): List<IntArray> {
+        val runs = ArrayList<IntArray>(4)
         var start = -1
         for (y in bounds.top..bounds.bottom) {
             val inside = y < bounds.bottom && mask.at(x - mask.left, y - mask.top)
             if (inside) {
                 if (start < 0) start = y
             } else if (start >= 0) {
-                val run = intArrayOf(start, y - 1, y - 1 - start + 1)
-                if (best == null || run[2] > best[2]) best = run
+                runs += intArrayOf(start, y - 1, y - start)
                 start = -1
             }
         }
-        // A run that fills the whole window belongs to more than one line; it cannot be measured.
-        if (best != null && best[2] >= bounds.height - 1) return null
-        return best
+        return runs
+    }
+
+    private fun <T> sampleEvenly(items: List<T>, limit: Int): List<T> =
+        if (items.size <= limit) items else items.filterIndexed { index, _ -> index % (items.size / limit + 1) == 0 }
+
+    private fun medianFloat(values: List<Float>): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.sorted()
+        return sorted[sorted.size / 2]
+    }
+
+    private fun rSquared(points: List<Pair<Float, Float>>, slope: Float): Float {
+        if (points.size < 2) return 0f
+        val intercept = medianFloat(points.map { it.second - slope * it.first })
+        var meanY = 0.0
+        for (p in points) meanY += p.second
+        meanY /= points.size
+        var ssTot = 0.0
+        var ssRes = 0.0
+        for (p in points) {
+            val dy = p.second - meanY
+            val res = p.second - (intercept + slope * p.first)
+            ssTot += dy * dy
+            ssRes += res * res
+        }
+        if (ssTot <= 1e-6) return 0f
+        return (1.0 - ssRes / ssTot).toFloat()
     }
 
     /** Median of the slopes between every pair of points: a fit that ignores a few stray columns. */

@@ -144,4 +144,39 @@ class PerLineRotationTest {
         val rotations = compositor.items.firstOrNull()?.lineRotationsDegrees.orEmpty()
         assertTrue(rotations.all { it == 0f }, "level lines should not be turned: $rotations")
     }
+
+    @Test
+    fun `slanted multi-line source maps its angle to every wrapped translated line`() {
+        val image = ArgbImage.filled(width, height, Colors.opaque(250, 250, 250))
+        bar(image, 150.0, 90.0, 8.0)
+        bar(image, 190.0, 175.0, 8.0)
+        val compositor = CapturingCompositor()
+        val pipeline = TranslationPipeline(
+            recognizer = TwoLineRecognizer,
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "MỘT HAI BA BỐN NĂM SÁU BẢY TÁM CHÍN MƯỜI" }
+                },
+            ),
+            measurer = com.manhwatranslate.core.layout.FakeMonospaceMeasurer(),
+            compositor = compositor,
+        )
+        runBlocking {
+            pipeline.process(
+                image,
+                PipelineOptions(script = SourceScript.LATIN, sfxSensitivity = SfxSensitivity.OFF, maxTileHeight = 400),
+            )
+        }
+        val item = compositor.items.firstOrNull()
+        assertTrue(item != null && item.layout.lines.size >= 3, "expected wrapped translation >= 3 lines, got ${item?.layout?.lines}")
+        val rotations = item!!.lineRotationsDegrees
+        assertEquals(item.layout.lines.size, rotations.size)
+        assertTrue(rotations.all { abs(it - 8f) < 2.5f }, "every wrapped line should keep the ~8° slant: $rotations")
+    }
 }

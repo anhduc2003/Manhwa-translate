@@ -203,6 +203,192 @@ class SourceLetteringTest {
         assertTrue(rotations.all { it == 0f }, "level lines reported $rotations")
     }
 
+    @Test
+    fun `real horizontal comic lettering reports no rotation`() {
+        val sampleLines = listOf(
+            "WHAT IS THIS?!",
+            "I WAS HOLDING IT.",
+            "C-ANH...!",
+            "GÌ NÀY...!",
+            "TÔI GIỮ.",
+            "CẬU GỌI.",
+            "Wait a second...",
+            "No way!",
+            "어...?!",
+            "이게 뭐야...!",
+            "내가 갖고 있었어.",
+            "연락 올 줄 알고.",
+        )
+        val fontNames = listOf("Malgun Gothic", java.awt.Font.SANS_SERIF)
+        val fontName = fontNames.firstOrNull { name ->
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .availableFontFamilyNames.any { it.equals(name, ignoreCase = true) }
+        } ?: java.awt.Font.SANS_SERIF
+        val fonts = buildList {
+            add(java.awt.Font(fontName, java.awt.Font.BOLD, 24))
+            add(java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.PLAIN, 22))
+            val comicFont = java.io.File("../app/src/main/assets/fonts/library/AnimeAce-Bold.ttf")
+            if (comicFont.isFile) {
+                add(java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, comicFont).deriveFont(22f))
+            }
+        }
+
+        val failures = ArrayList<String>()
+        for (font in fonts) {
+            for (sample in sampleLines) {
+                if (sample.any { !font.canDisplay(it) }) continue
+                val (data, box) = renderTextMask(sample, font, degrees = 0.0)
+                if (box == null) continue
+                val region = TextRegion(
+                    id = 0,
+                    box = box,
+                    lines = listOf(TextLine(box, sample)),
+                    text = sample,
+                )
+                val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+                if (rotations.any { it != 0f }) {
+                    failures += "${font.fontName} '$sample' -> $rotations"
+                }
+            }
+        }
+        assertTrue(failures.isEmpty(), "horizontal text should stay at 0°, got: $failures")
+    }
+
+    @Test
+    fun `real slanted comic lettering still reports its slant angle`() {
+        val font = java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.BOLD, 24)
+        for (expected in listOf(8.0, -7.0, 11.0)) {
+            val (data, box) = renderTextMask("WHAT IS THIS?!", font, degrees = expected)
+            assertNotNull(box)
+            val region = TextRegion(
+                id = 0,
+                box = box!!,
+                lines = listOf(TextLine(box, "WHAT IS THIS?!")),
+                text = "WHAT IS THIS?!",
+            )
+            val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+            assertEquals(1, rotations.size)
+            assertTrue(
+                abs(rotations[0] - expected.toFloat()) < 2.5f,
+                "expected ~$expected°, got ${rotations[0]}",
+            )
+        }
+    }
+
+    @Test
+    fun `a stray mark at the end of a level line does not tilt it`() {
+        val image = blank()
+        val data = ByteArray(width * height)
+        bar(image, data, 140.0, 100.0, 0.0, length = 150)
+        for (y in 112 until 132) {
+            for (x in 205 until 225) {
+                if (x !in 0 until width || y !in 0 until height) continue
+                image.set(x, y, Colors.opaque(20, 20, 24))
+                data[y * width + x] = 1
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(60, 88, 230, 135),
+            lines = listOf(TextLine(RectI(60, 88, 230, 135), "MOT")),
+            text = "MOT",
+        )
+        val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+        assertTrue(rotations.all { it == 0f }, "stray blob should not tilt a level line, got $rotations")
+    }
+
+    @Test
+    fun `multi-line horizontal speech bubble through TextMaskBuilder stays completely level`() {
+        val buffered = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g = buffered.createGraphics()
+        g.color = java.awt.Color.WHITE
+        g.fillRect(0, 0, width, height)
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val fontName = listOf("Malgun Gothic", java.awt.Font.SANS_SERIF).firstOrNull { name ->
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .availableFontFamilyNames.any { it.equals(name, ignoreCase = true) }
+        } ?: java.awt.Font.SANS_SERIF
+        g.font = java.awt.Font(fontName, java.awt.Font.BOLD, 22)
+        g.color = java.awt.Color(18, 18, 22)
+        val linesText = listOf("형...!", "이... 이게", "뭐야...!")
+        val baselines = listOf(60, 92, 124)
+        for (i in linesText.indices) {
+            g.drawString(linesText[i], 90, baselines[i])
+        }
+        g.dispose()
+
+        val image = ArgbImage(width, height, IntArray(width * height) { i ->
+            val x = i % width
+            val y = i / width
+            buffered.getRGB(x, y)
+        })
+        val textLines = listOf(
+            TextLine(RectI(85, 38, 175, 68), linesText[0]),
+            TextLine(RectI(85, 70, 210, 100), linesText[1]),
+            TextLine(RectI(85, 102, 195, 132), linesText[2]),
+        )
+        val region = TextRegion(
+            id = 0,
+            box = RectI(85, 38, 210, 132),
+            lines = textLines,
+            text = linesText.joinToString(" "),
+        )
+        val builtMask = com.manhwatranslate.core.erase.TextMaskBuilder().build(image, region)
+        assertNotNull(builtMask)
+        val rotations = SourceLetteringEstimator.lineRotations(builtMask!!, region)
+        assertTrue(rotations.all { it == 0f }, "horizontal multi-line bubble should stay at 0°, got $rotations")
+    }
+
+    private fun renderTextMask(
+        sample: String,
+        font: java.awt.Font,
+        degrees: Double,
+    ): Pair<ByteArray, RectI?> {
+        val buffered = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g = buffered.createGraphics()
+        g.color = java.awt.Color.WHITE
+        g.fillRect(0, 0, width, height)
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.font = font
+        g.color = java.awt.Color(20, 20, 24)
+        if (degrees != 0.0) {
+            g.rotate(Math.toRadians(degrees), width / 2.0, height / 2.0)
+        }
+        val metrics = g.fontMetrics
+        val textWidth = metrics.stringWidth(sample)
+        val drawX = ((width - textWidth) / 2).coerceAtLeast(16)
+        val drawY = height / 2 + metrics.ascent / 3
+        g.drawString(sample, drawX, drawY)
+        g.dispose()
+
+        val data = ByteArray(width * height)
+        var minX = width
+        var minY = height
+        var maxX = 0
+        var maxY = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val rgb = buffered.getRGB(x, y)
+                val lum = ((rgb shr 16) and 0xFF) * 0.3f + ((rgb shr 8) and 0xFF) * 0.59f + (rgb and 0xFF) * 0.11f
+                if (lum < 200f) {
+                    data[y * width + x] = 1
+                    if (x < minX) minX = x
+                    if (y < minY) minY = y
+                    if (x > maxX) maxX = x
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX <= minX) return data to null
+        val box = RectI(
+            (minX - 4).coerceAtLeast(0),
+            (minY - 4).coerceAtLeast(0),
+            (maxX + 5).coerceAtMost(width),
+            (maxY + 5).coerceAtMost(height),
+        )
+        return data to box
+    }
+
     /** The measurement must reach the compositor through the region, not be recomputed there. */
     @Test
     fun `a region carries its measured line rotation to the line it belongs to`() {

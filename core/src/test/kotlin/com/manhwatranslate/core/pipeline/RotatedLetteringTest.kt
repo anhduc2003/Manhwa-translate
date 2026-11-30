@@ -330,4 +330,60 @@ class RotatedLetteringTest {
             "bubble outline in rotated corner must not be inside oriented ROI",
         )
     }
+
+    @Test
+    fun `short level two-character dialogue is not hijacked by a tilted merge`() {
+        val page = ArgbImage.filled(420, 300, Colors.opaque(255, 255, 255))
+        val first = RectI(120, 80, 200, 120)
+        val second = RectI(120, 140, 220, 180)
+        for (y in first.top until first.bottom) for (x in first.left until first.right) page.set(x, y, Colors.opaque(20, 20, 20))
+        for (y in second.top until second.bottom) for (x in second.left until second.right) page.set(x, y, Colors.opaque(20, 20, 20))
+
+        val compositor = CapturingCompositor()
+        val recognizer = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                return if (tile.rect.left == 0 && tile.rect.top == 0 && tile.image.width == 420) {
+                    listOf(TextRegion(0, first, listOf(TextLine(first, "뭐야")), "뭐야", SourceScript.KOREAN))
+                } else {
+                    val merged = RectI(90, 60, tile.image.width - 90, tile.image.height - 60)
+                    listOf(
+                        TextRegion(
+                            0,
+                            merged,
+                            listOf(TextLine(first, "뭐야"), TextLine(second, "이게 뭐야")),
+                            "뭐야 이게 뭐야",
+                            SourceScript.KOREAN,
+                        ),
+                    )
+                }
+            }
+        }
+        val pipeline = TranslationPipeline(
+            recognizer = recognizer,
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "GÌ VẬY" }
+                },
+            ),
+            measurer = com.manhwatranslate.core.layout.FakeMonospaceMeasurer(),
+            compositor = compositor,
+        )
+        val result = runBlocking {
+            pipeline.process(
+                page,
+                PipelineOptions(
+                    script = SourceScript.AUTO,
+                    rotationAngles = listOf(-20f, 20f),
+                    sfxSensitivity = com.manhwatranslate.core.scan.SfxSensitivity.OFF,
+                ),
+            )
+        }
+        assertTrue(result.regions.all { it.rotationDegrees == 0f }, "short level bubble must stay at 0°, got ${result.regions}")
+    }
 }
