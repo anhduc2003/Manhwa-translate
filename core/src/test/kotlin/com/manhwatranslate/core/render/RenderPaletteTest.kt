@@ -107,29 +107,30 @@ class RenderPaletteTest {
     ).text
 
     @Test
-    fun `colours the artist chose are kept, the source's own dark inks are not`() {
+    fun `a colour the artist chose is kept, the page's own black and grey are not`() {
         val standard = RenderStyle().textColor
         val table = listOf(
-            // A colour the artist chose is lettered in; the page's ordinary ink is not.
+            // Every one of these is visibly more colourful than the white bubble it sits on, so it
+            // is a colour somebody picked and the translation is lettered in it.
             0xFFC0392B.toInt() to 0xFFC0392B.toInt(),
             0xFFD4AF37.toInt() to 0xFFD4AF37.toInt(),
             0xFF2E8B57.toInt() to 0xFF2E8B57.toInt(),
             0xFF6A4C93.toInt() to 0xFF6A4C93.toInt(),
             0xFFB03A2E.toInt() to 0xFFB03A2E.toInt(),
-            // At the boundary: moderate chroma inside the blue band is the page's own ink, and it
-            // has to go black even though it is a pleasant blue.
-            0xFF2B488C.toInt() to standard,
-            0xFF2C569E.toInt() to standard,
-            0xFF2C3E8C.toInt() to standard,
-            0xFF3A6EA5.toInt() to standard,
+            0xFF6C4A94.toInt() to 0xFF6C4A94.toInt(),
+            0xFF70489A.toInt() to 0xFF70489A.toInt(),
+            0xFF1E5FD0.toInt() to 0xFF1E5FD0.toInt(),
+            // Dark blues are colours too: this is the navy a real page was lettered in, and
+            // re-lettering it in black was the bug the reader reported.
+            0xFF2B488C.toInt() to 0xFF2B488C.toInt(),
+            0xFF2C569E.toInt() to 0xFF2C569E.toInt(),
+            0xFF2C3E8C.toInt() to 0xFF2C3E8C.toInt(),
+            0xFF3A6EA5.toInt() to 0xFF3A6EA5.toInt(),
+            0xFF2E4A73.toInt() to 0xFF2E4A73.toInt(),
+            // Greys, near-blacks and a steel blue too colourless to be anything but the page's ink.
             0xFF7A8FA8.toInt() to standard,
             0xFF404040.toInt() to standard,
             0xFF111111.toInt() to standard,
-            // Moderate chroma just past the band is a purple somebody meant.
-            0xFF6C4A94.toInt() to 0xFF6C4A94.toInt(),
-            0xFF70489A.toInt() to 0xFF70489A.toInt(),
-            // Unmistakable chroma wins over the hue band, so a royal blue stays royal blue.
-            0xFF1E5FD0.toInt() to 0xFF1E5FD0.toInt(),
         )
         for ((source, expected) in table) {
             assertEquals(
@@ -142,20 +143,28 @@ class RenderPaletteTest {
     }
 
     @Test
-    fun `the boundary between page ink and chosen ink is measured, not assumed`() {
-        // The two sides of the decision, named: a blue dark enough to be the page's own lettering
-        // and a purple light enough to be grey-ish but meant. Their chroma is what separates them,
-        // and it sits far apart — 45 against 47 with the hue band between.
-        assertTrue(Colors.chroma(0xFF2C569E.toInt()) < 50f, "the borderline blue is moderate chroma")
-        assertTrue(Colors.chroma(0xFF1E5FD0.toInt()) > 60f, "the royal blue is unmistakable chroma")
-        assertEquals(RenderStyle().textColor, inkFor(0xFF2C569E.toInt()))
-        assertEquals(0xFF1E5FD0.toInt(), inkFor(0xFF1E5FD0.toInt()))
-        assertEquals(0xFF6C4A94.toInt(), inkFor(0xFF6C4A94.toInt()))
+    fun `a tinted page lifts its lettering with it, so a cast is not a choice`() {
+        // The same navy twice. On a white bubble the artist chose it; on a page whose paper is
+        // tinted nearly as blue, the lettering is only blue because the page is, and it has to come
+        // out in the standard ink or a reader thinks the original text is still there.
+        val navy = 0xFF2E4A73.toInt()
+        assertEquals(navy, inkFor(navy, background = 0xFFFFFFFF.toInt()))
+        assertEquals(
+            RenderStyle().textColor,
+            inkFor(navy, background = 0xFFA8C0E8.toInt()),
+            "a navy lifted by the page's own cast is the page's ink",
+        )
+        assertTrue(
+            Colors.chroma(0xFFA8C0E8.toInt()) > 18f,
+            "the tinted page has chroma of its own: ${Colors.chroma(0xFFA8C0E8.toInt())}",
+        )
     }
 
     @Test
-    fun `the same ink on a dark bubble comes out white`() {
-        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFF2B488C.toInt(), background = 0xFF15151B.toInt()))
+    fun `the page's own ink on a dark bubble comes out light`() {
+        // A near-black and a washed-out grey: neither is a colour, so both take the standard ink,
+        // which on this paper is the light one.
+        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFF111111.toInt(), background = 0xFF15151B.toInt()))
         assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFFEDEDED.toInt(), background = 0xFF15151B.toInt()))
     }
 
@@ -181,7 +190,7 @@ class RenderPaletteTest {
         )
         assertEquals(2, gold.gradient?.stops?.size, "a gold gradient is a design and survives")
 
-        val navyGradient = paletteWith(
+        val blueGradient = paletteWith(
             LetteringStyle(
                 ink = 0xFF2B488C.toInt(),
                 gradient = InkGradient(
@@ -191,9 +200,7 @@ class RenderPaletteTest {
                 ),
             ),
         )
-        assertEquals(null, navyGradient.gradient, "a navy gradient is the source's ink, not a design")
-        assertEquals(RenderStyle().textColor, navyGradient.text)
-        assertTrue(navyGradient.usedStandardInk)
+        assertEquals(2, blueGradient.gradient?.stops?.size, "a blue lettering gradient is a design too")
 
         val greyGradient = paletteWith(
             LetteringStyle(

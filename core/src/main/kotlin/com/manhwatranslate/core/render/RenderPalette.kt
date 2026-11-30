@@ -49,10 +49,11 @@ data class TextPalette(
  * The block is lettered the way the source was, then checked against the paper it will actually be
  * drawn on. Two rules run through everything here:
  *
- * 1. **Follow the source, but only where it was a choice.** A crimson bubble, a gold gradient or a
- *    black line around white letters is the artist's design and is reproduced. Navy dialogue and
- *    neutral grey lettering are the page's own ink, and are re-lettered in this app's standard ink
- *    so the reader can tell the translation from the original.
+ * 1. **Follow the source, but only where it was a choice.** A crimson bubble, a gold gradient, blue
+ *    dialogue on a white bubble or a black line around white letters is the artist's design and is
+ *    reproduced. Black and grey lettering, and a page whose ink is only tinted because the whole
+ *    page is, are the page's own ink: they are re-lettered in this app's standard ink so the reader
+ *    can tell the translation from the original.
  * 2. **A ring has to separate something.** An outline is drawn only when the source drew one that
  *    is visible against both its ink and the paper, or when the ink cannot carry itself otherwise.
  *    Black letters ringed in black, or a ring the colour of the bubble, is not a style: drawing it
@@ -70,29 +71,28 @@ object RenderPalette {
     private const val LIGHT_INK = 0xFFF6F6F6.toInt()
 
     /**
-     * Least Lab chroma an ink needs before its colour is the artist's choice rather than a dark
-     * blue or a grey that happens to be blue-ish. Crimson sits at 66, gold at 63, a mid green and
-     * a purple at 45, and navy at 43 — which is why the hue band below has to do the last part.
+     * Least Lab chroma an ink needs before it is a colour at all. Below it the lettering is black,
+     * white or grey whatever its hue numbers say, and it comes out in the standard ink.
      */
-    private const val MIN_INK_CHROMA = 35f
+    private const val MIN_VISIBLE_CHROMA = 18f
 
     /**
-     * Past this chroma the colour is unmistakable whatever its hue — a royal blue at 68 is a choice
-     * to letter in blue, while navy at 43 is the page's own ink. The veto only has to cover the
-     * moderate range, which is where grey-blue and navy sit.
+     * How much more colourful than the paper under it an ink has to be before the colour is the
+     * artist's choice.
+     *
+     * A page with a colour cast lifts its lettering and its paper by the same hue, so the two stay
+     * close together however strong the cast is; a page whose paper is white and whose letters are
+     * blue picked that blue. This is what tells the two apart, which the old fixed hue band could
+     * not: dialogue drawn in navy on a white bubble was being re-lettered in black even though the
+     * artist had clearly chosen the colour.
+     */
+    private const val INK_ABOVE_PAPER_CHROMA = 14f
+
+    /**
+     * Past this chroma the colour is unmistakable on any paper — a royal blue at 68 is a choice to
+     * letter in blue — so the paper comparison is not needed.
      */
     private const val SURE_INK_CHROMA = 55f
-
-    /**
-     * Lab hues, in degrees, that read as the source's blue rather than as a chosen colour: navy,
-     * indigo and steel blue land at 265–295, while a purple the artist meant sits past 305 and a
-     * green at 150. Blue dialogue drawn in blue reads as lettering nobody removed.
-     *
-     * This band only applies to moderate chroma. It is a soft edge on purpose: a colour near it is
-     * a colour nobody can name, and the person's complaint puts those on the standard ink.
-     */
-    private const val BLUE_HUE_FROM = 245f
-    private const val BLUE_HUE_TO = 302f
 
     /** How far from the dominant colour a sample may be and still be the same paper. */
     private const val PAPER_TOLERANCE = 46f
@@ -148,7 +148,7 @@ object RenderPalette {
 
         // The artist's own lettering, kept whole — ink, gradient, outline and shadow — whenever the
         // paper under the block can still carry it. That is the answer for most coloured bubbles.
-        val artist = measured != null && isStylisedInk(measured)
+        val artist = measured != null && isStylisedInk(measured, paper.argb)
         if (artist) {
             val ink = measured!!.gradient?.meanArgb ?: measured.ink
             if (LetteringStyler.isLegible(measured, paper.argb)) {
@@ -160,7 +160,7 @@ object RenderPalette {
 
         // A colour read straight off the mask when the styler had no style to measure: thin or
         // partly erased lettering still leaves enough behind to say the block was lettered in red.
-        val vivid = originalTextColorArgb.takeIf { it != 0 && isStylisedInk(it) }
+        val vivid = originalTextColorArgb.takeIf { it != 0 && isStylisedInk(it, paper.argb) }
         if (vivid != null) {
             val candidate = LetteringStyle(ink = vivid, outline = measured?.outline ?: 0)
             if (LetteringStyler.isLegible(candidate, paper.argb)) {
@@ -196,7 +196,7 @@ object RenderPalette {
     /** The block palette, with a line's own vivid ink colour when it stands out from the paper. */
     fun forLine(block: TextPalette, style: RenderStyle, originalTextColorArgb: Int): TextPalette {
         if (block.gradient != null) return block
-        if (!style.autoContrast || originalTextColorArgb == 0 || !isStylisedInk(originalTextColorArgb)) {
+        if (!style.autoContrast || originalTextColorArgb == 0 || !isStylisedInk(originalTextColorArgb, block.backgroundArgb)) {
             return block
         }
         val paper = Paper(block.backgroundArgb)
@@ -377,19 +377,23 @@ object RenderPalette {
      * dark ink read through JPEG. A gradient counts only when every stop is such a colour: a
      * neutral or blue-grey gradient is the source's ink shading, not a design.
      */
-    private fun isStylisedInk(style: LetteringStyle): Boolean {
+    private fun isStylisedInk(style: LetteringStyle, paper: Int): Boolean {
         val stops = style.gradient?.stops?.map { it.argb }
-        if (!stops.isNullOrEmpty()) return stops.all { isStylisedInk(it) }
-        return isStylisedInk(style.ink)
+        if (!stops.isNullOrEmpty()) return stops.all { isStylisedInk(it, paper) }
+        return isStylisedInk(style.ink, paper)
     }
 
-    private fun isStylisedInk(argb: Int): Boolean {
+    /**
+     * True when [argb] is a colour somebody picked, judged against the paper it is drawn on: an ink
+     * that is visibly more colourful than that paper is a choice, and an ink lifted by the same cast
+     * as the paper is not.
+     */
+    private fun isStylisedInk(argb: Int, paper: Int): Boolean {
         if (argb == 0) return false
         val chroma = Colors.chroma(argb)
-        if (chroma < MIN_INK_CHROMA) return false
+        if (chroma < MIN_VISIBLE_CHROMA) return false
         if (chroma >= SURE_INK_CHROMA) return true
-        val hue = Colors.hueDegrees(argb)
-        return hue < BLUE_HUE_FROM || hue > BLUE_HUE_TO
+        return chroma - Colors.chroma(paper) >= INK_ABOVE_PAPER_CHROMA
     }
 
     /** The paper under a block: one colour, which is all any decision here needs from it. */

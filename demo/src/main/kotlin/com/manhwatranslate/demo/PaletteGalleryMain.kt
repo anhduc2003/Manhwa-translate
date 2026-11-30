@@ -79,6 +79,8 @@ private fun cases(): List<GalleryCase> = listOf(
         ),
     ),
     GalleryCase("viền gần trùng màu chữ đỏ", flat(0xFFFFFFFF.toInt()), 0xFFC0392B.toInt(), outline = 0xFFB0301F.toInt()),
+    GalleryCase("chữ navy như ảnh chụp trên bong bóng trắng", flat(0xFFFFFFFF.toInt()), 0xFF2E4A73.toInt()),
+    GalleryCase("cùng màu navy đó trên trang bị ám xanh", flat(0xFFA8C0E8.toInt()), 0xFF2E4A73.toInt()),
     GalleryCase("chữ vàng nhạt trên giấy trắng", flat(0xFFFFFFFF.toInt()), 0xFFFFE9A8.toInt()),
 )
 
