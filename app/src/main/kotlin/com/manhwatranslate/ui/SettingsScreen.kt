@@ -2040,38 +2040,20 @@ private fun LlmUrlSheet(
             fontSize = 13.sp,
             lineHeight = 18.sp,
         )
-        listOf(
-            Triple(
-                "Sailor2 1B Chat · Tiếng Việt (Q4_K_M · ~704 MB)",
-                "Sea AI Lab (Apache 2.0): chuyên Đông Nam Á & Tiếng Việt, rất nhẹ & nhanh trên CPU điện thoại.",
-                "https://huggingface.co/mradermacher/Sailor2-1B-Chat-GGUF/resolve/main/Sailor2-1B-Chat.Q4_K_M.gguf",
-            ),
-            Triple(
-                "SeaLLMs v3 1.5B Chat · Đa ngữ Việt (Q4_K_M · ~940 MB)",
-                "Tối ưu riêng Tiếng Việt và Anh/Hàn/Trung/Nhật, cân bằng tốc độ & chất lượng.",
-                "https://huggingface.co/mradermacher/SeaLLMs-v3-1.5B-Chat-GGUF/resolve/main/SeaLLMs-v3-1.5B-Chat.Q4_K_M.gguf",
-            ),
-            Triple(
-                "Qwen 2.5 1.5B Instruct (Q4_K_M · ~1.1 GB)",
-                "Alibaba (Apache 2.0): dịch tốt Anh/Hàn/Trung/Nhật → Tiếng Việt, nhẹ trên điện thoại.",
-                "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-            ),
+        (com.manhwatranslate.ai.CuratedOfflineModels.presets.map {
+            Triple(it.title, "${it.speedBadge} • ${it.subtitle}", it.url)
+        } + listOf(
             Triple(
                 "Gemma 2 2B Instruct (Q4_K_M · ~1.63 GB)",
                 "Google (Open Weights): văn phong dịch hội thoại tự nhiên.",
                 "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
             ),
             Triple(
-                "Qwen 2.5 3B Instruct (Q4_K_M · ~2.0 GB)",
-                "Chất lượng câu thoại manhwa mượt nhất trong nhóm nhẹ, hợp máy RAM >= 8 GB.",
-                "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
-            ),
-            Triple(
                 "Qwen 2.5 3B Uncensored · Abliterated (Q4_K_M · ~1.84 GB)",
                 "Không kiểm duyệt (abliterated): dịch thẳng lời thô, hành động gắt & 18+ không né.",
                 "https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf",
             ),
-        ).forEach { (title, subtitle, presetUrl) ->
+        )).forEach { (title, subtitle, presetUrl) ->
             val shape = RoundedCornerShape(14.dp)
             Column(
                 modifier = Modifier
@@ -2184,11 +2166,44 @@ private fun ApiKeySheet(
         )
 
         if (settings.provider == TranslationProviderType.OPENAI_COMPATIBLE) {
+            val apiPresets = listOf(
+                Triple("Kilo Free", "https://api.kilo.ai/api/gateway", "kilo-auto/free"),
+                Triple("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free"),
+                Triple("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+                Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+                Triple("xAI Grok", "https://api.x.ai/v1", "grok-4-fast-non-reasoning"),
+                Triple("Zhipu GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4.5-flash"),
+                Triple("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+                Triple("Ollama/Local", "http://127.0.0.1:11434/v1", "qwen2.5:7b"),
+            )
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(apiPresets.size) { idx ->
+                    val (label, pUrl, pModel) = apiPresets[idx]
+                    val selectedPreset = settings.openAiBaseUrl.trimEnd('/') == pUrl.trimEnd('/')
+                    OutlinedButton(
+                        onClick = { onUpdate { it.copy(openAiBaseUrl = pUrl, openAiModel = pModel) } },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedPreset) palette.accentPurple else palette.cardBorder,
+                        ),
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 11.5.sp,
+                            color = if (selectedPreset) palette.accentPurple else palette.textPrimary,
+                        )
+                    }
+                }
+            }
             OutlinedTextField(
                 value = settings.openAiBaseUrl,
                 onValueChange = { value -> onUpdate { it.copy(openAiBaseUrl = value) } },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Base URL") },
+                label = { Text("Base URL (OpenAI / Kilo / DeepSeek / Grok / GLM / Custom)") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
             )

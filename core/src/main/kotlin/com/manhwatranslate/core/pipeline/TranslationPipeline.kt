@@ -564,6 +564,7 @@ class TranslationPipeline(
         pageLetteringPx: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
+        val override = region.styleOverride
         val baseBox = region.uprightBox()
         val expanded = expandedBox(baseBox, options.boxExpansion)
         val measured = if (cleaned != null) {
@@ -584,7 +585,9 @@ class TranslationPipeline(
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
         // draw before it is measured, so the width the layout works out is the width it draws.
-        val face = ManhwaFonts.assetFor(font.family, font.weight, font.italic) ?: style.facePath
+        val face = override?.customAssetPath
+            ?: ManhwaFonts.assetFor(font.family, font.weight, font.italic)
+            ?: style.facePath
         val drawable = faceCoverage.fit(face, text)
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
@@ -601,21 +604,28 @@ class TranslationPipeline(
         } else {
             Float.MAX_VALUE
         }
-        val maxSize = minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
-            style.textSizeScale.coerceAtLeast(0.2f)
+        val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
+        val minSize = explicitSize ?: (style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f))
+        val maxSize = explicitSize ?: (
+            minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
+                style.textSizeScale.coerceAtLeast(0.2f)
+            )
+        val effectiveStroke = override?.strokeWidthFactor
+            ?: if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f
         val layoutStyle = LayoutStyle(
-            minTextSizePx = style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f),
+            minTextSizePx = minSize,
             maxTextSizePx = maxSize,
-            lineSpacing = style.lineSpacing,
+            lineSpacing = override?.lineSpacing ?: style.lineSpacing,
             maxLines = style.maxLines,
             font = font,
-            strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
+            strokeWidthFactor = effectiveStroke,
             preferredLines = region.lines.size,
-            alignment = BubbleLayoutAnalyzer.inferAlignment(region),
-            sourceLinePitchPx = sourceLinePitch(region),
+            alignment = override?.alignment ?: BubbleLayoutAnalyzer.inferAlignment(region),
+            sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = measuredSize ?: 0f,
+            preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
             capBandCenterYPx = capBandCenterY(region),
+            preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
         return layout.copy(facePath = face)
@@ -650,20 +660,28 @@ class TranslationPipeline(
 
     private fun fontFor(region: TextRegion, style: RenderStyle): FontSpec {
         val estimated = region.font
-        val family = when (style.fontMode) {
-            FontMode.AUTO -> estimated.family
-            FontMode.SANS -> FontFamilyKind.SANS
-            FontMode.SERIF -> FontFamilyKind.SERIF
-            FontMode.CONDENSED -> FontFamilyKind.CONDENSED
-            FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
-            FontMode.CUSTOM -> FontFamilyKind.CUSTOM
+        val override = region.styleOverride
+        val customPath = override?.customAssetPath
+        val family = when {
+            customPath != null -> FontFamilyKind.CUSTOM
+            override?.fontFamily != null -> override.fontFamily
+            else -> when (style.fontMode) {
+                FontMode.AUTO -> estimated.family
+                FontMode.SANS -> FontFamilyKind.SANS
+                FontMode.SERIF -> FontFamilyKind.SERIF
+                FontMode.CONDENSED -> FontFamilyKind.CONDENSED
+                FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
+                FontMode.CUSTOM -> FontFamilyKind.CUSTOM
+            }
         }
         val font = FontSpec(
             family = family,
-            weight = style.fontWeightOverride ?: estimated.weight,
-            italic = estimated.italic,
+            weight = override?.fontWeight ?: style.fontWeightOverride ?: estimated.weight,
+            italic = override?.italic ?: estimated.italic,
+            customFacePath = customPath,
         )
-        return font.copy(tracking = FontTracking.em(measurer, font))
+        val defaultTracking = FontTracking.em(measurer, font)
+        return font.copy(tracking = override?.letterSpacingEm ?: defaultTracking)
     }
 
     private fun expandedBox(
@@ -1256,7 +1274,10 @@ class TranslationPipeline(
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
-        for (region in regions) {
+        val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
+        for (region in orderedRegions) {
+            val override = region.styleOverride
+            if (override?.hidden == true) continue
             val translation = byId[region.id]
             val text = when {
                 translation == null -> if (options.keepOriginalWhenFailed) region.text else ""
@@ -1269,16 +1290,44 @@ class TranslationPipeline(
             if (text.isBlank()) continue
             val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
             faces?.put(region.id, layout.facePath)
+            val effectiveStyle = if (override == null) {
+                options.render
+            } else {
+                val hasExplicitColor = override.textColorArgb != null || override.strokeColorArgb != null
+                options.render.copy(
+                    autoContrast = override.autoContrast ?: if (hasExplicitColor) false else options.render.autoContrast,
+                    textColor = override.textColorArgb ?: options.render.textColor,
+                    strokeColor = override.strokeColorArgb ?: options.render.strokeColor,
+                    strokeWidthFactor = override.strokeWidthFactor ?: options.render.strokeWidthFactor,
+                    shadowEnabled = override.shadowEnabled ?: options.render.shadowEnabled,
+                    shadowColor = override.shadowColorArgb ?: options.render.shadowColor,
+                    opacity = override.opacity ?: options.render.opacity,
+                    lineSpacing = override.lineSpacing ?: options.render.lineSpacing,
+                    facePath = override.customAssetPath ?: options.render.facePath,
+                )
+            }
+            val effectiveLettering = when {
+                override?.shadowEnabled == false -> region.lettering?.copy(shadow = null)
+                override?.shadowColorArgb != null -> region.lettering?.copy(shadow = null)
+                else -> region.lettering
+            }
             items += RenderItem(
                 layout = layout,
-                style = options.render,
+                style = effectiveStyle,
                 rotationDegrees = region.rotationDegrees,
-                originalTextColorArgb = region.originalTextColorArgb,
-                lineTextColors = sourceLineColors(region, layout.lines.size),
-                strokeWidthFactor = region.strokeWidthFactor,
-                lettering = region.lettering,
+                originalTextColorArgb = if (override?.textColorArgb != null) 0 else region.originalTextColorArgb,
+                lineTextColors = if (override?.textColorArgb != null) emptyList() else sourceLineColors(region, layout.lines.size),
+                strokeWidthFactor = override?.strokeWidthFactor ?: region.strokeWidthFactor,
+                lettering = effectiveLettering,
                 sourceTextSizePx = region.originalTextSizePx,
                 lineRotationsDegrees = sourceLineRotations(region.lineAnglesDegrees, layout.lines.size),
+                plateColorArgb = override?.backgroundColorArgb ?: 0,
+                plateShape = override?.plateShape ?: com.manhwatranslate.core.model.PlateShape.ROUNDED,
+                platePaddingPx = override?.platePaddingPx ?: 0f,
+                explicitStrokeWidth = override?.strokeWidthFactor != null,
+                shadowOffsetX = override?.shadowOffsetX,
+                shadowOffsetY = override?.shadowOffsetY,
+                shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
         return items

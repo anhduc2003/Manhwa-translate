@@ -57,6 +57,8 @@ data class TextRegion(
      * curved shout or a slanted caption keeps the shape of its source lines this way.
      */
     val lineAnglesDegrees: List<Float> = emptyList(),
+    /** Manual canvas editor overrides for typography, color, alignment, visibility, and lock. */
+    val styleOverride: RegionStyleOverride? = null,
 ) {
     val lineBoxes: List<RectI> get() = lines.map { it.box }
     val isBlank: Boolean get() = text.isBlank()

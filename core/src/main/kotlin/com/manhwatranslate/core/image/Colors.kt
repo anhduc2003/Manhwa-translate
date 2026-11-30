@@ -24,6 +24,17 @@ object Colors {
 
     fun opaque(r: Int, g: Int, b: Int): Int = pack(0xFF, r, g, b)
 
+    fun blend(bg: Int, fg: Int, alpha: Float): Int {
+        val a = alpha.coerceIn(0f, 1f)
+        if (a <= 0f) return bg
+        if (a >= 1f) return pack(0xFF, red(fg), green(fg), blue(fg))
+        val inv = 1f - a
+        val r = (red(bg) * inv + red(fg) * a).toInt().coerceIn(0, 255)
+        val g = (green(bg) * inv + green(fg) * a).toInt().coerceIn(0, 255)
+        val b = (blue(bg) * inv + blue(fg) * a).toInt().coerceIn(0, 255)
+        return opaque(r, g, b)
+    }
+
     fun luminance(argb: Int): Float {
         val r = red(argb)
         val g = green(argb)

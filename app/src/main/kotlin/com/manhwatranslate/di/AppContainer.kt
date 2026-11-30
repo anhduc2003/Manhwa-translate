@@ -150,9 +150,19 @@ class AppContainer(context: Context) {
         existing?.close()
         return LocalLlmTranslationProvider(
             modelPath = modelPath,
+            context = appContext,
             tuningProvider = { latestSettings.toTranslationTuning() },
+            accelerationModeProvider = { latestSettings.accelerationMode },
+            gpuLayersProvider = { latestSettings.llmGpuLayers },
         ).also { cachedLocalLlm = it }
     }
+
+    val aiAssistantService = com.manhwatranslate.ai.AiAssistantService(
+        localLlmResolver = { localLlmFor(latestSettings.localLlmModelPath) },
+    )
+
+    fun hardwareProfileSummary(): String =
+        com.manhwatranslate.ai.DeviceHardwareProfiler.profile(appContext).summary()
 
     private fun onnxNmtFor(packId: String): OnnxNmtTranslationProvider = synchronized(onnxNmtLock) {
         val existing = cachedOnnxNmt

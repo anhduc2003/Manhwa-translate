@@ -7,6 +7,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.model.PlateShape
 import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
@@ -47,11 +48,35 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             item.lettering,
             item.sourceTextSizePx,
         )
+        val layerAlpha = (style.opacity.coerceIn(0.05f, 1f) * 255).toInt()
+        val useAlphaLayer = layerAlpha < 254
+        if (useAlphaLayer) {
+            canvas.saveLayerAlpha(null, layerAlpha)
+        }
         val turned = item.rotationDegrees
         if (turned != 0f) {
             // Lettering drawn along a slant is translated along the same line, not levelled out.
             canvas.save()
             canvas.rotate(turned, layout.box.centerX.toFloat(), layout.box.centerY.toFloat())
+        }
+        if (item.plateColorArgb != 0) {
+            paint.reset()
+            paint.isAntiAlias = true
+            paint.style = Paint.Style.FILL
+            paint.color = item.plateColorArgb
+            val pad = if (item.platePaddingPx > 0f) item.platePaddingPx else maxOf(4f, layout.padding) * 0.4f
+            val l = layout.box.left - pad
+            val t = layout.box.top - pad
+            val r = layout.box.right + pad
+            val b = layout.box.bottom + pad
+            when (item.plateShape) {
+                PlateShape.RECTANGLE -> canvas.drawRect(l, t, r, b, paint)
+                PlateShape.OVAL -> canvas.drawOval(l, t, r, b, paint)
+                PlateShape.ROUNDED -> {
+                    val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+                    canvas.drawRoundRect(l, t, r, b, corner, corner, paint)
+                }
+            }
         }
         paint.reset()
         paint.isAntiAlias = true
@@ -73,7 +98,11 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             )
         }
 
-        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val strokeFactor = if (item.explicitStrokeWidth || item.strokeWidthFactor > 0f) {
+            item.strokeWidthFactor
+        } else {
+            style.strokeWidthFactor
+        }
         val outlineWeight = layout.textSizePx * strokeFactor
         // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
         val measuredShadow = palette.shadowStyle
@@ -87,10 +116,10 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         } else {
             palette.shadow
         }
-        val shadowRadius = (measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
-            .coerceAtMost(layout.textSizePx * 0.35f)
-        val shadowDx = measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
-        val shadowDy = measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
+        val shadowRadius = (item.shadowSpreadPx ?: measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
+            .coerceAtMost(layout.textSizePx * 0.6f)
+        val shadowDx = item.shadowOffsetX ?: measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
+        val shadowDy = item.shadowOffsetY ?: measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
@@ -133,6 +162,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         }
         if (fitScale < 0.999f) canvas.restore()
         if (turned != 0f) canvas.restore()
+        if (useAlphaLayer) canvas.restore()
     }
 
     /**
