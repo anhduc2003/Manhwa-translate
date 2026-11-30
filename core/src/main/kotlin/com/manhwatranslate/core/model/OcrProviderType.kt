@@ -7,8 +7,7 @@ enum class OcrProviderType(
 ) {
     ML_KIT(
         label = "ML Kit trên máy",
-        hint = "Chạy offline, không cần server. Chọn bản đọc tự tin nhất trong bốn bộ chữ, " +
-            "và đọc lại ở cỡ lớn hơn những vùng chữ mờ hoặc quá nhỏ.",
+        hint = "Chạy offline, không cần server. Kết hợp comic-detector.onnx + ctd-seg-1024.onnx tích hợp sẵn.",
     ),
     PADDLE_ONNX(
         label = "PaddleOCR trên máy (ONNX)",

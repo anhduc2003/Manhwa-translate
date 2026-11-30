@@ -77,9 +77,7 @@ fun main(args: Array<String>) {
     }
 
     val measurer = AwtTextMeasurer()
-    val proposalFile = System.getProperty("proposals")?.let(::File)
     val pipeline = TranslationPipeline(
-        textDetector = proposalFile?.let { file -> FileProposals(file) },
         recognizer = recognizer,
         translationService = TranslationService(
             System.getProperty("translations")?.let { FileTranslator(File(it)) } ?: PseudoTranslator(),
@@ -95,12 +93,7 @@ fun main(args: Array<String>) {
         boxExpansion = 1.15f,
         maxTileHeight = 1800,
         sfxSensitivity = SFX_LEVEL,
-        detectMissedText = proposalFile != null,
     )
-    if (proposalFile != null) {
-        val proposals = FileProposals(proposalFile).detect(source)
-        println("Đề xuất dò chữ: ${proposals.size}, bật dò bổ sung: ${options.detectMissedText}")
-    }
     val started = System.currentTimeMillis()
     val result = runBlocking { pipeline.process(source, options) { } }
     val elapsed = System.currentTimeMillis() - started
@@ -226,28 +219,6 @@ private data class OcrDocument(
     val height: Int,
     val boxes: List<OcrBox>,
 )
-
-/** Replays a detector's proposals from a file, so a real page can be measured against them. */
-private class FileProposals(file: File) : com.manhwatranslate.core.scan.TextDetector {
-    private val proposals: List<com.manhwatranslate.core.scan.TextProposal> =
-        file.readLines()
-            .map(String::trim)
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .map { line ->
-                val parts = line.split(",").map { it.trim().toFloat() }
-                com.manhwatranslate.core.scan.TextProposal(
-                    box = com.manhwatranslate.core.geometry.RectI(
-                        parts[0].toInt(),
-                        parts[1].toInt(),
-                        parts[2].toInt(),
-                        parts[3].toInt(),
-                    ),
-                    angleDegrees = parts.getOrNull(4) ?: 0f,
-                )
-            }
-
-    override fun detect(image: ArgbImage): List<com.manhwatranslate.core.scan.TextProposal> = proposals
-}
 
 private fun readDocument(file: File): OcrDocument =
     Json { ignoreUnknownKeys = true }.decodeFromString(OcrDocument.serializer(), file.readText())

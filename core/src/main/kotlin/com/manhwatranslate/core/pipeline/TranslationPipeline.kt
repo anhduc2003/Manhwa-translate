@@ -49,7 +49,6 @@ import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
-import com.manhwatranslate.core.scan.TextProposal
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
 
@@ -758,7 +757,7 @@ class TranslationPipeline(
         warnings: MutableList<String>,
         onProgress: (PipelineProgress) -> Unit,
         pageOffsetY: Int,
-        lettering: List<TextProposal>?,
+        lettering: List<RectI>?,
     ): List<TextRegion> {
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
         val raw = ArrayList<TextRegion>()
@@ -788,7 +787,7 @@ class TranslationPipeline(
             // pass cannot see. A tile that already yields a full box of lettering at level is
             // upright text, so the tilted passes would only duplicate work. A tile the detector
             // finds no lettering in has no slanted line to recover, so it is skipped too.
-            val mayBeSlanted = lettering == null || lettering.any { it.box.intersects(tile.rect) }
+            val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
             if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted) {
                 raw += readTilted(tile, options)
             }
@@ -1001,7 +1000,7 @@ class TranslationPipeline(
         best.translated(rect.left, rect.top).copy(id = region.id)
     }
 
-    private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<TextProposal>? {
+    private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
         val detector = textDetector ?: return null
         return try {
             detector.detect(page)
@@ -1015,7 +1014,7 @@ class TranslationPipeline(
     private suspend fun recognizeMissed(
         page: ArgbImage,
         known: List<TextRegion>,
-        lettering: List<TextProposal>,
+        lettering: List<RectI>,
         options: PipelineOptions,
         onProgress: (PipelineProgress) -> Unit,
         pageOffsetY: Int,
@@ -1030,33 +1029,22 @@ class TranslationPipeline(
             ),
         )
         val found = ArrayList<TextRegion>()
-        proposals.forEachIndexed { index, proposal ->
-            // Lettering this small cannot be a line worth translating; the mask lights up on
-            // hair, rain and panel texture too, and reading every speck costs a model run each
-            // and turns into a page full of one-letter translations.
-            if (proposal.box.width < MIN_MISSED_SIDE || proposal.box.height < MIN_MISSED_SIDE) {
-                return@forEachIndexed
-            }
-            if (proposal.box.area < MIN_MISSED_AREA) return@forEachIndexed
-            // A line inside a bubble is read from the bubble, so the translation has a box that
-            // can hold it rather than a strip one line tall.
-            val target = proposal.bubble ?: proposal.box
-            val crop = target.expanded(EXTRA_PADDING).clamped(page.width, page.height)
-                ?: return@forEachIndexed
+        proposals.forEachIndexed { index, box ->
+            val crop = box.expanded(EXTRA_PADDING).clamped(page.width, page.height) ?: return@forEachIndexed
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
             val cropImage = page.crop(crop)
-            val mapped = try {
-                readProposal(crop, cropImage, options, index, proposal, pageOffsetY)
+            val tile = ImageTile(index, crop.translated(0, pageOffsetY), cropImage)
+            val regions = try {
+                activeRecognizer.recognize(tile, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()
             }
-            val usable = mapped
-                .filter { it.letterCount >= maxOf(options.minLetterCount, MIN_MISSED_LETTERS) }
-                .filter { fillsTarget(it, target) }
+            val mapped = if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
+            val usable = mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
             if (usable.isNotEmpty()) {
                 found += usable
-            } else if (!proposal.isTurned && options.rotationAngles.isNotEmpty()) {
+            } else if (options.rotationAngles.isNotEmpty()) {
                 val tilted = readTilted(ImageTile(index, crop, cropImage), options)
                     .filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
                 if (tilted.isNotEmpty()) {
@@ -1065,60 +1053,6 @@ class TranslationPipeline(
             }
         }
         return found
-    }
-
-    /**
-     * True when the letters just read take up enough of the box they were proposed in. A speck of
-     * texture that the recogniser spelled into two characters covers almost none of its proposal,
-     * while a real line of lettering covers a good share of its own box.
-     */
-    private fun fillsTarget(region: TextRegion, target: RectI): Boolean {
-        val area = target.area.coerceAtLeast(1L)
-        val covered = region.lines
-            .map { it.box.intersection(target)?.area ?: 0L }
-            .sum()
-            .coerceAtMost(area)
-        return covered.toFloat() / area.toFloat() >= MIN_MISSED_FILL
-    }
-
-    /**
-     * Reads one proposal. A turned proposal is levelled first: lettering drawn along a slant is
-     * invisible to a reader that expects a level line, and its axis-aligned crop carries enough
-     * artwork around the letters to confuse the reader even when it does see them. What comes back
-     * from the levelled crop is turned back onto the page, and the angle travels with it so the
-     * translation is laid out along the same line.
-     */
-    private suspend fun readProposal(
-        crop: RectI,
-        cropImage: ArgbImage,
-        options: PipelineOptions,
-        index: Int,
-        proposal: TextProposal,
-        pageOffsetY: Int,
-    ): List<TextRegion> {
-        if (!proposal.isTurned) {
-            val tile = ImageTile(index, crop.translated(0, pageOffsetY), cropImage)
-            val regions = activeRecognizer.recognize(tile, scriptFor(options))
-            return if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
-        }
-        val rotation = ImageRotation.of(cropImage, proposal.angleDegrees)
-        val turned = cropImage.rotated(rotation)
-        // The reader adds the tile's own offset to every box, and the levelled copy is not laid
-        // out at the crop's offset, so it is anchored at zero and mapped back by hand.
-        val tile = ImageTile(index, RectI(0, 0, turned.width, turned.height), turned)
-        val regions = activeRecognizer.recognize(tile, scriptFor(options))
-        return regions.map { region ->
-            val box = rotation.toSource(region.box).translated(crop.left, crop.top)
-            region.copy(
-                box = box,
-                lines = region.lines.map {
-                    it.copy(box = rotation.toSource(it.box).translated(crop.left, crop.top))
-                },
-                rotationDegrees = proposal.angleDegrees,
-                uprightWidthPx = region.box.width,
-                uprightHeightPx = region.box.height,
-            )
-        }
     }
 
     /**
@@ -1148,18 +1082,6 @@ class TranslationPipeline(
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16
-
-        /** Shortest side a proposal may have and still be worth a read. */
-        const val MIN_MISSED_SIDE = 24
-
-        /** Smallest proposal area worth a read, in page pixels. */
-        const val MIN_MISSED_AREA = 900L
-
-        /** Letters a missed read needs before it is taken for lettering rather than texture. */
-        const val MIN_MISSED_LETTERS = 3
-
-        /** Share of its proposal a missed read's letters must cover. */
-        const val MIN_MISSED_FILL = 0.12f
     }
 
     private fun isFlat(image: ArgbImage): Boolean {

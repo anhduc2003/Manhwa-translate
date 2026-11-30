@@ -55,19 +55,6 @@ tasks.register<JavaExec>("colorize") {
         .filter { it.isNotBlank() }
 }
 
-tasks.register<JavaExec>("proposals") {
-    group = "application"
-    description = "Prints and draws the detector's line proposals for a page: -Pargs=\"image.png outDir\""
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("com.manhwatranslate.demo.ProposalsMainKt")
-    workingDir = rootProject.projectDir
-    jvmArgs = listOf("-Xmx3g")
-    (project.findProperty("detector") as String?)?.let { systemProperty("model", it) }
-    args = ((project.findProperty("args") as String?) ?: "")
-        .split(" ")
-        .filter { it.isNotBlank() }
-}
-
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
@@ -78,7 +65,6 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
     (project.findProperty("truth") as String?)?.let { systemProperty("truth", it) }
     (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
-    (project.findProperty("proposals") as String?)?.let { systemProperty("proposals", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")

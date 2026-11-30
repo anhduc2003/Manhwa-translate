@@ -143,11 +143,11 @@ object HeatmapRegions {
     }
 
     fun uncovered(
-        proposals: List<TextProposal>,
+        proposals: List<RectI>,
         known: List<RectI>,
         minCoverage: Float = 0.5f,
-    ): List<TextProposal> = proposals.filter { proposal ->
-        val area = proposal.box.area.toFloat()
-        area > 0f && known.none { box -> (proposal.box.intersection(box)?.area ?: 0L) / area >= minCoverage }
+    ): List<RectI> = proposals.filter { proposal ->
+        val area = proposal.area.toFloat()
+        area > 0f && known.none { box -> (proposal.intersection(box)?.area ?: 0L) / area >= minCoverage }
     }
 }

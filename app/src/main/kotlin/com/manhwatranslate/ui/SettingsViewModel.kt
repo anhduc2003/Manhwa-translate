@@ -40,10 +40,6 @@ data class SettingsUiState(
     val downloadingOnnxNmtPackId: String? = null,
     val onnxNmtDownloadStage: String = "",
     val onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
-    val detectorModelInstalled: Boolean = false,
-    val downloadingDetectorModel: Boolean = false,
-    val detectorDownloadStage: String = "",
-    val detectorDownloadProgress: DownloadProgress = DownloadProgress(),
     val hardwareStatus: String = "",
 )
 
@@ -74,7 +70,6 @@ class SettingsViewModel(
                     modelUrlProblem = urlProblem,
                     installedOnnxPacks = readInstalledOnnxPacks(),
                     installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
-                    detectorModelInstalled = container.detectorModelStore.isInstalled(),
                     hardwareStatus = container.onnxAccelerator.statusSummary(),
                 )
             }
@@ -299,58 +294,6 @@ class SettingsViewModel(
                     },
                     onFailure = { error -> error.message ?: error.javaClass.simpleName },
                 ),
-            )
-        }
-    }
-
-    /**
-     * Downloads the optional page detector. Nothing is switched on until the file is complete and
-     * opens, so a link that answers with an error page never leaves the reader on a detector that
-     * cannot load.
-     */
-    fun downloadDetectorModel() {
-        if (_state.value.downloadingDetectorModel) return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(
-                downloadingDetectorModel = true,
-                detectorDownloadStage = "Đang kết nối…",
-                detectorDownloadProgress = DownloadProgress(),
-            )
-            runCatching {
-                container.detectorModelStore.download { progress ->
-                    _state.value = _state.value.copy(
-                        detectorDownloadStage = "Đang tải mô hình dò chữ…",
-                        detectorDownloadProgress = progress,
-                    )
-                }
-            }.onSuccess { result ->
-                val error = result.exceptionOrNull()
-                if (error != null) {
-                    _state.value = _state.value.copy(
-                        downloadingDetectorModel = false,
-                        detectorDownloadStage = "",
-                        detectorDownloadProgress = DownloadProgress(),
-                        message = "Không tải được mô hình dò chữ: ${error.message ?: error.javaClass.simpleName}",
-                    )
-                    return@launch
-                }
-                _state.value = _state.value.copy(
-                    downloadingDetectorModel = false,
-                    detectorDownloadStage = "",
-                    detectorDownloadProgress = DownloadProgress(),
-                    detectorModelInstalled = container.detectorModelStore.isInstalled(),
-                    message = "Đã cài ${com.manhwatranslate.vision.DetectorModelStore.LABEL}",
-                )
-            }
-        }
-    }
-
-    fun deleteDetectorModel() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { container.detectorModelStore.delete() }
-            _state.value = _state.value.copy(
-                detectorModelInstalled = container.detectorModelStore.isInstalled(),
-                message = "Đã xoá mô hình dò chữ nâng cao, quay lại bộ tích hợp sẵn",
             )
         }
     }

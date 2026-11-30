@@ -72,8 +72,7 @@ class AppContainer(context: Context) {
     val measurer = AndroidTextMeasurer(appContext.assets).apply { setCustomTypeface(fontStore.loadTypeface()) }
 
     val onnxAccelerator = OnnxAccelerator()
-    val detectorModelStore = com.manhwatranslate.vision.DetectorModelStore(appContext)
-    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator, detectorModelStore)
+    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
     val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
     val onnxOcrModelStore = OnnxOcrModelStore(appContext)
     val colorizeModelStore = com.manhwatranslate.vision.ColorizeModelStore(appContext)
