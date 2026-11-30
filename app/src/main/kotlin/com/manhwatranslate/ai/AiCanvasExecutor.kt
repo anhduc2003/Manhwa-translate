@@ -214,10 +214,10 @@ object AiCanvasExecutor {
                     val region = regions.firstOrNull { it.id == targetId } ?: return
                     val tr = translations.firstOrNull { it.regionId == targetId }
                     val nextId = (regions.maxOfOrNull { it.id } ?: -1) + 1
-                    val split = TextEditOperations.splitRegion(region, tr, nextId) ?: return
-                    regions = regions.filterNot { it.id == targetId } + split.map { it.first }
-                    translations = translations.filterNot { it.regionId == targetId } + split.map { it.second }
-                    currentSelectedId = split.first().first.id
+                    val (splitRegions, splitTrs) = TextEditOperations.splitRegion(region, tr, nextId) ?: return
+                    regions = regions.filterNot { it.id == targetId } + splitRegions
+                    translations = translations.filterNot { it.regionId == targetId } + splitTrs
+                    currentSelectedId = splitRegions.firstOrNull()?.id
                     appliedLabels += "✓ #${tool.number} Tách khung"
                 }
 
@@ -314,9 +314,12 @@ object AiCanvasExecutor {
                 }
 
                 EditorTool.SORT_READING_ORDER -> {
-                    val result = TextEditOperations.sortRegionsByReadingOrder(regions, translations)
-                    regions = result.regions
-                    translations = result.translations
+                    val sorted = TextEditOperations.sortReadingOrder(regions)
+                    val idMap = sorted.mapIndexed { idx, r -> r.id to idx }.toMap()
+                    regions = sorted.mapIndexed { idx, r -> r.withId(idx) }
+                    translations = translations.mapNotNull { tr ->
+                        idMap[tr.regionId]?.let { newId -> tr.copy(regionId = newId) }
+                    }
                     currentSelectedId = regions.firstOrNull()?.id
                     appliedLabels += "✓ #70 Xếp thứ tự đọc"
                 }
@@ -419,7 +422,9 @@ object AiCanvasExecutor {
                     appliedLabels += "✓ #140 Hoa đầu câu cả trang"
                 }
                 EditorTool.RESET_ALL_ROTATIONS -> {
-                    updateOverrideForIds(regions.map { it.id }) { it.copy(rotationDeg = 0f) }
+                    regions = regions.map { r ->
+                        if (r.styleOverride?.locked == true) r else r.copy(rotationDegrees = 0f, uprightWidthPx = 0, uprightHeightPx = 0)
+                    }
                     appliedLabels += "✓ #141 Góc 0° cả trang"
                 }
                 EditorTool.REFLOW_ALL_BOXES -> {
@@ -465,7 +470,7 @@ object AiCanvasExecutor {
                     appliedLabels += "✓ #27 Căn phải"
                 }
                 EditorTool.AUTO_CONTRAST -> {
-                    updateOverrideForIds(ids) { it.copy(autoContrast = !it.autoContrast) }
+                    updateOverrideForIds(ids) { it.copy(autoContrast = !(it.autoContrast ?: true)) }
                     appliedLabels += "✓ #38 Tương phản tự động"
                 }
                 EditorTool.PRESET_BLACK_ON_WHITE -> {
@@ -536,19 +541,29 @@ object AiCanvasExecutor {
                 }
                 EditorTool.PRESET_FONT_NARRATION, EditorTool.NARRATOR_BOX_PRESET -> {
                     updateOverrideForIds(ids) {
-                        it.copy(fontFamily = FontFamilyKind.SERIF, fontWeight = FontWeightLevel.MEDIUM, italic = false, plateBgColorArgb = 0xF2FFFFFF.toInt(), plateShape = PlateShape.RECTANGLE, platePaddingPx = 10, textColorArgb = 0xFF101010.toInt(), autoContrast = false)
+                        it.copy(fontFamily = FontFamilyKind.SERIF, fontWeight = FontWeightLevel.MEDIUM, italic = false, backgroundColorArgb = 0xF2FFFFFF.toInt(), plateShape = PlateShape.RECTANGLE, platePaddingPx = 10f, textColorArgb = 0xFF101010.toInt(), autoContrast = false)
                     }
                     appliedLabels += "✓ #${tool.number} Dẫn chuyện"
                 }
                 EditorTool.SFX_STYLE_PRESET -> {
-                    updateOverrideForIds(ids) {
-                        it.copy(fontFamily = FontFamilyKind.CONDENSED, fontWeight = FontWeightLevel.BLACK, rotationDeg = -10f, strokeWidthFactor = 0.16f, shadowEnabled = true, shadowSpreadPx = 6f)
+                    val targetSet = ids.toSet()
+                    regions = regions.map { r ->
+                        if (r.id in targetSet && r.styleOverride?.locked != true) {
+                            val ov = (r.styleOverride ?: RegionStyleOverride.Empty).copy(
+                                fontFamily = FontFamilyKind.CONDENSED,
+                                fontWeight = FontWeightLevel.BLACK,
+                                strokeWidthFactor = 0.16f,
+                                shadowEnabled = true,
+                                shadowSpreadPx = 6f,
+                            )
+                            r.copy(rotationDegrees = -10f, styleOverride = ov)
+                        } else r
                     }
                     appliedLabels += "✓ #133 Preset SFX"
                 }
                 EditorTool.SYSTEM_WINDOW_PRESET -> {
                     updateOverrideForIds(ids) {
-                        it.copy(fontFamily = FontFamilyKind.MONOSPACE, fontWeight = FontWeightLevel.BOLD, textColorArgb = 0xFF38BDF8.toInt(), strokeColorArgb = 0xFF0F172A.toInt(), strokeWidthFactor = 0.12f, plateBgColorArgb = 0xE60F172A.toInt(), plateShape = PlateShape.RECTANGLE, platePaddingPx = 10, shadowEnabled = true, autoContrast = false)
+                        it.copy(fontFamily = FontFamilyKind.MONOSPACE, fontWeight = FontWeightLevel.BOLD, textColorArgb = 0xFF38BDF8.toInt(), strokeColorArgb = 0xFF0F172A.toInt(), strokeWidthFactor = 0.12f, backgroundColorArgb = 0xE60F172A.toInt(), plateShape = PlateShape.RECTANGLE, platePaddingPx = 10f, shadowEnabled = true, autoContrast = false)
                     }
                     appliedLabels += "✓ #135 Preset Hệ thống"
                 }
@@ -653,7 +668,7 @@ object AiCanvasExecutor {
                 }
                 is AiCommandAction.SetStyle -> {
                     val targets = resolveTargets(action.regionIds, defaultAllIfNoSelection = true)
-                    val changed = updateOverrideForIds(targets, respectLock = true) { ov ->
+                    var changed = updateOverrideForIds(targets, respectLock = true) { ov ->
                         var next = ov
                         action.fontFamily?.let { next = next.copy(fontFamily = it) }
                         action.weight?.let { next = next.copy(fontWeight = it) }
@@ -661,8 +676,7 @@ object AiCanvasExecutor {
                         if (action.autoFitSize) next = next.copy(fontSizePx = null)
                         else action.fontSizePx?.let { next = next.copy(fontSizePx = it.coerceIn(8f, 120f)) }
                         action.lineSpacing?.let { next = next.copy(lineSpacing = it.coerceIn(0.85f, 1.8f)) }
-                        action.letterSpacing?.let { next = next.copy(letterSpacing = it.coerceIn(-0.1f, 0.25f)) }
-                        action.rotationDeg?.let { next = next.copy(rotationDeg = it.coerceIn(-45f, 45f)) }
+                        action.letterSpacing?.let { next = next.copy(letterSpacingEm = it.coerceIn(-0.1f, 0.25f)) }
                         action.alignment?.let { next = next.copy(alignment = it) }
                         action.textColorArgb?.let { next = next.copy(textColorArgb = it) }
                         action.strokeColorArgb?.let { next = next.copy(strokeColorArgb = it) }
@@ -673,16 +687,26 @@ object AiCanvasExecutor {
                         action.shadowOffsetY?.let { next = next.copy(shadowOffsetY = it.coerceIn(-20f, 20f)) }
                         action.shadowSpreadPx?.let { next = next.copy(shadowSpreadPx = it.coerceIn(0f, 16f)) }
                         action.opacity?.let { next = next.copy(opacity = it.coerceIn(0.15f, 1f)) }
-                        if (action.clearPlateBg) next = next.copy(plateBgColorArgb = null)
-                        else action.plateBgColorArgb?.let { next = next.copy(plateBgColorArgb = it) }
+                        if (action.clearPlateBg) next = next.copy(backgroundColorArgb = null)
+                        else action.plateBgColorArgb?.let { next = next.copy(backgroundColorArgb = it) }
                         action.plateShape?.let { next = next.copy(plateShape = it) }
-                        action.platePaddingPx?.let { next = next.copy(platePaddingPx = it.coerceIn(2, 32)) }
+                        action.platePaddingPx?.let { next = next.copy(platePaddingPx = it.toFloat().coerceIn(2f, 32f)) }
                         action.autoContrast?.let { next = next.copy(autoContrast = it) }
                         action.autoWrap?.let { next = next.copy(autoWrap = it) }
                         action.hidden?.let { next = next.copy(hidden = it) }
                         action.locked?.let { next = next.copy(locked = it) }
                         action.zOrder?.let { next = next.copy(zOrder = it) }
                         next
+                    }
+                    action.rotationDeg?.let { deg ->
+                        val clampedDeg = deg.coerceIn(-45f, 45f)
+                        val tSet = targets.toSet()
+                        regions = regions.map { r ->
+                            if (r.id in tSet && r.styleOverride?.locked != true) {
+                                changed = true
+                                r.copy(rotationDegrees = clampedDeg)
+                            } else r
+                        }
                     }
                     if (changed) appliedLabels += "✓ Kiểu chữ & màu (${targets.size} khung)"
                 }

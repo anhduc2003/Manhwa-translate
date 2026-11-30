@@ -2606,8 +2606,8 @@ class EditorViewModel(
                     fontSizePx = r.styleOverride?.fontSizePx,
                     locked = r.styleOverride?.locked == true,
                     hidden = r.styleOverride?.hidden == true,
-                    rotationDeg = r.styleOverride?.rotationDeg ?: r.angleDeg,
-                    isSfx = r.isSfx,
+                    rotationDeg = r.rotationDegrees,
+                    isSfx = r.rotationDegrees != 0f || r.originalTextSizePx >= 42f,
                 )
             },
         )
