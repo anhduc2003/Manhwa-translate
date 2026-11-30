@@ -53,6 +53,7 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword ?: releaseStorePassword
+                isV1SigningEnabled = true
             }
         }
         if (sharedDebugKeystore != null) {
@@ -61,6 +62,7 @@ android {
                 storePassword = System.getenv("MT_DEBUG_KEYSTORE_PASSWORD") ?: "android"
                 keyAlias = System.getenv("MT_DEBUG_KEY_ALIAS") ?: "androiddebugkey"
                 keyPassword = System.getenv("MT_DEBUG_KEYSTORE_PASSWORD") ?: "android"
+                isV1SigningEnabled = true
             }
         }
     }
