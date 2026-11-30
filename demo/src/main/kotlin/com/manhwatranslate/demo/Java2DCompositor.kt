@@ -81,19 +81,20 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             graphics.transform = scaled
         }
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
-        val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
+        val outlineWeight = layout.textSizePx * strokeFactor
         // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
         val measuredShadow = palette.shadowStyle
-        val shadowColour = when {
-            measuredShadow != null -> Color(
+        val shadowColour = if (measuredShadow != null) {
+            Color(
                 Colors.red(measuredShadow.argb),
                 Colors.green(measuredShadow.argb),
                 Colors.blue(measuredShadow.argb),
                 255,
             )
-            item.lettering != null -> null
-            style.shadowEnabled -> Color(0, 0, 0, 60)
-            else -> null
+        } else {
+            palette.shadow.takeIf { it != 0 }?.let {
+                Color(Colors.red(it), Colors.green(it), Colors.blue(it), Colors.alpha(it))
+            }
         }
         val shadowOffsetX = measuredShadow?.offsetX ?: 1.5f
         val shadowOffsetY = measuredShadow?.offsetY ?: 2.0f
@@ -135,10 +136,14 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 }
                 graphics.fill(drop)
             }
-            if (outlineWidth > 0.8f) {
-                graphics.color = withAlpha(linePalette.stroke, alpha)
-                graphics.stroke = BasicStroke(outlineWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                graphics.draw(shape)
+            // The line's own palette decides whether it wears a ring at all.
+            if (linePalette.stroke != 0 && linePalette.strokeScale > 0f) {
+                val outlineWidth = outlineWeight * linePalette.strokeScale * 2f
+                if (outlineWidth > 0.8f) {
+                    graphics.color = withAlpha(linePalette.stroke, alpha)
+                    graphics.stroke = BasicStroke(outlineWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                    graphics.draw(shape)
+                }
             }
             graphics.paint = paintFor(linePalette, layout, left, width, baseline, alpha)
             graphics.fill(shape)

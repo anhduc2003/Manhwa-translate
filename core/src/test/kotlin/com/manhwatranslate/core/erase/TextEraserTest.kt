@@ -106,6 +106,43 @@ class TextEraserTest {
         assertTrue(kotlin.math.abs(right - expectedRight) < 20, "right fill $right vs $expectedRight")
     }
 
+    private fun gradientPage(): ArgbImage {
+        val image = ArgbImage(240, 120, IntArray(240 * 120) { index ->
+            val x = index % 240
+            val shade = 100 + x * 60 / 240
+            Colors.opaque(shade, shade, shade)
+        })
+        for (y in 40 until 76) {
+            for (x in 60 until 180) {
+                image.set(x, y, Colors.opaque(20, 20, 20))
+            }
+        }
+        return image
+    }
+
+    @Test
+    fun `matching the background carries the bubble's gradient through the fill`() {
+        val image = gradientPage()
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 39, 182, 77))))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID, matchBackground = true)).erase(image, mask)
+
+        val left = Colors.red(image.get(80, 58))
+        val right = Colors.red(image.get(160, 58))
+        assertTrue(right > left + 12, "the fill flattened the bubble's own gradient: $left -> $right")
+    }
+
+    @Test
+    fun `without background matching the fill is the region's one flat colour`() {
+        val image = gradientPage()
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 39, 182, 77))))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID, matchBackground = false)).erase(image, mask)
+
+        val left = image.get(80, 58)
+        val right = image.get(160, 58)
+        assertEquals(left, right, "a fill that does not match the bubble paints one colour")
+        assertEquals(mask.backgroundArgb, left, "and that colour is the paper measured for the region")
+    }
+
     @Test
     fun `erasing outside the mask never happens`() {
         val image = bubblePage()

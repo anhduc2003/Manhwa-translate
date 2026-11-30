@@ -130,4 +130,29 @@ object Colors {
 
     /** Perceived brightness in 0..1, used to pick a readable text color for a background. */
     fun isDark(argb: Int): Boolean = luminance(argb) < 128f
+
+    /**
+     * WCAG relative luminance, 0 for black and 1 for white.
+     *
+     * This is not [luminance]: that one is a weighted channel sum, a cheap "is this dark" test.
+     * This one is gamma-aware, so two colours that look equally dark to the eye come out equally
+     * dark here, which is what makes the contrast ratio below agree with what a reader sees.
+     */
+    fun relativeLuminance(argb: Int): Float =
+        0.2126f * linear(red(argb) / 255f) +
+            0.7152f * linear(green(argb) / 255f) +
+            0.0722f * linear(blue(argb) / 255f)
+
+    /**
+     * WCAG contrast ratio of two colours: 1 for the same colour, 21 for black against white.
+     *
+     * Lettering decisions are made with this rather than with [distance] because the eye does not
+     * see channel differences. A black letter and a navy bubble are a long way apart in [distance]
+     * and yet almost the same colour on the page; the ratio calls them what they are.
+     */
+    fun contrastRatio(a: Int, b: Int): Float {
+        val first = relativeLuminance(a)
+        val second = relativeLuminance(b)
+        return (maxOf(first, second) + 0.05f) / (minOf(first, second) + 0.05f)
+    }
 }

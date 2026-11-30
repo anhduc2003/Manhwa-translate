@@ -2881,7 +2881,7 @@ private fun AdvancedTuningSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Tự chỉnh màu chữ",
-                subtitle = "Nền tối tự chuyển sang chữ sáng",
+                subtitle = "Theo màu chữ và viền của bản gốc khi còn đọc được; nền tối tự chuyển sang chữ sáng",
                 checked = settings.autoContrast,
                 onCheckedChange = { v -> onUpdate { it.copy(autoContrast = v) } },
             )
@@ -2889,7 +2889,7 @@ private fun AdvancedTuningSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Khớp màu nền",
-                subtitle = "Vá chỗ chữ gốc theo màu bong bóng thoại",
+                subtitle = "Vá chỗ chữ gốc bằng đúng màu bong bóng, kể cả khi bong bóng chuyển màu",
                 checked = settings.matchBackgroundColor,
                 onCheckedChange = { v -> onUpdate { it.copy(matchBackgroundColor = v) } },
             )

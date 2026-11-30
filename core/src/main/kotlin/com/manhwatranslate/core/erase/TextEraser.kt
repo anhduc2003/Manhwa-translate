@@ -22,6 +22,18 @@ data class EraseOptions(
     val solidContrastThreshold: Float = 6f,
     val maxSurfaceError: Float = 12f,
     val diffusionPasses: Int = 3,
+    /**
+     * Fill the erased letters with the bubble's own colour.
+     *
+     * On, the patch takes the colour the bubble has right under each letter — its tint, the
+     * gradient running across it and the grain of its paper — the seam with the surrounding pixels
+     * is corrected, and on flat paper the compression halo around the letters is painted back to
+     * the paper colour, so no silhouette of the old text survives. Off, the region keeps one flat
+     * colour, the paper measured for it, and nothing else is touched: a deliberately plainer patch
+     * for pages whose bubbles are already one colour, or for a reader who wants the fill kept
+     * simple. DIFFUSION and MODEL rebuild the background from the picture around it and so always
+     * match it; the switch is what the flat fill (SOLID, and AUTO on a flat bubble) obeys.
+     */
     val matchBackground: Boolean = true,
     /** After the fill, keeps going over ink the mask missed right next to it. */
     val removeResidualInk: Boolean = true,
@@ -113,7 +125,7 @@ class TextEraser(
         return EraseStats(
             mode = mode,
             pixelsErased = erased,
-            usedSurface = mask.surface != null && mode == EraseMode.SOLID,
+            usedSurface = usedSurface(mode, mask),
             modelTiles = tiles,
             modelFailure = failure,
         )
@@ -154,7 +166,7 @@ class TextEraser(
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
-                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                usedSurface = usedSurface(geometric, mask),
                 choice = "no filler, surface %.2f".format(surfaceScore.total),
             )
         }
@@ -167,7 +179,7 @@ class TextEraser(
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
-                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                usedSurface = usedSurface(geometric, mask),
                 choice = "surface exact %.2f (tint %.2f grain %.2f), model skipped".format(
                     surfaceScore.total, surfaceScore.tint, surfaceScore.grain,
                 ),
@@ -182,7 +194,7 @@ class TextEraser(
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
-                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                usedSurface = usedSurface(geometric, mask),
                 budgetExhausted = true,
                 choice = "budget spent after ${modelMillis}ms, surface %.2f".format(surfaceScore.total),
             )
@@ -212,7 +224,7 @@ class TextEraser(
                 return EraseStats(
                     mode = geometric,
                     pixelsErased = erased,
-                    usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                    usedSurface = usedSurface(geometric, mask),
                     modelFailure = model.lastFailure ?: "neural fill produced nothing",
                     choice = "model failed, surface %.2f".format(surfaceScore.total),
                 )
@@ -224,7 +236,7 @@ class TextEraser(
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
-                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                usedSurface = usedSurface(geometric, mask),
                 modelTiles = model.lastTiles,
                 choice = "surface %.2f beat the probe (margin %.2f)".format(surfaceScore.total, margin),
             )
@@ -239,7 +251,7 @@ class TextEraser(
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
-                usedSurface = geometric == EraseMode.SOLID && mask.surface != null,
+                usedSurface = usedSurface(geometric, mask),
                 modelFailure = model.lastFailure ?: "neural fill produced nothing",
                 choice = "model failed, surface %.2f".format(surfaceScore.total),
             )
@@ -254,7 +266,7 @@ class TextEraser(
         return EraseStats(
             mode = if (modelWins) EraseMode.MODEL else geometric,
             pixelsErased = erased,
-            usedSurface = !modelWins && geometric == EraseMode.SOLID && mask.surface != null,
+            usedSurface = !modelWins && usedSurface(geometric, mask),
             modelTiles = model.lastTiles,
             choice = "surface %.2f (tint %.2f grain %.2f) vs model %.2f (tint %.2f grain %.2f), margin %.2f".format(
                 surfaceScore.total, surfaceScore.tint, surfaceScore.grain,
@@ -442,7 +454,18 @@ class TextEraser(
         return distance
     }
 
+    /**
+     * Paints the mask over with the bubble's own colour.
+     *
+     * [surface] is the colour the bubble has under each letter — its tint, its gradient and its
+     * grain, fitted from the ring around the letters — and it is used only while
+     * [EraseOptions.matchBackground] is on. With matching off the region keeps one flat colour, the
+     * paper that was measured for it, so the patch is deliberately plainer than the bubble. The seam
+     * work below follows the same switch: with nothing to match, there is no seam to correct and no
+     * halo to flatten.
+     */
     private fun eraseSolid(target: ArgbImage, mask: TextMask, surface: BackgroundSurface?): Int {
+        val fitted = surface.takeIf { options.matchBackground }
         val pixels = target.pixels
         val width = mask.width
         var erased = 0
@@ -450,19 +473,15 @@ class TextEraser(
             if (mask.data[index].toInt() == 0) continue
             val x = index % width
             val y = index / width
-            val color = surface?.argbAt(x, y) ?: mask.backgroundArgb
+            val color = fitted?.argbAt(x, y) ?: mask.backgroundArgb
             pixels[(mask.top + y) * target.width + mask.left + x] = color
             erased++
         }
-        if (options.matchBackground && surface != null) {
-            applyHarmonicSeamCorrection(target, mask, surface)
-        }
+        if (fitted != null) applyHarmonicSeamCorrection(target, mask, fitted)
         if (options.removeResidualInk) {
             erased += eraseResidualInk(target, mask)
         }
-        if (mask.backgroundContrast <= FLAT_PAPER_CONTRAST && mask.surfaceError <= FLAT_PAPER_ERROR) {
-            flattenPaperHalo(target, mask)
-        }
+        if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
         return erased
     }
 
@@ -500,6 +519,10 @@ class TextEraser(
     /** Paper flat and noise-free enough that the fitted surface reproduces it exactly. */
     private fun isFlatPaper(mask: TextMask): Boolean =
         mask.backgroundContrast <= FLAT_PAPER_CONTRAST && mask.surfaceError <= FLAT_PAPER_ERROR
+
+    /** True when this run painted the bubble's fitted colour rather than one flat paper colour. */
+    private fun usedSurface(mode: EraseMode, mask: TextMask): Boolean =
+        options.matchBackground && mode == EraseMode.SOLID && mask.surface != null
 
     /** Loose form of [isFlatPaper]: the surface still explains the paper, grain included. */
     private fun solidCovers(mask: TextMask): Boolean =
@@ -542,7 +565,7 @@ class TextEraser(
     private fun finishRegion(target: ArgbImage, mask: TextMask): Int {
         var erased = 0
         if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
-        if (isFlatPaper(mask)) flattenPaperHalo(target, mask)
+        if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
         return erased
     }
 
