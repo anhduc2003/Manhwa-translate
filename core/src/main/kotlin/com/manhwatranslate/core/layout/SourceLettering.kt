@@ -37,7 +37,10 @@ object SourceLetteringEstimator {
     private const val MAX_MEASURED_OUTLINE = 0.12f
 
     /** Below this the angle is measurement noise on level lettering, not a slant. */
-    private const val MIN_LINE_ANGLE_DEGREES = 1.5f
+    private const val MIN_LINE_ANGLE_DEGREES = 2.5f
+
+    /** How far the two edges of a line's strokes may disagree before the angle is disbelieved. */
+    private const val MAX_EDGE_DISAGREEMENT_DEGREES = 3f
     private const val MAX_LINE_ANGLE_DEGREES = 15f
 
     /**
@@ -96,47 +99,87 @@ object SourceLetteringEstimator {
         return RectI(box.left, center - half, box.right, center + half)
     }
 
-    /** Angle of a line's mean ink height across its width, in degrees clockwise. */
+    /**
+     * Angle of a line's stroke across its width, in degrees clockwise.
+     *
+     * The line is read one column at a time, and only through the one run of ink that is its own
+     * stroke: a column that also catches the dots of the line above, or the tail of the line below,
+     * would otherwise shift its middle and invent a slant that is not on the page. The columns that
+     * survive are the ordinary ones, and the angle is the median of the slopes between them, which
+     * a handful of odd columns cannot bend. Both edges of the strokes have to agree on it: text that
+     * is really set at an angle turns as a whole, while a misread column moves only one edge.
+     */
     private fun lineAngle(mask: TextMask, box: RectI): Float? {
         val bounds = box.intersection(RectI(mask.left, mask.top, mask.right, mask.bottom)) ?: return null
         if (bounds.width < 24 || bounds.height < 4) return null
         val step = if (bounds.width > 240) 2 else 1
-        var count = 0
-        var sumX = 0.0
-        var sumY = 0.0
-        var sumXX = 0.0
-        var sumXY = 0.0
+        val runs = ArrayList<IntArray>(bounds.width)
         var x = bounds.left
         while (x < bounds.right) {
-            var total = 0
-            var sum = 0
-            var top = -1
-            var bottom = -1
-            for (y in bounds.top until bounds.bottom) {
-                if (!mask.at(x - mask.left, y - mask.top)) continue
-                if (top < 0) top = y
-                bottom = y
-                total++
-                sum += y
-            }
-            // A column filled top to bottom belongs to more than one line; skip it rather than
-            // letting two lines average into a slant.
-            val singleLine = total >= 1 && bottom - top < bounds.height - 1
-            if (singleLine) {
-                val dx = (x - bounds.left).toDouble()
-                val mean = sum.toDouble() / total
-                count++
-                sumX += dx
-                sumY += mean
-                sumXX += dx * dx
-                sumXY += dx * mean
-            }
+            val stroke = longestRun(mask, bounds, x)
+            if (stroke != null) runs += intArrayOf(x - bounds.left, stroke[0], stroke[1])
             x += step
         }
-        if (count < 8) return null
-        val denominator = count * sumXX - sumX * sumX
-        if (abs(denominator) < 1e-6) return null
-        val slope = (count * sumXY - sumX * sumY) / denominator
-        return Math.toDegrees(atan(slope)).toFloat()
+        if (runs.size < 10) return null
+        val heights = runs.map { it[2] - it[1] + 1 }.sorted()
+        val median = heights[heights.size / 2]
+        // An ordinary stroke column is about as tall as the median one. A column carrying a dot
+        // above or below its letter is far taller, and the full stop far shorter; neither can say
+        // where the line runs.
+        val kept = runs.filter {
+            val height = it[2] - it[1] + 1
+            height >= median * 0.75f && height <= median * 1.4f
+        }
+        if (kept.size < 10) return null
+        val sample = if (kept.size > 120) kept.filterIndexed { index, _ -> index % (kept.size / 120 + 1) == 0 } else kept
+        val centres = sample.map { it[0].toFloat() to (it[1] + it[2]) / 2f }
+        val bottoms = sample.map { it[0].toFloat() to it[2].toFloat() }
+        val tops = sample.map { it[0].toFloat() to it[1].toFloat() }
+        val middle = medianSlope(centres) ?: return null
+        val bottom = medianSlope(bottoms) ?: return null
+        val top = medianSlope(tops) ?: return null
+        val degrees = Math.toDegrees(atan(middle.toDouble())).toFloat()
+        val bottomDegrees = Math.toDegrees(atan(bottom.toDouble())).toFloat()
+        val topDegrees = Math.toDegrees(atan(top.toDouble())).toFloat()
+        if (abs(bottomDegrees - degrees) > MAX_EDGE_DISAGREEMENT_DEGREES) return null
+        if (abs(topDegrees - degrees) > MAX_EDGE_DISAGREEMENT_DEGREES) return null
+        return degrees
+    }
+
+    /**
+     * The one contiguous run of ink in a column that can be this line's own stroke: the longest,
+     * so a dot of the line above loses to the letters it sits over.
+     */
+    private fun longestRun(mask: TextMask, bounds: RectI, x: Int): IntArray? {
+        var best: IntArray? = null
+        var start = -1
+        for (y in bounds.top..bounds.bottom) {
+            val inside = y < bounds.bottom && mask.at(x - mask.left, y - mask.top)
+            if (inside) {
+                if (start < 0) start = y
+            } else if (start >= 0) {
+                val run = intArrayOf(start, y - 1, y - 1 - start + 1)
+                if (best == null || run[2] > best[2]) best = run
+                start = -1
+            }
+        }
+        // A run that fills the whole window belongs to more than one line; it cannot be measured.
+        if (best != null && best[2] >= bounds.height - 1) return null
+        return best
+    }
+
+    /** Median of the slopes between every pair of points: a fit that ignores a few stray columns. */
+    private fun medianSlope(points: List<Pair<Float, Float>>): Float? {
+        val slopes = ArrayList<Float>(points.size * points.size / 2)
+        for (i in points.indices) {
+            for (j in i + 1 until points.size) {
+                val dx = points[j].first - points[i].first
+                if (dx == 0f) continue
+                slopes += (points[j].second - points[i].second) / dx
+            }
+        }
+        if (slopes.isEmpty()) return null
+        slopes.sort()
+        return slopes[slopes.size / 2]
     }
 }

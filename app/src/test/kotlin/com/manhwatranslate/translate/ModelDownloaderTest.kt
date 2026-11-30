@@ -16,6 +16,14 @@ class ModelDownloaderTest {
     @TempDir
     lateinit var tempDir: File
 
+    /**
+     * A payload shaped like a model file: the magic word the downloader checks, then filler. The
+     * downloader refuses a `.gguf` that does not start with it, which is how a login page or an
+     * HTML error is kept out of the models folder.
+     */
+    private fun modelBytes(size: Int, seed: Int, from: Int = 0): ByteArray =
+        ByteArray(size) { ((it + from) * seed % 253).toByte() }.also { "GGUF".toByteArray().copyInto(it) }
+
     @Test
     fun `streams bytes and reports progress`() {
         val bytes = ByteArray(200 * 1024) { (it % 251).toByte() }
@@ -58,7 +66,7 @@ class ModelDownloaderTest {
 
     @Test
     fun `downloads a file over http into the target directory`() = runBlocking {
-        val payload = ByteArray(300 * 1024) { (it * 31 % 253).toByte() }
+        val payload = modelBytes(300 * 1024, seed = 31)
         val server = MockWebServer()
         server.enqueue(
             MockResponse()
@@ -88,7 +96,7 @@ class ModelDownloaderTest {
 
     @Test
     fun `resumes a half downloaded model with a range request`() = runBlocking {
-        val head = ByteArray(1000) { 7 }
+        val head = modelBytes(1000, seed = 0)
         val tail = ByteArray(200 * 1024) { 9 }
         val partial = File(tempDir, ".model.gguf.part")
         partial.writeBytes(head)
@@ -126,7 +134,7 @@ class ModelDownloaderTest {
 
     @Test
     fun `a server that ignores the range restarts the file`() = runBlocking {
-        val payload = ByteArray(1500) { 3 }
+        val payload = modelBytes(1500, seed = 3)
         File(tempDir, ".model.gguf.part").writeBytes(ByteArray(900) { 1 })
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody(okio.Buffer().write(payload)))

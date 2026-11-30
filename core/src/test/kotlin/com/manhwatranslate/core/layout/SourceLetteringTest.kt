@@ -163,6 +163,31 @@ class SourceLetteringTest {
     }
 
     @Test
+    fun `a window that catches the line above is still level lettering`() {
+        // Two level lines, the lower one's window reaching up into the dots hanging under the
+        // upper one on its left half. Read as one column of ink, those dots lift that half of the
+        // line's middle and the line comes out slanted by five degrees — lettering the translator
+        // then turns away from the rest of the block, which is what a reader sees as free rotation.
+        val data = ByteArray(width * height)
+        for (y in 20 until 40) for (x in 20 until 220) data[y * width + x] = 1
+        for (y in 44 until 50) for (x in 20 until 140) data[y * width + x] = 1
+        for (y in 70 until 90) for (x in 20 until 240) data[y * width + x] = 1
+        val region = TextRegion(
+            id = 0,
+            box = RectI(16, 16, 300, 96),
+            lines = listOf(
+                TextLine(RectI(20, 16, 240, 52), "AB"),
+                TextLine(RectI(16, 42, 300, 96), "CD"),
+            ),
+            text = "AB CD",
+        )
+
+        val rotations = SourceLetteringEstimator.lineRotations(mask(data), region)
+
+        assertEquals(0f, rotations[1], "the lower line is level though its window holds the dots above it")
+    }
+
+    @Test
     fun `level lettering reports no rotation at all`() {
         val image = blank()
         val data = ByteArray(width * height)
