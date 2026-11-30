@@ -122,16 +122,16 @@ object HeatmapRegions {
         return size + 1
     }
 
-    fun mergeOverlapping(boxes: List<RectI>, minContainment: Float = 0.35f): List<RectI> {
+    fun mergeOverlapping(boxes: List<RectI>): List<RectI> {
         val merged = ArrayList<RectI>(boxes.size)
         for (box in boxes) {
             var current = box
             var index = merged.size - 1
             while (index >= 0) {
                 val other = merged[index]
-                val shared = current.intersection(other)?.area ?: 0L
-                val smaller = minOf(current.area, other.area).coerceAtLeast(1L)
-                if (shared > 0L && shared.toFloat() / smaller.toFloat() >= minContainment) {
+                if (current.left <= other.right && other.left <= current.right &&
+                    current.top <= other.bottom && other.top <= current.bottom
+                ) {
                     current = current.union(other)
                     merged.removeAt(index)
                 }
@@ -143,11 +143,11 @@ object HeatmapRegions {
     }
 
     fun uncovered(
-        proposals: List<TextProposal>,
+        proposals: List<RectI>,
         known: List<RectI>,
         minCoverage: Float = 0.5f,
-    ): List<TextProposal> = proposals.filter { proposal ->
-        val area = proposal.box.area.toFloat()
-        area > 0f && known.none { box -> (proposal.box.intersection(box)?.area ?: 0L) / area >= minCoverage }
+    ): List<RectI> = proposals.filter { proposal ->
+        val area = proposal.area.toFloat()
+        area > 0f && known.none { box -> (proposal.intersection(box)?.area ?: 0L) / area >= minCoverage }
     }
 }

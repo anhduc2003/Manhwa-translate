@@ -15,11 +15,9 @@ import com.manhwatranslate.translate.ModelDownloadState
 import com.manhwatranslate.translate.ModelDownloader
 import com.manhwatranslate.translate.OnnxNmtModelStore
 import com.manhwatranslate.vision.OnnxOcrModelStore
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 data class SettingsUiState(
@@ -40,10 +38,6 @@ data class SettingsUiState(
     val downloadingOnnxNmtPackId: String? = null,
     val onnxNmtDownloadStage: String = "",
     val onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
-    val detectorModelInstalled: Boolean = false,
-    val downloadingDetectorModel: Boolean = false,
-    val detectorDownloadStage: String = "",
-    val detectorDownloadProgress: DownloadProgress = DownloadProgress(),
     val hardwareStatus: String = "",
 )
 
@@ -74,7 +68,6 @@ class SettingsViewModel(
                     modelUrlProblem = urlProblem,
                     installedOnnxPacks = readInstalledOnnxPacks(),
                     installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
-                    detectorModelInstalled = container.detectorModelStore.isInstalled(),
                     hardwareStatus = container.onnxAccelerator.statusSummary(),
                 )
             }
@@ -200,7 +193,7 @@ class SettingsViewModel(
                 .onSuccess { name ->
                     container.measurer.setCustomTypeface(container.fontStore.loadTypeface())
                     container.settingsRepository.update {
-                        it.copy(bundledFont = "", customFontName = name, fontMode = FontMode.CUSTOM)
+                        it.copy(customFontName = name, fontMode = FontMode.CUSTOM)
                     }
                     _state.value = _state.value.copy(message = "Đã tải font: $name")
                 }
@@ -303,58 +296,6 @@ class SettingsViewModel(
         }
     }
 
-    /**
-     * Downloads the optional page detector. Nothing is switched on until the file is complete and
-     * opens, so a link that answers with an error page never leaves the reader on a detector that
-     * cannot load.
-     */
-    fun downloadDetectorModel() {
-        if (_state.value.downloadingDetectorModel) return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(
-                downloadingDetectorModel = true,
-                detectorDownloadStage = "Đang kết nối…",
-                detectorDownloadProgress = DownloadProgress(),
-            )
-            runCatching {
-                container.detectorModelStore.download { progress ->
-                    _state.value = _state.value.copy(
-                        detectorDownloadStage = "Đang tải mô hình dò chữ…",
-                        detectorDownloadProgress = progress,
-                    )
-                }
-            }.onSuccess { result ->
-                val error = result.exceptionOrNull()
-                if (error != null) {
-                    _state.value = _state.value.copy(
-                        downloadingDetectorModel = false,
-                        detectorDownloadStage = "",
-                        detectorDownloadProgress = DownloadProgress(),
-                        message = "Không tải được mô hình dò chữ: ${error.message ?: error.javaClass.simpleName}",
-                    )
-                    return@launch
-                }
-                _state.value = _state.value.copy(
-                    downloadingDetectorModel = false,
-                    detectorDownloadStage = "",
-                    detectorDownloadProgress = DownloadProgress(),
-                    detectorModelInstalled = container.detectorModelStore.isInstalled(),
-                    message = "Đã cài ${com.manhwatranslate.vision.DetectorModelStore.LABEL}",
-                )
-            }
-        }
-    }
-
-    fun deleteDetectorModel() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { container.detectorModelStore.delete() }
-            _state.value = _state.value.copy(
-                detectorModelInstalled = container.detectorModelStore.isInstalled(),
-                message = "Đã xoá mô hình dò chữ nâng cao, quay lại bộ tích hợp sẵn",
-            )
-        }
-    }
-
     fun downloadOnnxOcrPack(packId: String) {
         if (_state.value.downloadingOnnxPackId != null) return
         val pack = container.onnxOcrModelStore.packForId(packId)
@@ -377,23 +318,6 @@ class SettingsViewModel(
                     )
                 }
             }.onSuccess {
-                // The pack is chosen only once it opens: a download that arrived truncated, or a
-                // recogniser that disagrees with its character table, would otherwise be selected
-                // and every page would quietly fall back to the on-device reader.
-                val problem = withContext(Dispatchers.IO) {
-                    container.onnxOcrModelStore.verifyPack(pack.id, container.onnxAccelerator)
-                }
-                if (problem != null) {
-                    container.onnxOcrModelStore.deletePack(pack.id)
-                    _state.value = _state.value.copy(
-                        downloadingOnnxPackId = null,
-                        onnxDownloadStage = "",
-                        onnxDownloadProgress = DownloadProgress(),
-                        installedOnnxPacks = readInstalledOnnxPacks(),
-                        message = "Gói ${pack.label} không dùng được: $problem",
-                    )
-                    return@launch
-                }
                 container.settingsRepository.update {
                     it.copy(
                         ocrProvider = OcrProviderType.PADDLE_ONNX,

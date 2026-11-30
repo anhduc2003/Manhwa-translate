@@ -124,13 +124,7 @@ class HomeViewModel(
                     break
                 } catch (error: TranslationException) {
                     _events.tryEmit(HomeEvent.Message(error.message ?: "Dịch thất bại"))
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    // The reader and the model runtimes fail with more than exceptions: a native
-                    // library that will not load, or an op the device cannot run, arrives as an
-                    // Error. Letting one out of this coroutine takes the whole app down instead of
-                    // losing one page, so everything a page can throw stops here.
+                } catch (error: Exception) {
                     _events.tryEmit(HomeEvent.Message("Lỗi xử lý ảnh: ${error.message ?: error.javaClass.simpleName}"))
                 }
             }

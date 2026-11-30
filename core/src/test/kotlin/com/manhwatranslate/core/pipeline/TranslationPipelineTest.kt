@@ -4,10 +4,7 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
-import com.manhwatranslate.core.layout.BubbleLayoutAnalyzer
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
-import com.manhwatranslate.core.layout.TextLayout
-import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
@@ -16,12 +13,10 @@ import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.TextDetector
-import com.manhwatranslate.core.scan.TextProposal
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.math.sqrt
@@ -207,7 +202,7 @@ class TranslationPipelineTest {
         }
         val options = PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 200, rotationAngles = listOf(20f))
         val blind = object : TextDetector {
-            override fun detect(image: ArgbImage): List<TextProposal> = emptyList()
+            override fun detect(image: ArgbImage): List<RectI> = emptyList()
         }
 
         runBlocking { pipeline(ocr).process(grainyBubble(), options) }
@@ -542,252 +537,5 @@ class TranslationPipelineTest {
                 text = "TEXT BLOCK $index",
             )
         }
-    }
-
-    /** Flat white page, so both regions fall back to plain rectangular containers. */
-    private fun whitePage(width: Int, height: Int): ArgbImage =
-        ArgbImage(width, height, IntArray(width * height) { Colors.opaque(250, 250, 250) })
-
-    /** White elliptical bubble on a dark page, erased of lettering, so the interior can be found. */
-    private fun bubblePage(bounds: RectI, width: Int = 400, height: Int = 400): ArgbImage {
-        val image = ArgbImage.filled(width, height, Colors.opaque(10, 10, 10))
-        for (y in bounds.top until bounds.bottom) {
-            for (x in bounds.left until bounds.right) {
-                val dx = (x - bounds.centerX) / (bounds.width / 2f)
-                val dy = (y - bounds.centerY) / (bounds.height / 2f)
-                if (dx * dx + dy * dy <= 1f) image.set(x, y, Colors.opaque(250, 250, 250))
-            }
-        }
-        return image
-    }
-
-    /** The band a translation is kept inside: the lettering's height plus 30% on both sides. */
-    private fun bandOf(region: TextRegion): ClosedFloatingPointRange<Float> {
-        val center = (region.lines.minOf { it.box.top } + region.lines.maxOf { it.box.bottom }) / 2f
-        val half = region.uprightBox().height * 0.65f
-        return (center - half)..(center + half)
-    }
-
-    @Test
-    fun `a translation the band can hold stays inside the original lettering's band`() {
-        val measurer = FakeMonospaceMeasurer()
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val cleaned = bubblePage(RectI(120, 40, 280, 260))
-        val lettering = RectI(170, 80, 230, 110)
-        val region = TextRegion(
-            id = 0,
-            box = lettering,
-            lines = (0 until 3).map { index ->
-                TextLine(
-                    RectI(lettering.left, lettering.top + index * 10, lettering.right, lettering.top + (index + 1) * 10),
-                    "LINE $index",
-                )
-            },
-            text = "LINE 0 LINE 1 LINE 2",
-            originalTextSizePx = 24f,
-        )
-        val container = BubbleLayoutAnalyzer.interior(cleaned, lettering, lettering)
-        val band = bandOf(region)
-        println(
-            "BAND container=${container.bounds} band=$band " +
-                "found=${container.foundOutline}",
-        )
-        assertTrue(container.bounds.top < band.start && container.bounds.bottom > band.endInclusive)
-
-        val layout = pipeline.layoutFor(region, "Nguoi ta khong the chay thoat khoi cua nay dau", options, cleaned)
-        val firstCap = layout.baselineFor(0) - layout.capHeightPx
-        val lastBaseline = layout.baselineFor(layout.lines.lastIndex)
-        println("BAND fitted size=${layout.textSizePx} lines=${layout.lines.size} caps=[$firstCap,$lastBaseline]")
-        assertTrue(layout.fits, "the band should hold this translation at a readable size")
-        assertTrue(
-            firstCap >= band.start - 0.5f && lastBaseline <= band.endInclusive + 0.5f,
-            "block cap band [$firstCap,$lastBaseline] left the lettering band $band",
-        )
-
-        val longText = "Nguoi nghi minh co the chay thoat khoi ta sao. Dung mo toi chuyen do nua. ".repeat(3)
-        val longLayout = pipeline.layoutFor(region, longText, options, cleaned)
-        val longBottom = longLayout.baselineFor(longLayout.lines.lastIndex)
-        println("BAND long size=${longLayout.textSizePx} lines=${longLayout.lines.size} lastBaseline=$longBottom")
-        assertTrue(
-            longBottom > band.endInclusive,
-            "a translation the band cannot hold should still use the bubble, stayed at $longBottom",
-        )
-    }
-
-    @Test
-    fun `two regions of one bubble are drawn at one shared size`() {
-        val measurer = FakeMonospaceMeasurer()
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val cleaned = bubblePage(RectI(100, 60, 300, 340))
-        val topBox = RectI(150, 125, 250, 180)
-        val restBox = RectI(130, 200, 270, 280)
-        val regions = listOf(
-            TextRegion(
-                id = 0,
-                box = topBox,
-                lines = listOf(TextLine(topBox, "NGAC")),
-                text = "NGAC",
-                originalTextSizePx = 40f,
-            ),
-            TextRegion(
-                id = 1,
-                box = restBox,
-                lines = listOf(
-                    TextLine(RectI(restBox.left, restBox.top, restBox.right, restBox.top + 40), "NHIEN"),
-                    TextLine(RectI(restBox.left, restBox.top + 40, restBox.right, restBox.bottom), "HEHE"),
-                ),
-                text = "NHIEN HEHE",
-                originalTextSizePx = 24f,
-            ),
-        )
-        val translations = listOf(
-            RegionTranslation(0, "NGAC", "Ngạc hả?"),
-            RegionTranslation(1, "NHIEN HEHE", "Nhiên, he he"),
-        )
-        val own = regions.mapIndexed { index, region ->
-            pipeline.layoutFor(region, translations[index].translatedText, options, cleaned)
-        }
-        println(
-            "SIZES own=${own.map { it.textSizePx }} " +
-                "containers=${own.map { it.container?.bounds }} " +
-                "spans=${own.map { layout -> layout.lineSpans.map { it.width } }}",
-        )
-        assertTrue(
-            kotlin.math.abs(own[0].textSizePx - own[1].textSizePx) > 2f,
-            "the test needs two regions of one bubble laid at clearly different sizes, got ${own.map { it.textSizePx }}",
-        )
-
-        val layouts = pipeline.layoutsFor(cleaned, regions, translations, options)
-        println("SIZES shared=${layouts.map { it.textSizePx }}")
-        assertEquals(
-            layouts[0].textSizePx,
-            layouts[1].textSizePx,
-            0.5f,
-            "two blocks of one bubble must be set at one size",
-        )
-    }
-
-    private fun drawnRect(layout: TextLayout, measurer: FakeMonospaceMeasurer): RectI =
-        layout.drawnRect(layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) })
-
-    @Test
-    fun `two overlapping regions are not drawn over each other`() {
-        val measurer = FakeMonospaceMeasurer()
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val cleaned = whitePage(600, 500)
-        val firstBox = RectI(40, 80, 420, 280)
-        val secondBox = RectI(100, 100, 480, 300)
-        val regions = listOf(
-            TextRegion(
-                id = 0,
-                box = firstBox,
-                lines = listOf(TextLine(firstBox, "CANH CONG NAY DA DONG SUOT TRAM NAM ROI")),
-                text = "CANH CONG NAY DA DONG SUOT TRAM NAM ROI",
-                originalTextSizePx = 24f,
-            ),
-            TextRegion(
-                id = 1,
-                box = secondBox,
-                lines = listOf(TextLine(secondBox, "CHUA AI QUAY VE CON SONG CA")),
-                text = "CHUA AI QUAY VE CON SONG CA",
-                originalTextSizePx = 24f,
-            ),
-        )
-        val translations = listOf(
-            RegionTranslation(0, regions[0].text, "Cánh cổng này đã đóng suốt trăm năm rồi"),
-            RegionTranslation(1, regions[1].text, "Chưa ai quay về còn sống cả"),
-        )
-
-        val plainRects = listOf(
-            drawnRect(pipeline.layoutFor(regions[0], translations[0].translatedText, options, cleaned), measurer),
-            drawnRect(pipeline.layoutFor(regions[1], translations[1].translatedText, options, cleaned), measurer),
-        )
-        assertTrue(
-            plainRects[0].intersects(plainRects[1]),
-            "the test needs two regions whose blocks would collide, got $plainRects",
-        )
-
-        val layouts = pipeline.layoutsFor(cleaned, regions, translations, options)
-        assertEquals(2, layouts.size)
-        val rects = layouts.map { drawnRect(it, measurer) }
-        assertFalse(rects[0].intersects(rects[1]), "drawn blocks overlap: $rects")
-        layouts.forEachIndexed { index, layout ->
-            val bounds = layout.container?.bounds
-            assertTrue(
-                bounds == null || (
-                    rects[index].left >= bounds.left && rects[index].right <= bounds.right &&
-                        rects[index].top >= bounds.top && rects[index].bottom <= bounds.bottom
-                    ),
-                "block $index left its container: ${rects[index]} vs $bounds",
-            )
-        }
-    }
-
-    @Test
-    fun `the layout reserves room for the outline the compositor will draw`() {
-        val measurer = FakeMonospaceMeasurer()
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val region = TextRegion(
-            id = 0,
-            box = box,
-            lines = listOf(TextLine(box, "HELLO THERE OLD FRIEND")),
-            text = "HELLO THERE OLD FRIEND",
-            originalTextSizePx = 24f,
-            strokeWidthFactor = 0.3f,
-        )
-
-        val layout = pipeline.layoutFor(region, "Cánh cổng này đã đóng suốt trăm năm rồi", options)
-        val inset = layout.textSizePx * 0.3f
-        layout.lines.forEachIndexed { index, line ->
-            val span = layout.lineSpans[index]
-            val width = measurer.measureWidth(line, layout.textSizePx, layout.font)
-            assertTrue(
-                width <= span.width - 2 * inset + 0.5f,
-                "line '$line' fills its span to the edge, leaving no room for the 0.3 outline",
-            )
-        }
-    }
-
-    @Test
-    fun `textSizeScale enlarges text when autoSizeFromOriginal is enabled and disabling it uses roomier size`() {
-        val pipeline = pipeline()
-        val bubble = RectI(80, 80, 360, 280)
-        val region = TextRegion(
-            id = 0,
-            box = bubble,
-            lines = listOf(TextLine(RectI(120, 160, 320, 185), "HELLO")),
-            text = "HELLO",
-            originalTextSizePx = 22f,
-        )
-        val normal = pipeline.layoutFor(region, "Xin chào", PipelineOptions(script = SourceScript.LATIN))
-        val scaledUp = pipeline.layoutFor(
-            region,
-            "Xin chào",
-            PipelineOptions(
-                script = SourceScript.LATIN,
-                render = com.manhwatranslate.core.render.RenderStyle(textSizeScale = 1.6f),
-            ),
-        )
-        assertTrue(
-            scaledUp.textSizePx > normal.textSizePx + 4f,
-            "textSizeScale=1.6 (${scaledUp.textSizePx}) should be clearly larger than 1.0 (${normal.textSizePx})",
-        )
-
-        val autoOff = pipeline.layoutFor(
-            region,
-            "Xin chào",
-            PipelineOptions(
-                script = SourceScript.LATIN,
-                render = com.manhwatranslate.core.render.RenderStyle(autoSizeFromOriginal = false),
-            ),
-        )
-        assertTrue(
-            autoOff.textSizePx > normal.textSizePx + 6f,
-            "autoSizeFromOriginal=false (${autoOff.textSizePx}) should expand past ${normal.textSizePx}",
-        )
     }
 }

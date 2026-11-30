@@ -180,7 +180,7 @@ class WebReaderViewModel(
         viewModelScope.launch {
             container.settingsRepository.update { it.copy(webBlockAds = enabled) }
         }
-        _state.value = _state.value.copy(adBlockEnabled = enabled)
+        _state.value = _state.value.copy(adBlockEnabled = enabled, clearSignal = _state.value.clearSignal + 1)
     }
 
     fun clearTranslatedPages() {

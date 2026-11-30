@@ -11,11 +11,9 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.RegionTranslation
-import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.pipeline.TranslationPipeline
-import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
@@ -177,24 +175,18 @@ class EditorViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch lại")
             try {
-                settings = container.settingsRepository.current()
-                val script = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript
-                val service = TranslationService(
-                    container.providerFor(settings),
-                    backups = container.backupsFor(settings),
-                )
-                val batch = service.translate(
-                    regions = listOf(region),
-                    script = script,
+                val provider = container.providerFor(settings)
+                val result = provider.translate(
+                    texts = listOf(region.text),
+                    sourceLanguage = if (region.script != com.manhwatranslate.core.model.SourceScript.AUTO) {
+                        region.script
+                    } else {
+                        settings.sourceScript
+                    },
                     target = settings.target,
-                    minLetterCount = 1,
-                )
-                val result = batch.translations.firstOrNull()?.translatedText.orEmpty()
+                ).firstOrNull().orEmpty()
                 if (result.isBlank()) {
-                    _state.value = _state.value.copy(
-                        busy = false,
-                        message = batch.warnings.firstOrNull() ?: "Không nhận được bản dịch mới",
-                    )
+                    _state.value = _state.value.copy(busy = false, message = "Không nhận được bản dịch mới")
                     return@launch
                 }
                 val updated = page.translations.map { translation ->
@@ -256,7 +248,6 @@ class EditorViewModel(
                     edited = true,
                 ),
                 label = "Đang vẽ lại",
-                cleanedChanged = true,
             )
         }
     }
@@ -266,11 +257,7 @@ class EditorViewModel(
         return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
     }
 
-    private fun renderAndPersist(
-        page: SavedPage,
-        label: String,
-        cleanedChanged: Boolean = false,
-    ) {
+    private fun renderAndPersist(page: SavedPage, label: String) {
         val cleanedImage = cleaned ?: return
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = label)
@@ -280,11 +267,7 @@ class EditorViewModel(
             val composedImage = result.image
             composed = composedImage
             withContext(Dispatchers.IO) {
-                container.projectStore.updatePage(
-                    page = page,
-                    cleaned = if (cleanedChanged) cleanedImage else null,
-                    rendered = composedImage,
-                )
+                container.projectStore.updatePage(page, composedImage)
             }
             val display = if (_state.value.showOriginal) {
                 sourceImage(page)?.toImageBitmap()

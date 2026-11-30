@@ -49,7 +49,6 @@ import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
-import com.manhwatranslate.core.scan.TextProposal
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
 
@@ -113,39 +112,6 @@ private const val REREAD_MIN_PADDING = 8
  */
 private const val PAGE_SIZE_PULL_MIN = 0.9f
 private const val PAGE_SIZE_PULL_MAX = 1.1f
-
-/**
- * How much taller than the original lettering's band a block may be before it counts as leaving
- * the band. Vietnamese diacritics reach above the caps and below the baseline, so the band gets
- * this much room on both sides before the layout falls back to the whole bubble.
- */
-private const val BAND_ALLOWANCE = 0.30f
-
-/**
- * A read this unsure is not a reading of the page: the recogniser guessed at something it could
- * not spell out, most often a sound effect drawn by hand.
- */
-private const val LOW_READ_CONFIDENCE = 0.85f
-
-/**
- * Letters a low-confidence read needs before it is taken for dialogue anyway. A sentence that the
- * recogniser was unsure of still reads as a sentence; a scrap of five letters under the same
- * confidence is a mark it spelled out of a drawing.
- */
-private const val SHORT_READ_LETTERS = 6
-
-/** Size difference below which two blocks in one bubble already read as the same size. */
-private const val SIZE_MATCH_TOLERANCE_PX = 0.5f
-
-/** Share of the smaller interior two containers must overlap to count as one bubble. */
-private const val SHARED_BUBBLE_SHARE = 0.6f
-
-/**
- * Vertical gap two interiors may leave and still be one bubble cut into regions: the fitted
- * interior of each region tiles the bubble, while two separate bubbles always pay their shared
- * wall plus the clearance kept on both sides.
- */
-private const val TILED_GAP_PX = 4f
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -596,8 +562,6 @@ class TranslationPipeline(
         options: PipelineOptions,
         cleaned: ArgbImage?,
         pageLetteringPx: Float? = null,
-        avoid: List<RectI> = emptyList(),
-        pinnedSizePx: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val baseBox = region.uprightBox()
@@ -623,70 +587,34 @@ class TranslationPipeline(
         } else {
             pageLetteringPx ?: ownSize
         }
-        val scale = style.textSizeScale.coerceAtLeast(0.2f)
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
                 ORIGINAL_SIZE_ALLOWANCE
         } else {
             Float.MAX_VALUE
         }
-        val maxSize = minOf(
-            style.maxTextSizePx * maxOf(1f, scale),
-            maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize)) * scale,
-        )
-        val minSize = style.minTextSizePx * scale
-        // A block sharing its bubble with another is set at the size they agreed on, inside the
-        // readable range this block's own lettering allows.
-        val pinned = pinnedSizePx?.coerceIn(minSize, maxSize)
-        val preferredSize = when {
-            pinned != null -> pinned
-            options.render.autoSizeFromOriginal && measuredSize != null ->
-                (measuredSize * scale * ORIGINAL_SIZE_ALLOWANCE).coerceAtMost(maxSize)
-            else -> 0f
-        }
+        val maxSize = minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
+            style.textSizeScale.coerceAtLeast(0.2f)
         val layoutStyle = LayoutStyle(
-            minTextSizePx = minSize,
-            maxTextSizePx = pinned ?: maxSize,
+            minTextSizePx = style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f),
+            maxTextSizePx = maxSize,
             lineSpacing = style.lineSpacing,
             maxLines = style.maxLines,
             font = font,
-            strokeWidthFactor = maxOf(region.strokeWidthFactor, style.strokeWidthFactor),
+            strokeWidthFactor = if (style.strokeWidthFactor > 0f) style.strokeWidthFactor else 0f,
             preferredLines = region.lines.size,
             alignment = BubbleLayoutAnalyzer.inferAlignment(region),
             sourceLinePitchPx = sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = preferredSize,
+            preferredSizePx = measuredSize ?: 0f,
             capBandCenterYPx = capBandCenterY(region),
         )
-        val layout = when {
-            container == null -> layoutEngine.layout(drawable, expanded, layoutStyle, avoid)
-            else -> {
-                // First try to keep the whole block inside the band the original lettering
-                // occupied, so a translation needing one more line does not grow past the region
-                // the reader saw. A translation the band cannot hold uses the bubble as before.
-                val banded = bandContainer(container, region)
-                    ?.let { layoutEngine.layout(drawable, it, layoutStyle, avoid) }
-                if (banded != null && banded.fits) banded else layoutEngine.layout(drawable, container, layoutStyle, avoid)
-            }
+        val layout = if (container != null) {
+            layoutEngine.layout(drawable, container, layoutStyle)
+        } else {
+            layoutEngine.layout(drawable, expanded, layoutStyle)
         }
         return layout.copy(facePath = face)
-    }
-
-    /**
-     * The interior cut down to the original lettering's vertical band: the band's own height plus
-     * [BAND_ALLOWANCE] on both sides, centred on the cap band. Horizontal extent keeps the
-     * container's row spans, so the bubble's width is used exactly as before. Null when the
-     * region has no measurable band.
-     */
-    private fun bandContainer(
-        container: com.manhwatranslate.core.layout.TextContainer,
-        region: TextRegion,
-    ): com.manhwatranslate.core.layout.TextContainer? {
-        val center = capBandCenterY(region) ?: return null
-        val height = region.uprightBox().height.toFloat()
-        if (height <= 0f) return null
-        val half = height * (1f + BAND_ALLOWANCE) / 2f
-        return container.rowsBetween(center - half, center + half)
     }
 
     /**
@@ -758,7 +686,7 @@ class TranslationPipeline(
         warnings: MutableList<String>,
         onProgress: (PipelineProgress) -> Unit,
         pageOffsetY: Int,
-        lettering: List<TextProposal>?,
+        lettering: List<RectI>?,
     ): List<TextRegion> {
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
         val raw = ArrayList<TextRegion>()
@@ -788,9 +716,9 @@ class TranslationPipeline(
             // pass cannot see. A tile that already yields a full box of lettering at level is
             // upright text, so the tilted passes would only duplicate work. A tile the detector
             // finds no lettering in has no slanted line to recover, so it is skipped too.
-            val mayBeSlanted = lettering == null || lettering.any { it.box.intersects(tile.rect) }
+            val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
             if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted) {
-                raw += readTilted(tile, options)
+                raw += readTilted(tile, options, pageOffsetY)
             }
         }
         return dedupe(raw)
@@ -804,6 +732,7 @@ class TranslationPipeline(
     private suspend fun readTilted(
         tile: ImageTile,
         options: PipelineOptions,
+        pageOffsetY: Int,
     ): List<TextRegion> {
         if (options.rotationAngles.isEmpty()) return emptyList()
         val found = ArrayList<TextRegion>()
@@ -837,7 +766,7 @@ class TranslationPipeline(
                     uprightHeightPx = region.box.height,
                 )
                     .translated(tile.rect.left, tile.rect.top)
-                found += mapped
+                found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
             }
         }
         return found
@@ -949,10 +878,10 @@ class TranslationPipeline(
                 lettering = proposals,
             )
         }
-        val refined = RegionMerger.refine(raw, mergerOptions, image = page)
+        val refined = RegionMerger.refine(raw, mergerOptions)
         val withMissed = if (proposals != null) {
             val extra = recognizeMissed(page, refined, proposals, options, onProgress, pageOffsetY)
-            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions, image = page)
+            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions)
         } else {
             refined
         }
@@ -1001,7 +930,7 @@ class TranslationPipeline(
         best.translated(rect.left, rect.top).copy(id = region.id)
     }
 
-    private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<TextProposal>? {
+    private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
         val detector = textDetector ?: return null
         return try {
             detector.detect(page)
@@ -1015,7 +944,7 @@ class TranslationPipeline(
     private suspend fun recognizeMissed(
         page: ArgbImage,
         known: List<TextRegion>,
-        lettering: List<TextProposal>,
+        lettering: List<RectI>,
         options: PipelineOptions,
         onProgress: (PipelineProgress) -> Unit,
         pageOffsetY: Int,
@@ -1030,95 +959,20 @@ class TranslationPipeline(
             ),
         )
         val found = ArrayList<TextRegion>()
-        proposals.forEachIndexed { index, proposal ->
-            // Lettering this small cannot be a line worth translating; the mask lights up on
-            // hair, rain and panel texture too, and reading every speck costs a model run each
-            // and turns into a page full of one-letter translations.
-            if (proposal.box.width < MIN_MISSED_SIDE || proposal.box.height < MIN_MISSED_SIDE) {
-                return@forEachIndexed
-            }
-            if (proposal.box.area < MIN_MISSED_AREA) return@forEachIndexed
-            // A line inside a bubble is read from the bubble, so the translation has a box that
-            // can hold it rather than a strip one line tall.
-            val target = proposal.bubble ?: proposal.box
-            val crop = target.expanded(EXTRA_PADDING).clamped(page.width, page.height)
-                ?: return@forEachIndexed
+        proposals.forEachIndexed { index, box ->
+            val crop = box.expanded(EXTRA_PADDING).clamped(page.width, page.height) ?: return@forEachIndexed
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
-            val cropImage = page.crop(crop)
-            val mapped = try {
-                readProposal(crop, cropImage, options, index, proposal, pageOffsetY)
+            val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
+            val regions = try {
+                activeRecognizer.recognize(tile, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()
             }
-            val usable = mapped
-                .filter { it.letterCount >= maxOf(options.minLetterCount, MIN_MISSED_LETTERS) }
-                .filter { fillsTarget(it, target) }
-            if (usable.isNotEmpty()) {
-                found += usable
-            } else if (!proposal.isTurned && options.rotationAngles.isNotEmpty()) {
-                val tilted = readTilted(ImageTile(index, crop, cropImage), options)
-                    .filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
-                if (tilted.isNotEmpty()) {
-                    found += tilted.maxBy { it.letterCount }
-                }
-            }
+            val mapped = if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
+            found += mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
         }
         return found
-    }
-
-    /**
-     * True when the letters just read take up enough of the box they were proposed in. A speck of
-     * texture that the recogniser spelled into two characters covers almost none of its proposal,
-     * while a real line of lettering covers a good share of its own box.
-     */
-    private fun fillsTarget(region: TextRegion, target: RectI): Boolean {
-        val area = target.area.coerceAtLeast(1L)
-        val covered = region.lines
-            .map { it.box.intersection(target)?.area ?: 0L }
-            .sum()
-            .coerceAtMost(area)
-        return covered.toFloat() / area.toFloat() >= MIN_MISSED_FILL
-    }
-
-    /**
-     * Reads one proposal. A turned proposal is levelled first: lettering drawn along a slant is
-     * invisible to a reader that expects a level line, and its axis-aligned crop carries enough
-     * artwork around the letters to confuse the reader even when it does see them. What comes back
-     * from the levelled crop is turned back onto the page, and the angle travels with it so the
-     * translation is laid out along the same line.
-     */
-    private suspend fun readProposal(
-        crop: RectI,
-        cropImage: ArgbImage,
-        options: PipelineOptions,
-        index: Int,
-        proposal: TextProposal,
-        pageOffsetY: Int,
-    ): List<TextRegion> {
-        if (!proposal.isTurned) {
-            val tile = ImageTile(index, crop.translated(0, pageOffsetY), cropImage)
-            val regions = activeRecognizer.recognize(tile, scriptFor(options))
-            return if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
-        }
-        val rotation = ImageRotation.of(cropImage, proposal.angleDegrees)
-        val turned = cropImage.rotated(rotation)
-        // The reader adds the tile's own offset to every box, and the levelled copy is not laid
-        // out at the crop's offset, so it is anchored at zero and mapped back by hand.
-        val tile = ImageTile(index, RectI(0, 0, turned.width, turned.height), turned)
-        val regions = activeRecognizer.recognize(tile, scriptFor(options))
-        return regions.map { region ->
-            val box = rotation.toSource(region.box).translated(crop.left, crop.top)
-            region.copy(
-                box = box,
-                lines = region.lines.map {
-                    it.copy(box = rotation.toSource(it.box).translated(crop.left, crop.top))
-                },
-                rotationDegrees = proposal.angleDegrees,
-                uprightWidthPx = region.box.width,
-                uprightHeightPx = region.box.height,
-            )
-        }
     }
 
     /**
@@ -1148,18 +1002,6 @@ class TranslationPipeline(
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16
-
-        /** Shortest side a proposal may have and still be worth a read. */
-        const val MIN_MISSED_SIDE = 24
-
-        /** Smallest proposal area worth a read, in page pixels. */
-        const val MIN_MISSED_AREA = 900L
-
-        /** Letters a missed read needs before it is taken for lettering rather than texture. */
-        const val MIN_MISSED_LETTERS = 3
-
-        /** Share of its proposal a missed read's letters must cover. */
-        const val MIN_MISSED_FILL = 0.12f
     }
 
     private fun isFlat(image: ArgbImage): Boolean {
@@ -1229,21 +1071,16 @@ class TranslationPipeline(
     ): PreparedPage {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
-        val furniture = CreditFilter.pageFurniture(detected)
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                region.id in furniture -> skipped += region
-                // A mark with no word in it — "!", "?", a lone numeral — has nothing to translate.
-                // Erasing it and setting it again at a guessed size only leaves an empty bubble.
-                region.text.none { it.isLetter() } -> skipped += region
-                isUnsureScrap(region) -> skipped += region
+                CreditFilter.isPageCredit(region) -> skipped += region
                 analysis.isSoundEffect -> skipped += region
                 else -> kept += region
             }
         }
         if (skipped.isNotEmpty()) {
-            warnings += "Bỏ qua ${skipped.size} vùng không phải lời thoại"
+            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
         }
 
         val working = page.copy()
@@ -1257,18 +1094,17 @@ class TranslationPipeline(
             val mask = maskBuilder.build(page, region)
             if (mask != null && mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
             val lettering = mask?.let { estimateLettering(page, region, it, options) }
-            val oriented = lettering?.region ?: region
-            val updated = oriented.copy(
+            val updated = region.copy(
                 lines = if (mask != null) {
-                    oriented.lines.map { line ->
+                    region.lines.map { line ->
                         line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
                     }
                 } else {
-                    oriented.lines
+                    region.lines
                 },
-                font = lettering?.font ?: oriented.font,
-                originalTextSizePx = lettering?.sizePx ?: oriented.originalTextSizePx,
-                originalTextColorArgb = mask?.inkArgb ?: oriented.originalTextColorArgb,
+                font = lettering?.font ?: region.font,
+                originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
+                originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
                 strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
                 lettering = lettering?.style,
                 lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
@@ -1290,21 +1126,11 @@ class TranslationPipeline(
     }
 
     /**
-     * A few letters the recogniser was not sure of: on a page whose dialogue reads at 0.96 and up,
-     * a five-letter guess at 0.81 is a hand-drawn sound effect spelled out as Latin letters, and
-     * translating it would replace the artist's mark with a word nobody wrote.
-     */
-    private fun isUnsureScrap(region: TextRegion): Boolean {
-        val confidence = region.confidence ?: return false
-        return confidence < LOW_READ_CONFIDENCE && region.text.count { it.isLetter() } < SHORT_READ_LETTERS
-    }
-
-    /**
      * Share of the text ROI still standing out along the ink colour axis after the fill. Complex
      * artwork backgrounds are skipped so non-letter details do not trigger an aggressive wipe.
      */
     private fun residualInkRatio(image: ArgbImage, mask: TextMask): Float {
-        if (mask.surfaceError > 24f || mask.backgroundContrast > 28f) return 0f
+        if (mask.surfaceError > 14f || mask.backgroundContrast > 12f) return 0f
         val surface = mask.surface
         val roi = mask.roiMask
         var total = 0
@@ -1333,7 +1159,6 @@ class TranslationPipeline(
 
     /** Lettering measured off the artwork: face, size, and how its outline and shadow were drawn. */
     private data class EstimatedLettering(
-        val region: TextRegion,
         val font: FontSpec,
         val sizePx: Float,
         val strokeWidthFactor: Float,
@@ -1356,10 +1181,8 @@ class TranslationPipeline(
             FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
             FontMode.CUSTOM -> FontFamilyKind.CUSTOM
         }
-        val rawRotations = SourceLetteringEstimator.lineRotations(mask, region)
-        val (oriented, lineRotations) = SourceLetteringEstimator.promoteUniformRotation(mask, region, rawRotations)
         val result = FontEstimator.estimate(
-            region = oriented,
+            region = region,
             metrics = mask.metrics,
             preferredFamily = preferred,
             maxSizePx = options.render.maxTextSizePx,
@@ -1374,14 +1197,13 @@ class TranslationPipeline(
             styleFactor = options.render.strokeWidthFactor,
         )
         return EstimatedLettering(
-            region = oriented,
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
             // The style is measured over the text itself, not over the whole erased box: the
             // bubble's own border and tail are artwork, not lettering.
-            style = LetteringStyler.measure(page, mask, oriented.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
-            lineRotations = lineRotations,
+            style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
+            lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
         )
     }
 
@@ -1423,9 +1245,8 @@ class TranslationPipeline(
         faces: MutableMap<Int, String?>? = null,
     ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
+        val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = medianLetteringPx(regions)
-        val placed = ArrayList<RectI>()
-        val blocks = ArrayList<PlannedBlock>(regions.size)
         for (region in regions) {
             val translation = byId[region.id]
             val text = when {
@@ -1437,127 +1258,21 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            // Two blocks drawn over each other read as one garbled line, so every block is laid
-            // out knowing the areas the earlier blocks took. Turned lettering draws in its own
-            // frame, so it neither avoids nor blocks the level blocks.
-            val avoid = if (region.rotationDegrees == 0f) placed.toList() else emptyList()
-            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, avoid)
-            val placedIndex = if (region.rotationDegrees == 0f && layout.lines.isNotEmpty()) {
-                placed += placedRectOf(layout)
-                placed.lastIndex
-            } else {
-                null
-            }
-            blocks += PlannedBlock(region, text, layout, placedIndex)
-        }
-        harmoniseSizes(blocks, placed, cleaned, options, pageLetteringPx)
-        return blocks.map { block ->
-            val layout = block.layout
-            faces?.put(block.region.id, layout.facePath)
-            RenderItem(
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
+            faces?.put(region.id, layout.facePath)
+            items += RenderItem(
                 layout = layout,
                 style = options.render,
-                rotationDegrees = block.region.rotationDegrees,
-                originalTextColorArgb = block.region.originalTextColorArgb,
-                lineTextColors = sourceLineColors(block.region, layout.lines.size),
-                strokeWidthFactor = block.region.strokeWidthFactor,
-                lettering = block.region.lettering,
-                sourceTextSizePx = block.region.originalTextSizePx,
-                lineRotationsDegrees = block.region.lineAnglesDegrees,
+                rotationDegrees = region.rotationDegrees,
+                originalTextColorArgb = region.originalTextColorArgb,
+                lineTextColors = sourceLineColors(region, layout.lines.size),
+                strokeWidthFactor = region.strokeWidthFactor,
+                lettering = region.lettering,
+                sourceTextSizePx = region.originalTextSizePx,
+                lineRotationsDegrees = region.lineAnglesDegrees,
             )
         }
-    }
-
-    /** One region's layout, kept with the text it was laid from and its place on the page. */
-    private data class PlannedBlock(
-        val region: TextRegion,
-        val text: String,
-        val layout: com.manhwatranslate.core.layout.TextLayout,
-        /** Index into the page's placed rects, when this block occupies one. */
-        val placedIndex: Int?,
-    )
-
-    /** The area the drawn block covers, the same measure the placed list keeps for deconfliction. */
-    private fun placedRectOf(layout: com.manhwatranslate.core.layout.TextLayout): RectI =
-        layout.drawnRect(layout.lines.map { measurer.measureWidth(it, layout.textSizePx, layout.font) })
-
-    /**
-     * Regions the splitter cut out of one bubble must read as one block, so every region of a
-     * shared bubble is set at one size: the smallest the group chose, which each block can reach
-     * inside the readable range its own lettering allows — a median or the largest would clamp
-     * against the smaller block's own cap and leave the sizes visibly apart. Re-laid blocks are
-     * placed against everything else on the page again, so a block that moves never lands on a
-     * neighbour.
-     */
-    private fun harmoniseSizes(
-        blocks: MutableList<PlannedBlock>,
-        placed: MutableList<RectI>,
-        cleaned: ArgbImage,
-        options: PipelineOptions,
-        pageLetteringPx: Float?,
-    ) {
-        val groups = ArrayList<MutableList<Int>>()
-        for (index in blocks.indices) {
-            val group = groups.firstOrNull { members ->
-                members.any { other ->
-                    containersShare(blocks[index].layout.container, blocks[other].layout.container)
-                }
-            } ?: mutableListOf<Int>().also { groups += it }
-            group += index
-        }
-        for (group in groups) {
-            if (group.size < 2) continue
-            val common = group.minOf { blocks[it].layout.textSizePx }
-            for (index in group) {
-                val block = blocks[index]
-                if (kotlin.math.abs(block.layout.textSizePx - common) <= SIZE_MATCH_TOLERANCE_PX) continue
-                val avoid = if (block.region.rotationDegrees == 0f) {
-                    placed.filterIndexed { position, _ -> position != block.placedIndex }
-                } else {
-                    emptyList()
-                }
-                val relaid = layoutFor(
-                    region = block.region,
-                    text = block.text,
-                    options = options,
-                    cleaned = cleaned,
-                    pageLetteringPx = pageLetteringPx,
-                    avoid = avoid,
-                    pinnedSizePx = common,
-                )
-                if (block.placedIndex != null && relaid.lines.isNotEmpty()) {
-                    placed[block.placedIndex] = placedRectOf(relaid)
-                }
-                blocks[index] = block.copy(layout = relaid)
-            }
-        }
-    }
-
-    /**
-     * True when two interiors sit in one bubble: either they cover mostly the same rows, or they
-     * tile it — the interior the analyzer fits is centred on each region's own lettering, so the
-     * regions of one bubble come out as adjoining slices of it rather than as one shared box.
-     */
-    private fun containersShare(
-        first: com.manhwatranslate.core.layout.TextContainer?,
-        second: com.manhwatranslate.core.layout.TextContainer?,
-    ): Boolean {
-        if (first == null || second == null) return false
-        val a = first.bounds
-        val b = second.bounds
-        val left = maxOf(a.left, b.left)
-        val right = minOf(a.right, b.right)
-        val horizontal = (right - left).toFloat()
-        val narrower = minOf(a.width, b.width).toFloat()
-        if (horizontal <= 0f || narrower <= 0f || horizontal / narrower < SHARED_BUBBLE_SHARE) return false
-        val gap = maxOf(a.top - b.bottom, b.top - a.bottom).toFloat()
-        if (gap <= TILED_GAP_PX) return true
-        val top = maxOf(a.top, b.top)
-        val bottom = minOf(a.bottom, b.bottom)
-        if (bottom <= top) return false
-        val shared = (bottom - top).toFloat() * horizontal
-        val smallest = minOf(a.area, b.area).toFloat()
-        return shared >= smallest * SHARED_BUBBLE_SHARE
+        return items
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {

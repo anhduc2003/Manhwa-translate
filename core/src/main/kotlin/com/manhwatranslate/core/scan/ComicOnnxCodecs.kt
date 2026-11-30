@@ -62,19 +62,10 @@ object ComicDetectorCodec {
     fun origTargetSizes(image: ArgbImage): LongArray =
         longArrayOf(image.width.toLong(), image.height.toLong())
 
-    /** What the bubble detector answered: the text it found, and the bubbles those texts sit in. */
-    data class Boxes(
-        val text: List<RectI>,
-        val bubbles: List<RectI>,
-    )
-
     /**
      * Extracts text-bearing regions from `comic-detector.onnx` outputs (`labels`, `boxes`, `scores`).
      * Direct text predictions (`text_bubble`, `text_free`) are kept verbatim; an outer `bubble` box
      * is added (shrunk slightly inward) only when no inner text prediction falls inside it.
-     *
-     * The bubbles themselves come back too: a line of lettering inside a bubble is read as part of
-     * that bubble, and only the bubble's own box can hold the translation.
      */
     fun extractBoxes(
         labels: LongArray,
@@ -83,8 +74,8 @@ object ComicDetectorCodec {
         imageWidth: Int,
         imageHeight: Int,
         scoreThreshold: Float = 0.40f,
-    ): Boxes {
-        if (imageWidth <= 0 || imageHeight <= 0) return Boxes(emptyList(), emptyList())
+    ): List<RectI> {
+        if (imageWidth <= 0 || imageHeight <= 0) return emptyList()
         val count = minOf(labels.size, scores.size, boxes.size / 4)
         val textCandidates = ArrayList<Pair<RectI, Float>>()
         val bubbleCandidates = ArrayList<Pair<RectI, Float>>()
@@ -129,7 +120,7 @@ object ComicDetectorCodec {
                 if (inner.width >= 10 && inner.height >= 10) result += inner
             }
         }
-        return Boxes(text = result, bubbles = keptBubbles)
+        return result
     }
 
     private fun nms(candidates: List<Pair<RectI, Float>>, iouThreshold: Float): List<RectI> {
@@ -153,14 +144,6 @@ object ComicDetectorCodec {
 object CtdSegCodec {
     const val MAX_SIDE = 1024
 
-    /**
-     * Both sides are rounded up to this. The U-Net halves its grid four times and concatenates the
-     * skip connections, so an odd grid count at the deepest level does not fit and the whole run
-     * fails — 672 and 544 pixels wide threw, while 640 and 704 were fine. Rounding to 32 left half
-     * the page widths in that broken set.
-     */
-    const val ALIGN = 64
-
     data class PackedInput(
         val data: FloatArray,
         val inputWidth: Int,
@@ -170,15 +153,15 @@ object CtdSegCodec {
     )
 
     /**
-     * Scales [image] so its longest side is at most [maxSide] and rounds both dimensions up to a
-     * multiple of [ALIGN], packing NCHW RGB floats in `[0, 1]`.
+     * Scales [image] so its longest side is at most [maxSide] and rounds both dimensions to a
+     * multiple of 32, packing NCHW RGB floats in `[0, 1]`.
      */
     fun packInput(image: ArgbImage, maxSide: Int = MAX_SIDE): PackedInput {
         val ratio = minOf(1f, maxSide.toFloat() / maxOf(image.width, image.height).toFloat())
-        val rawW = (image.width * ratio).roundToInt().coerceAtLeast(ALIGN)
-        val rawH = (image.height * ratio).roundToInt().coerceAtLeast(ALIGN)
-        val targetW = alignUp(rawW)
-        val targetH = alignUp(rawH)
+        val rawW = (image.width * ratio).roundToInt().coerceAtLeast(32)
+        val rawH = (image.height * ratio).roundToInt().coerceAtLeast(32)
+        val targetW = ((rawW + 16) / 32 * 32).coerceAtLeast(32)
+        val targetH = ((rawH + 16) / 32 * 32).coerceAtLeast(32)
 
         val plane = targetW * targetH
         val out = FloatArray(3 * plane)
@@ -201,15 +184,10 @@ object CtdSegCodec {
         return PackedInput(out, targetW, targetH, scaleX, scaleY)
     }
 
-    private fun alignUp(value: Int): Int =
-        ((value + ALIGN - 1) / ALIGN * ALIGN).coerceAtLeast(ALIGN)
-
     /**
-     * Regroups `ctd-seg-1024.onnx`'s post-sigmoid `seg` mask `[1, 1, H, W]` into line proposals:
-     * the mask answers with lettering pixels, and [LineProposals] joins them into the lines and
-     * sound effects a reader can take on, with the angle each is drawn at.
+     * Extracts text regions from `ctd-seg-1024.onnx` post-sigmoid `seg` mask `[1, 1, H, W]`.
      */
-    fun extractProposals(
+    fun extractBoxes(
         segProb: FloatArray,
         width: Int,
         height: Int,
@@ -217,16 +195,17 @@ object CtdSegCodec {
         scaleY: Float,
         sourceWidth: Int,
         sourceHeight: Int,
-        options: LineProposals.Options = LineProposals.Options(),
-    ): List<TextProposal> = LineProposals.fromMask(
-        probability = segProb,
+        threshold: Float = 0.36f,
+    ): List<RectI> = PaddleOnnxCodec.extractDetBoxes(
+        prob = segProb,
         width = width,
         height = height,
         scaleX = scaleX,
         scaleY = scaleY,
         sourceWidth = sourceWidth,
         sourceHeight = sourceHeight,
-        options = options,
+        threshold = threshold,
+        unclipRatio = 1.35f,
     )
 }
 

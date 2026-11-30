@@ -41,7 +41,7 @@ object FontEstimator {
         minSizePx: Float,
     ): Result {
         val lineCount = region.lines.size.coerceAtLeast(1)
-        val lineHeight = region.uprightBox().height.toFloat() / lineCount
+        val lineHeight = region.box.height.toFloat() / lineCount
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD

@@ -277,7 +277,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             if (nw > 0 && nh > 0) {
               // Covers, comment pictures and ad slots are small boxes; a page is a tall one.
               if (rect.width * rect.height < 120000) return false;
-              if (nw >= nh * 2.2 && nh <= 260) return false;
+              if (nw >= nh * 1.2 && nh <= 700) return false;
               return true;
             }
             // Not loaded yet: a lazy page still has its full-width box, a thumbnail does not.

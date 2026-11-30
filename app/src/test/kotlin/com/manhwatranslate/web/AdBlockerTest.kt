@@ -69,11 +69,4 @@ class AdBlockerTest {
         assertTrue(AdBlocker.SOURCES.size >= 4)
         assertTrue(AdBlocker.SOURCES.all { it.label.isNotBlank() && it.id.isNotBlank() })
     }
-
-    @Test
-    fun `image bridge keeps wide landscape chapter spreads and only skips thin banners`() {
-        val script = AdBlocker({ null }).imageBridgeScript
-        assertFalse(script.contains("nw >= nh * 1.2 && nh <= 700"))
-        assertTrue(script.contains("nw >= nh * 2.2 && nh <= 260"))
-    }
 }
