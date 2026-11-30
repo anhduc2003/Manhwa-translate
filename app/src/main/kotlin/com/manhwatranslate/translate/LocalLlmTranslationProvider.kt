@@ -1,6 +1,9 @@
 package com.manhwatranslate.translate
 
+import android.content.Context
 import android.os.Build
+import com.manhwatranslate.ai.DeviceHardwareProfiler
+import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
@@ -13,6 +16,7 @@ import de.kherud.llama.InferenceParameters
 import de.kherud.llama.LlamaModel
 import de.kherud.llama.ModelParameters
 import de.kherud.llama.Pair as LlamaPair
+import de.kherud.llama.args.CacheType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -34,18 +38,28 @@ import java.io.File
  */
 class LocalLlmTranslationProvider(
     val modelPath: String,
+    private val context: Context? = null,
     private val tuningProvider: () -> TranslationTuning = { TranslationTuning() },
+    private val accelerationModeProvider: () -> AccelerationMode = { AccelerationMode.AUTO },
+    private val gpuLayersProvider: () -> Int = { 99 },
 ) : TranslationProvider, Closeable {
 
     override val id: String = "local-llm"
-    override val displayName: String = "LLM trên máy (GGUF)"
+    override val displayName: String = "LLM trên máy (GGUF CPU/GPU)"
     override val recommendedBatchSize: Int = 3
 
-    private data class LoadedKey(val threads: Int, val ctxSize: Int)
+    private data class LoadedKey(
+        val threads: Int,
+        val ctxSize: Int,
+        val gpuLayers: Int,
+    )
 
     private val mutex = Mutex()
     private var loadedModel: LlamaModel? = null
     private var loadedKey: LoadedKey? = null
+    @Volatile
+    var activeBackendSummary: String = ""
+        private set
 
     fun isModelAvailable(): Boolean {
         if (modelPath.isBlank()) return false
@@ -53,17 +67,19 @@ class LocalLlmTranslationProvider(
         return file.isFile && file.length() > 0L && ModelDownloader.hasGgufMagic(file)
     }
 
-    private fun resolveThreads(tuning: TranslationTuning): Int {
-        if (tuning.llmThreads in 2..8) return tuning.llmThreads
-        val cores = Runtime.getRuntime().availableProcessors()
-        // Cap at 4 threads on big.LITTLE Android SoCs so big cores don't stall waiting for little cores.
-        return if (cores >= 6) 4 else maxOf(2, cores)
+    private fun resolveThreads(tuning: TranslationTuning): Int =
+        DeviceHardwareProfiler.resolveOptimalThreads(tuning.llmThreads, context)
+
+    private fun resolveGpuLayers(): Int = when (accelerationModeProvider()) {
+        AccelerationMode.CPU_FAST -> 0
+        AccelerationMode.AUTO, AccelerationMode.GPU_NNAPI -> gpuLayersProvider().coerceIn(0, 99)
     }
 
-    private fun getOrLoadModel(tuning: TranslationTuning): LlamaModel {
+    private fun getOrLoadModel(tuning: TranslationTuning, minCtxSize: Int = 0): LlamaModel {
         val threads = resolveThreads(tuning)
-        val ctxSize = tuning.speedPreset.llmCtxSize
-        val targetKey = LoadedKey(threads, ctxSize)
+        val ctxSize = maxOf(tuning.speedPreset.llmCtxSize, minCtxSize)
+        val desiredGpuLayers = resolveGpuLayers()
+        val targetKey = LoadedKey(threads, ctxSize, desiredGpuLayers)
         val existing = loadedModel
         if (existing != null && loadedKey == targetKey) return existing
         if (existing != null) {
@@ -74,7 +90,7 @@ class LocalLlmTranslationProvider(
 
         if (modelPath.isBlank()) {
             throw TranslationFailure(
-                "Chưa chọn mô hình GGUF. Vào Cài đặt → Bộ dịch để tải hoặc chọn file .gguf.",
+                "Chưa chọn mô hình GGUF. Vào Cài đặt → Bộ dịch hoặc Trợ lý AI để tải hoặc chọn file .gguf.",
                 transient = false,
             )
         }
@@ -102,27 +118,118 @@ class LocalLlmTranslationProvider(
         runCatching { System.loadLibrary("c++_shared") }
         runCatching { System.loadLibrary("omp") }
 
-        val params = ModelParameters()
-            .setModel(file.absolutePath)
-            .setCtxSize(ctxSize)
-            .setBatchSize(256)
-            .setUbatchSize(256)
-            .setThreads(threads)
-            .setThreadsBatch(threads)
-            .setGpuLayers(0)
-            .skipWarmup()
+        val hw = DeviceHardwareProfiler.profile(context)
 
-        return try {
-            LlamaModel(params).also {
-                loadedModel = it
-                loadedKey = targetKey
+        fun buildParams(gpuLayers: Int, useMask: Boolean, useFastKv: Boolean): ModelParameters =
+            ModelParameters()
+                .setModel(file.absolutePath)
+                .setCtxSize(ctxSize)
+                .setBatchSize(512)
+                .setUbatchSize(256)
+                .setThreads(threads)
+                .setThreadsBatch(threads)
+                .setGpuLayers(gpuLayers)
+                .setPriority(2)
+                .skipWarmup()
+                .apply {
+                    if (useFastKv) {
+                        enableFlashAttn()
+                        setCacheTypeK(CacheType.Q8_0)
+                        setCacheTypeV(CacheType.Q8_0)
+                    }
+                    val mask = hw.cpuMaskHex
+                    if (useMask && !mask.isNullOrBlank()) {
+                        setCpuMask(mask)
+                        setCpuMaskBatch(mask)
+                    }
+                }
+
+        // Try highest-speed profile first (GPU offload + big-core mask + FlashAttn/Q8 KV), falling back gracefully.
+        val attempts = listOf(
+            Triple(desiredGpuLayers, true, true) to "GPU($desiredGpuLayers) + ${threads}P-Cores + FlashAttn",
+            Triple(desiredGpuLayers, false, true) to "GPU($desiredGpuLayers) + ${threads}T + FlashAttn",
+            Triple(0, true, true) to "CPU(${threads}P-Cores) + FlashAttn + Q8 KV",
+            Triple(0, false, false) to "CPU(${threads}T)",
+        ).distinctBy { it.first }
+
+        var lastError: Throwable? = null
+        for ((cfg, desc) in attempts) {
+            val (gpuL, useMask, useFastKv) = cfg
+            val loadedAttempt = runCatching {
+                LlamaModel(buildParams(gpuL, useMask, useFastKv))
             }
-        } catch (error: Throwable) {
-            throw TranslationFailure(
-                "Không nạp được mô hình GGUF (${error.message ?: error.javaClass.simpleName})",
-                cause = error,
-                transient = false,
-            )
+            loadedAttempt.onSuccess { model ->
+                loadedModel = model
+                loadedKey = targetKey
+                activeBackendSummary = desc
+                return model
+            }.onFailure { err ->
+                lastError = err
+            }
+        }
+
+        throw TranslationFailure(
+            "Không nạp được mô hình GGUF (${lastError?.message ?: lastError?.javaClass?.simpleName})",
+            cause = lastError,
+            transient = false,
+        )
+    }
+
+    /**
+     * Runs an interactive AI Assistant planning/chat completion on the shared GGUF model using
+     * prompt KV prefix caching + big-core thread boosting so repeated commands respond rapidly.
+     */
+    suspend fun chatComplete(
+        systemPrompt: String,
+        userPrompt: String,
+        maxPredict: Int = 512,
+        temperature: Float = 0.25f,
+    ): String {
+        val tuning = tuningProvider()
+        return mutex.withLock {
+            withContext(Dispatchers.Default) {
+                DeviceHardwareProfiler.withBoostedInferencePriority {
+                    val model = getOrLoadModel(tuning, minCtxSize = 2048)
+                    val formatted = buildPrompt(model, systemPrompt, userPrompt)
+                    val params = InferenceParameters(formatted)
+                        .setTemperature(temperature.coerceIn(0f, 1.0f))
+                        .setTopP(0.9f)
+                        .setRepeatPenalty(1.12f)
+                        .setRepeatLastN(48)
+                        .setNPredict(maxPredict.coerceIn(96, 1024))
+                        .setCachePrompt(true)
+                        .setStopStrings(
+                            "</s>",
+                            "<|im_end|>",
+                            "<|eot_id|>",
+                            "<end_of_turn>",
+                            "<|end|>",
+                            "<|endoftext|>",
+                        )
+
+                    val sb = StringBuilder()
+                    val iterator = model.generate(params).iterator()
+                    try {
+                        while (iterator.hasNext()) {
+                            if (!currentCoroutineContext().isActive) {
+                                iterator.cancel()
+                                throw CancellationException("Đã huỷ suy luận AI Offline")
+                            }
+                            val token = iterator.next().text
+                            if (token.isNotEmpty()) {
+                                sb.append(token)
+                                if (hasRepetitionLoop(sb.toString())) {
+                                    iterator.cancel()
+                                    break
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { iterator.cancel() }
+                    }
+                    sb.toString()
+                }
+            }
         }
     }
 

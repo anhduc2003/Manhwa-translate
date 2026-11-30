@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Compare
@@ -118,6 +119,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.ui.components.AppTopBar
+import com.manhwatranslate.ui.editor.AiAssistantBottomSheet
 import com.manhwatranslate.ui.editor.AllToolsStudioSheet
 import com.manhwatranslate.ui.editor.CategoryToolStrip
 import com.manhwatranslate.ui.editor.FindReplaceDialog
@@ -213,6 +215,13 @@ internal fun EditorContent(
                 },
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = { viewModel.setAiAssistantVisible(true) }) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "Trợ lý AI (150 công cụ)",
+                            tint = if (state.showAiAssistantSheet || state.aiBusy) accents.heroButton else MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo) {
                         Icon(Icons.Outlined.Undo, contentDescription = "Hoàn tác")
                     }
@@ -417,6 +426,17 @@ internal fun EditorContent(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
+                        IconButton(
+                            onClick = { viewModel.setAiAssistantVisible(true) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = "Trợ lý AI",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -552,6 +572,28 @@ internal fun EditorContent(
             activeTool = state.activeTool,
             onSelectTool = { viewModel.activateTool(it) },
             onDismiss = { viewModel.setAllToolsSheetVisible(false) },
+        )
+    }
+
+    if (state.showAiAssistantSheet) {
+        AiAssistantBottomSheet(
+            state = state,
+            onDismiss = { viewModel.setAiAssistantVisible(false) },
+            onUpdateInput = { viewModel.updateAiInput(it) },
+            onSendPrompt = { viewModel.sendAiPrompt(it) },
+            onCancelChat = { viewModel.cancelAiChat() },
+            onClearChat = { viewModel.clearAiChat() },
+            onApplyPendingPlan = { viewModel.applyPendingAiPlan(it) },
+            onUndoBatch = { viewModel.undo() },
+            onSelectPreset = { viewModel.selectAiPreset(it) },
+            onUpdateConfig = { url, model, key -> viewModel.updateAiConfig(url, model, key) },
+            onSaveApiKey = { viewModel.saveAiApiKey() },
+            onSetHybridInstant = { viewModel.setAiHybridInstant(it) },
+            onSetAutoExecute = { viewModel.setAiAutoExecute(it) },
+            onSetOfflineHardware = { t, g -> viewModel.setAiOfflineHardware(t, g) },
+            onFetchLiveModels = { viewModel.fetchAiLiveModels() },
+            onTestConnection = { viewModel.testAiConnection() },
+            onDownloadOfflineModel = { viewModel.downloadOfflineGgufForAi(it) },
         )
     }
 

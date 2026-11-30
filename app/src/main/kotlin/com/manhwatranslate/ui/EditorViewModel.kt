@@ -7,6 +7,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.manhwatranslate.ai.AiCanvasExecutor
+import com.manhwatranslate.ai.AiProviderPreset
+import com.manhwatranslate.core.edit.AiAssistantPlan
+import com.manhwatranslate.core.edit.AiPageSnapshot
+import com.manhwatranslate.core.edit.AiRegionSnapshot
 import com.manhwatranslate.core.edit.CanvasRetouch
 import com.manhwatranslate.core.edit.EditorHistory
 import com.manhwatranslate.core.edit.EditorStep
@@ -33,7 +38,12 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.di.AppContainer
+import com.manhwatranslate.translate.DownloadProgress
+import com.manhwatranslate.translate.ModelDownloadState
+import com.manhwatranslate.translate.OpenAiTranslationProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,6 +70,18 @@ enum class ZoomAction {
 }
 
 data class ZoomCommand(val action: ZoomAction, val nonce: Int)
+
+data class AiChatMessageUi(
+    val id: Long,
+    val isUser: Boolean,
+    val text: String,
+    val badge: String = "",
+    val latencyMs: Long? = null,
+    val appliedTools: List<String> = emptyList(),
+    val pendingPlan: AiAssistantPlan? = null,
+    val canUndoBatch: Boolean = false,
+    val isError: Boolean = false,
+)
 
 data class EditorUiState(
     val loading: Boolean = true,
@@ -107,6 +129,27 @@ data class EditorUiState(
     val fillRectUseSampledPaper: Boolean = true,
     val cloneAnchor: PointF2? = null,
     val zoomCommand: ZoomCommand? = null,
+    val showAiAssistantSheet: Boolean = false,
+    val aiBusy: Boolean = false,
+    val aiBusyStatus: String = "",
+    val aiPreset: AiProviderPreset = AiProviderPreset.KILO_FREE,
+    val aiBaseUrl: String = AiProviderPreset.KILO_FREE.defaultBaseUrl,
+    val aiModel: String = AiProviderPreset.KILO_FREE.defaultModel,
+    val aiApiKeyInput: String = "",
+    val aiHasSavedKey: Boolean = false,
+    val aiHybridInstant: Boolean = true,
+    val aiAutoExecute: Boolean = true,
+    val aiLlmGpuLayers: Int = 99,
+    val aiLlmThreads: Int = 0,
+    val aiLocalModelPath: String = "",
+    val aiLocalModelName: String = "",
+    val aiHardwareSummary: String = "",
+    val aiLiveModels: List<String> = emptyList(),
+    val aiFetchingModels: Boolean = false,
+    val aiDownloadingModel: Boolean = false,
+    val aiDownloadProgress: DownloadProgress = DownloadProgress(),
+    val aiChatMessages: List<AiChatMessageUi> = emptyList(),
+    val aiInputText: String = "",
 ) {
     val selectedRegion: TextRegion?
         get() = page?.regions?.firstOrNull { it.id == selectedRegionId }
@@ -142,9 +185,73 @@ class EditorViewModel(
     private val history = EditorHistory(maxSteps = 40)
     private var copiedStyle: RegionStyleOverride? = null
     private var zoomNonce = 0
+    private var aiMsgSeq = 0L
+    private var aiChatJob: Job? = null
 
     init {
         load()
+        observeSettingsAndDownloads()
+    }
+
+    private fun observeSettingsAndDownloads() {
+        viewModelScope.launch {
+            container.settingsRepository.settings.collect { latest ->
+                settings = latest
+                val preset = AiProviderPreset.fromId(latest.aiAssistantPresetId)
+                val savedKey = container.secretsStore.apiKeyForPreset(preset.id, preset.legacyTranslationType)
+                val cur = _state.value
+                _state.value = cur.copy(
+                    aiPreset = preset,
+                    aiBaseUrl = latest.aiAssistantBaseUrl.ifBlank { preset.defaultBaseUrl },
+                    aiModel = latest.aiAssistantModel.ifBlank { preset.defaultModel },
+                    aiHasSavedKey = savedKey.isNotBlank(),
+                    aiApiKeyInput = if (cur.aiApiKeyInput.isBlank()) savedKey else cur.aiApiKeyInput,
+                    aiHybridInstant = latest.aiAssistantHybridInstant,
+                    aiAutoExecute = latest.aiAssistantAutoExecute,
+                    aiLlmGpuLayers = latest.llmGpuLayers,
+                    aiLlmThreads = latest.llmThreads,
+                    aiLocalModelPath = latest.localLlmModelPath,
+                    aiLocalModelName = latest.localLlmModelName,
+                    aiHardwareSummary = container.hardwareProfileSummary(),
+                )
+            }
+        }
+        viewModelScope.launch {
+            container.modelDownloadManager.state.collect { dl ->
+                when (dl) {
+                    is ModelDownloadState.Running -> _state.value = _state.value.copy(
+                        aiDownloadingModel = true,
+                        aiDownloadProgress = dl.progress,
+                    )
+                    is ModelDownloadState.Finished -> {
+                        _state.value = _state.value.copy(
+                            aiDownloadingModel = false,
+                            aiDownloadProgress = DownloadProgress(fraction = 1f, bytes = dl.model.bytes, total = dl.model.bytes),
+                            aiLocalModelPath = dl.model.path,
+                            aiLocalModelName = dl.model.name,
+                            aiPreset = AiProviderPreset.LOCAL_GGUF,
+                            message = "Đã tải model Offline: ${dl.model.name}",
+                        )
+                        container.settingsRepository.update {
+                            it.copy(
+                                aiAssistantPresetId = AiProviderPreset.LOCAL_GGUF.id,
+                                localLlmModelPath = dl.model.path,
+                                localLlmModelName = dl.model.name,
+                            )
+                        }
+                        container.modelDownloadManager.consume()
+                    }
+                    is ModelDownloadState.Failed -> {
+                        _state.value = _state.value.copy(
+                            aiDownloadingModel = false,
+                            message = dl.message,
+                        )
+                        container.modelDownloadManager.consume()
+                    }
+                    else -> _state.value = _state.value.copy(aiDownloadingModel = false)
+                }
+            }
+        }
     }
 
     private fun load() {
@@ -2061,4 +2168,447 @@ class EditorViewModel(
     fun consumeMessage() {
         _state.value = _state.value.copy(message = null)
     }
+
+    // ---- AI Studio Assistant (150-tool Manager + Cloud/Free/Custom/Offline) ----
+
+    fun setAiAssistantVisible(visible: Boolean) {
+        val current = _state.value
+        val nextMsgs = if (visible && current.aiChatMessages.isEmpty()) {
+            listOf(
+                AiChatMessageUi(
+                    id = ++aiMsgSeq,
+                    isUser = false,
+                    text = "Tôi là Trợ lý AI quản lý toàn bộ 150 công cụ Canvas. Bạn có thể ra lệnh bất cứ điều gì — " +
+                        "ví dụ: chỉnh cỡ/font/màu/viền/nền, dịch lại theo giọng văn mong muốn, phục hồi vùng về bản gốc, " +
+                        "tẩy chữ, gộp/tách khung, tìm & thay thế cả trang hoặc tự động làm đẹp toàn trang!",
+                    badge = "${current.aiPreset.shortLabel} • ${current.aiModel}",
+                ),
+            )
+        } else current.aiChatMessages
+        _state.value = current.copy(
+            showAiAssistantSheet = visible,
+            aiChatMessages = nextMsgs,
+            aiHardwareSummary = container.hardwareProfileSummary(),
+        )
+    }
+
+    fun updateAiInput(text: String) {
+        _state.value = _state.value.copy(aiInputText = text)
+    }
+
+    fun selectAiPreset(preset: AiProviderPreset) {
+        val savedKey = container.secretsStore.apiKeyForPreset(preset.id, preset.legacyTranslationType)
+        val defaultModel = when (preset) {
+            AiProviderPreset.LOCAL_GGUF -> _state.value.aiLocalModelName.ifBlank { "local-gguf" }
+            else -> preset.defaultModel
+        }
+        _state.value = _state.value.copy(
+            aiPreset = preset,
+            aiBaseUrl = preset.defaultBaseUrl,
+            aiModel = defaultModel,
+            aiApiKeyInput = savedKey,
+            aiHasSavedKey = savedKey.isNotBlank(),
+            aiLiveModels = preset.suggestedModels,
+        )
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    aiAssistantPresetId = preset.id,
+                    aiAssistantBaseUrl = preset.defaultBaseUrl,
+                    aiAssistantModel = defaultModel,
+                )
+            }
+        }
+    }
+
+    fun updateAiConfig(
+        baseUrl: String? = null,
+        model: String? = null,
+        apiKey: String? = null,
+        persistKey: Boolean = false,
+    ) {
+        val cur = _state.value
+        val nextUrl = baseUrl ?: cur.aiBaseUrl
+        val nextModel = model ?: cur.aiModel
+        val nextKey = apiKey ?: cur.aiApiKeyInput
+        if (persistKey) {
+            container.secretsStore.setApiKeyForPreset(cur.aiPreset.id, nextKey)
+        }
+        _state.value = cur.copy(
+            aiBaseUrl = nextUrl,
+            aiModel = nextModel,
+            aiApiKeyInput = nextKey,
+            aiHasSavedKey = nextKey.isNotBlank(),
+        )
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    aiAssistantBaseUrl = nextUrl,
+                    aiAssistantModel = nextModel,
+                )
+            }
+        }
+    }
+
+    fun saveAiApiKey() {
+        val cur = _state.value
+        container.secretsStore.setApiKeyForPreset(cur.aiPreset.id, cur.aiApiKeyInput)
+        _state.value = cur.copy(
+            aiHasSavedKey = cur.aiApiKeyInput.isNotBlank(),
+            message = if (cur.aiApiKeyInput.isBlank()) "Đã xóa key ${cur.aiPreset.shortLabel}" else "Đã lưu key ${cur.aiPreset.shortLabel}",
+        )
+    }
+
+    fun setAiHybridInstant(enabled: Boolean) {
+        _state.value = _state.value.copy(aiHybridInstant = enabled)
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(aiAssistantHybridInstant = enabled) }
+        }
+    }
+
+    fun setAiAutoExecute(enabled: Boolean) {
+        _state.value = _state.value.copy(aiAutoExecute = enabled)
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(aiAssistantAutoExecute = enabled) }
+        }
+    }
+
+    fun setAiOfflineHardware(threads: Int? = null, gpuLayers: Int? = null) {
+        val nextT = threads ?: _state.value.aiLlmThreads
+        val nextGpu = gpuLayers ?: _state.value.aiLlmGpuLayers
+        _state.value = _state.value.copy(aiLlmThreads = nextT, aiLlmGpuLayers = nextGpu)
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(llmThreads = nextT, llmGpuLayers = nextGpu) }
+        }
+    }
+
+    fun fetchAiLiveModels() {
+        val cur = _state.value
+        if (cur.aiFetchingModels) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(aiFetchingModels = true)
+            runCatching {
+                container.aiAssistantService.fetchLiveModels(
+                    preset = cur.aiPreset,
+                    baseUrl = cur.aiBaseUrl,
+                    apiKey = cur.aiApiKeyInput,
+                )
+            }.onSuccess { models ->
+                val chosen = if (cur.aiModel in models || models.isEmpty()) cur.aiModel else models.first()
+                _state.value = _state.value.copy(
+                    aiFetchingModels = false,
+                    aiLiveModels = models,
+                    aiModel = chosen,
+                    message = "Tìm thấy ${models.size} model từ ${cur.aiPreset.shortLabel}",
+                )
+                container.settingsRepository.update { it.copy(aiAssistantModel = chosen) }
+            }.onFailure { err ->
+                _state.value = _state.value.copy(
+                    aiFetchingModels = false,
+                    message = err.message ?: "Không lấy được danh sách model",
+                )
+            }
+        }
+    }
+
+    fun testAiConnection() {
+        val cur = _state.value
+        viewModelScope.launch {
+            _state.value = _state.value.copy(aiBusy = true, aiBusyStatus = "Đang kiểm tra ${cur.aiPreset.shortLabel}...")
+            runCatching {
+                container.aiAssistantService.testConnection(
+                    preset = cur.aiPreset,
+                    baseUrl = cur.aiBaseUrl,
+                    apiKey = cur.aiApiKeyInput,
+                    model = cur.aiModel,
+                )
+            }.onSuccess { summary ->
+                _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "", message = summary)
+            }.onFailure { err ->
+                _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "", message = err.message ?: "Kiểm tra thất bại")
+            }
+        }
+    }
+
+    fun downloadOfflineGgufForAi(url: String) {
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(localLlmModelUrl = url) }
+            container.modelDownloadManager.start(url)
+        }
+    }
+
+    fun cancelAiChat() {
+        aiChatJob?.cancel()
+        aiChatJob = null
+        _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "")
+    }
+
+    fun clearAiChat() {
+        _state.value = _state.value.copy(aiChatMessages = emptyList())
+    }
+
+    fun sendAiPrompt(overrideText: String? = null) {
+        val cur = _state.value
+        val prompt = (overrideText ?: cur.aiInputText).trim()
+        if (prompt.isBlank() || cur.aiBusy) return
+        val page = cur.page ?: return
+
+        val userMsg = AiChatMessageUi(id = ++aiMsgSeq, isUser = true, text = prompt)
+        _state.value = cur.copy(
+            aiInputText = if (overrideText == null) "" else cur.aiInputText,
+            aiChatMessages = cur.aiChatMessages + userMsg,
+            aiBusy = true,
+            aiBusyStatus = if (cur.aiPreset.isOffline) "Đang chạy trên CPU/GPU máy..." else "Đang gọi ${cur.aiPreset.shortLabel}...",
+        )
+
+        val snapshot = buildAiPageSnapshot(page, cur)
+        val recentHistory = cur.aiChatMessages.takeLast(6).map { (if (it.isUser) "User" else "Assistant") to it.text }
+
+        aiChatJob = viewModelScope.launch {
+            try {
+                val response = container.aiAssistantService.askAndPlan(
+                    preset = cur.aiPreset,
+                    baseUrl = cur.aiBaseUrl,
+                    apiKey = cur.aiApiKeyInput,
+                    model = cur.aiModel,
+                    snapshot = snapshot,
+                    recentHistory = recentHistory,
+                    userCommand = prompt,
+                    hybridInstantOffline = cur.aiHybridInstant,
+                )
+                val plan = response.plan
+                if (plan.actions.isNotEmpty() && _state.value.aiAutoExecute) {
+                    val resultSummary = applyAiPlanInternal(plan)
+                    val aiMsg = AiChatMessageUi(
+                        id = ++aiMsgSeq,
+                        isUser = false,
+                        text = plan.reply,
+                        badge = "${response.backendBadge} · ${response.modelUsed}",
+                        latencyMs = response.latencyMs,
+                        appliedTools = resultSummary.first,
+                        pendingPlan = null,
+                        canUndoBatch = resultSummary.second,
+                    )
+                    _state.value = _state.value.copy(
+                        aiBusy = false,
+                        aiBusyStatus = "",
+                        aiChatMessages = _state.value.aiChatMessages + aiMsg,
+                    )
+                } else {
+                    val aiMsg = AiChatMessageUi(
+                        id = ++aiMsgSeq,
+                        isUser = false,
+                        text = plan.reply,
+                        badge = "${response.backendBadge} · ${response.modelUsed}",
+                        latencyMs = response.latencyMs,
+                        pendingPlan = plan.takeIf { it.actions.isNotEmpty() },
+                    )
+                    _state.value = _state.value.copy(
+                        aiBusy = false,
+                        aiBusyStatus = "",
+                        aiChatMessages = _state.value.aiChatMessages + aiMsg,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                val aiMsg = AiChatMessageUi(
+                    id = ++aiMsgSeq,
+                    isUser = false,
+                    text = "Đã dừng yêu cầu AI.",
+                    badge = "Đã hủy",
+                )
+                _state.value = _state.value.copy(
+                    aiBusy = false,
+                    aiBusyStatus = "",
+                    aiChatMessages = _state.value.aiChatMessages + aiMsg,
+                )
+            } catch (error: Exception) {
+                val aiMsg = AiChatMessageUi(
+                    id = ++aiMsgSeq,
+                    isUser = false,
+                    text = error.message ?: "Lỗi kết nối mô hình AI.",
+                    badge = cur.aiPreset.shortLabel,
+                    isError = true,
+                )
+                _state.value = _state.value.copy(
+                    aiBusy = false,
+                    aiBusyStatus = "",
+                    aiChatMessages = _state.value.aiChatMessages + aiMsg,
+                )
+            }
+        }
+    }
+
+    fun applyPendingAiPlan(messageId: Long) {
+        val msg = _state.value.aiChatMessages.firstOrNull { it.id == messageId } ?: return
+        val plan = msg.pendingPlan ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(aiBusy = true, aiBusyStatus = "Đang áp dụng ${plan.actions.size} lệnh...")
+            val (labels, changed) = applyAiPlanInternal(plan)
+            val updatedMsgs = _state.value.aiChatMessages.map {
+                if (it.id == messageId) it.copy(pendingPlan = null, appliedTools = labels, canUndoBatch = changed) else it
+            }
+            _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "", aiChatMessages = updatedMsgs)
+        }
+    }
+
+    private suspend fun applyAiPlanInternal(plan: AiAssistantPlan): Pair<List<String>, Boolean> {
+        val currentState = _state.value
+        val page = currentState.page ?: return emptyList<String>() to false
+        val cleanedImage = cleaned
+        val src = sourceImage(page)
+        val result = withContext(Dispatchers.Default) {
+            AiCanvasExecutor.executeBatch(
+                page = page,
+                selectedRegionId = currentState.selectedRegionId,
+                cleaned = cleanedImage,
+                source = src,
+                initialCleanedBackup = initialCleanedBackup,
+                plan = plan,
+            )
+        }
+
+        // Handle history steps first if plan contained Undo/Redo
+        result.historySteps.forEach { (isRedo, steps) ->
+            repeat(steps) {
+                if (isRedo) redo() else undo()
+            }
+        }
+
+        // Apply any style/ui state updates
+        result.updatedComicStyle?.let { style ->
+            container.settingsRepository.update { it.copy(comicStyle = style) }
+        }
+        val selId = result.selectedRegionId
+        val selText = selId?.let { id -> result.pageAfter.translations.firstOrNull { it.regionId == id }?.translatedText }
+        _state.value = _state.value.copy(
+            selectedRegionId = selId,
+            editingText = selText ?: _state.value.editingText,
+            showBoxes = result.showBoxes ?: _state.value.showBoxes,
+            showGrid = result.showGrid ?: _state.value.showGrid,
+            dockCollapsed = result.dockCollapsed ?: _state.value.dockCollapsed,
+            activeTool = result.activeTool ?: _state.value.activeTool,
+            activeCategory = result.activeTool?.category ?: _state.value.activeCategory,
+        )
+
+        var workingPage = result.pageAfter
+        var workingChanged = result.pageChanged
+
+        // Record single atomic batch step for sync edits
+        if (workingChanged && cleanedImage != null) {
+            history.record(
+                EditorStep(
+                    regionsBefore = result.pageBefore.regions,
+                    translationsBefore = result.pageBefore.translations,
+                    regionsAfter = workingPage.regions,
+                    translationsAfter = workingPage.translations,
+                    imagePatch = result.imagePatch,
+                    label = "AI: ${plan.sourceLabel}",
+                ),
+            )
+        }
+
+        // Execute async AI re-translations (if requested by the Assistant plan)
+        val extraLabels = mutableListOf<String>()
+        for ((targetIds, instruction) in result.retranslateRequests) {
+            val regionsToTranslate = (targetIds ?: workingPage.regions.map { it.id })
+                .mapNotNull { id -> workingPage.regions.firstOrNull { it.id == id } }
+                .filter { it.text.isNotBlank() && it.styleOverride?.locked != true }
+            if (regionsToTranslate.isEmpty()) continue
+            runCatching {
+                val baseTuning = settings.toTranslationTuning()
+                val tuned = if (!instruction.isNullOrBlank()) {
+                    baseTuning.copy(
+                        customPrompt = listOf(baseTuning.customPrompt, instruction)
+                            .filter { it.isNotBlank() }
+                            .joinToString("; "),
+                    )
+                } else baseTuning
+                val preset = _state.value.aiPreset
+                val provider = if (!preset.isOffline && preset != AiProviderPreset.GEMINI &&
+                    (_state.value.aiApiKeyInput.isNotBlank() || preset == AiProviderPreset.KILO_FREE)
+                ) {
+                    OpenAiTranslationProvider(
+                        baseUrl = _state.value.aiBaseUrl,
+                        apiKey = _state.value.aiApiKeyInput,
+                        model = _state.value.aiModel,
+                        tuning = tuned,
+                        requireKey = preset.requiresApiKey,
+                    )
+                } else {
+                    container.providerFor(settings.copy(customTranslationPrompt = tuned.customPrompt))
+                }
+                val translated = provider.translate(
+                    texts = regionsToTranslate.map { it.text },
+                    sourceLanguage = settings.sourceScript,
+                    target = settings.target,
+                )
+                var nextTr = workingPage.translations
+                regionsToTranslate.forEachIndexed { i, r ->
+                    val ans = translated.getOrNull(i).orEmpty()
+                    if (ans.isNotBlank()) {
+                        nextTr = nextTr.filterNot { it.regionId == r.id } +
+                            RegionTranslation(r.id, r.text, ans, TranslationStatus.EDITED)
+                    }
+                }
+                val afterRetrans = workingPage.copy(translations = nextTr, edited = true)
+                history.record(
+                    EditorStep(
+                        regionsBefore = workingPage.regions,
+                        translationsBefore = workingPage.translations,
+                        regionsAfter = afterRetrans.regions,
+                        translationsAfter = afterRetrans.translations,
+                        label = "AI Dịch lại ${regionsToTranslate.size} khung",
+                    ),
+                )
+                workingPage = afterRetrans
+                workingChanged = true
+                extraLabels += "✓ Dịch lại ${regionsToTranslate.size} khung"
+            }.onFailure { err ->
+                extraLabels += "⚠ Dịch lại lỗi: ${err.message}"
+            }
+        }
+
+        if (workingChanged) {
+            renderAndPersist(workingPage, label = "AI đang vẽ lại")
+        }
+
+        result.zoomActions.forEach { action ->
+            val zoom = when (action) {
+                "IN" -> ZoomAction.ZOOM_IN
+                "OUT" -> ZoomAction.ZOOM_OUT
+                "100" -> ZoomAction.ZOOM_100
+                "200" -> ZoomAction.ZOOM_200
+                "SELECTED" -> ZoomAction.ZOOM_TO_SELECTED
+                else -> ZoomAction.FIT
+            }
+            issueZoom(zoom)
+        }
+        result.sideEffectTools.forEach { tool -> activateTool(tool) }
+
+        return (result.appliedLabels + extraLabels).distinct() to workingChanged
+    }
+
+    private fun buildAiPageSnapshot(page: SavedPage, cur: EditorUiState): AiPageSnapshot =
+        AiPageSnapshot(
+            pageWidth = page.width,
+            pageHeight = page.height,
+            selectedRegionId = cur.selectedRegionId,
+            activeTool = cur.activeTool,
+            comicStyle = settings.comicStyle,
+            targetLanguageLabel = settings.target.label,
+            regions = page.regions.map { r ->
+                val tr = page.translations.firstOrNull { it.regionId == r.id }
+                AiRegionSnapshot(
+                    id = r.id,
+                    box = r.box,
+                    originalText = r.text,
+                    translatedText = tr?.translatedText.orEmpty(),
+                    fontSizePx = r.styleOverride?.fontSizePx,
+                    locked = r.styleOverride?.locked == true,
+                    hidden = r.styleOverride?.hidden == true,
+                    rotationDeg = r.styleOverride?.rotationDeg ?: r.angleDeg,
+                    isSfx = r.isSfx,
+                )
+            },
+        )
 }

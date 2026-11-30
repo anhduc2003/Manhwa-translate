@@ -73,7 +73,13 @@ data class AppSettings(
     val hybridNmtLlmEdit: Boolean = false,
     val llmTemperature: Float = 0.22f,
     val llmThreads: Int = 0,
+    val llmGpuLayers: Int = 99,
     val keepOriginalOnFailure: Boolean = true,
+    val aiAssistantPresetId: String = "kilo_free",
+    val aiAssistantBaseUrl: String = "https://ai-gateway.kilo.ai/api/v1",
+    val aiAssistantModel: String = "kilo-auto/free",
+    val aiAssistantAutoExecute: Boolean = true,
+    val aiAssistantHybridInstant: Boolean = true,
 ) {
     fun toTranslationTuning(): TranslationTuning = TranslationTuning(
         speedPreset = translationSpeed,

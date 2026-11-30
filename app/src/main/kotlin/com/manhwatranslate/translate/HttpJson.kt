@@ -82,8 +82,10 @@ internal object HttpJson {
         execute(Request.Builder().url(url).post(form.build()).build(), fastClient)
     }
 
-    suspend fun get(url: String): String = withContext(Dispatchers.IO) {
-        execute(Request.Builder().url(url).get().build(), fastClient)
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(url).get()
+        headers.forEach { (key, value) -> builder.header(key, value) }
+        execute(builder.build(), fastClient)
     }
 
     private fun execute(request: Request, client: OkHttpClient): String {

@@ -1,0 +1,308 @@
+package com.manhwatranslate.ai
+
+import com.manhwatranslate.core.edit.AiAssistantPlan
+import com.manhwatranslate.core.edit.AiAssistantPlanParser
+import com.manhwatranslate.core.edit.AiAssistantPromptBuilder
+import com.manhwatranslate.core.edit.AiPageSnapshot
+import com.manhwatranslate.core.edit.OfflineRuleAiPlanner
+import com.manhwatranslate.translate.HttpJson
+import com.manhwatranslate.translate.LocalLlmTranslationProvider
+import com.manhwatranslate.translate.TranslationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+data class AiAssistantResponse(
+    val plan: AiAssistantPlan,
+    val latencyMs: Long,
+    val backendBadge: String,
+    val modelUsed: String,
+)
+
+class AiAssistantService(
+    private val localLlmResolver: () -> LocalLlmTranslationProvider,
+) {
+
+    suspend fun askAndPlan(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        snapshot: AiPageSnapshot,
+        recentHistory: List<Pair<String, String>>,
+        userCommand: String,
+        hybridInstantOffline: Boolean = true,
+    ): AiAssistantResponse {
+        val started = System.currentTimeMillis()
+        val effectiveBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
+        val effectiveModel = model.trim().ifBlank { preset.defaultModel }
+
+        // Instant zero-latency path for pure Offline NLU or Hybrid Offline-first when command maps cleanly.
+        if (preset == AiProviderPreset.LOCAL_INSTANT || (preset == AiProviderPreset.LOCAL_GGUF && hybridInstantOffline)) {
+            val instant = OfflineRuleAiPlanner.plan(userCommand, snapshot)
+            if (instant != null) {
+                return AiAssistantResponse(
+                    plan = instant,
+                    latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                    backendBadge = "Offline 0ms CPU",
+                    modelUsed = "Manhwa NLU v1",
+                )
+            }
+            if (preset == AiProviderPreset.LOCAL_INSTANT) {
+                val localLlm = localLlmResolver()
+                if (localLlm.isModelAvailable()) {
+                    val ggufAnswer = runLocalGguf(localLlm, snapshot, recentHistory, userCommand)
+                    return AiAssistantResponse(
+                        plan = ggufAnswer,
+                        latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                        backendBadge = localLlm.activeBackendSummary.ifBlank { "GGUF CPU/GPU" },
+                        modelUsed = localLlm.modelPath.substringAfterLast('/'),
+                    )
+                }
+                return AiAssistantResponse(
+                    plan = AiAssistantPlan(
+                        reply = "Lệnh này cần mô hình AI tạo sinh (hoặc bạn thử diễn đạt rõ hơn như: " +
+                            "\"Tất cả khung cỡ 26 chữ đen viền trắng căn giữa\", \"Phục hồi vùng 1 về gốc\", " +
+                            "\"Đổi giọng kiếm hiệp\", \"Tìm 'cậu' thay bằng 'ngươi'\"). " +
+                            "Bạn cũng có thể chọn **Kilo AI (Miễn phí)** hoặc tải model **GGUF ~398 MB** ngay ở nút **Đổi Model / API**!",
+                        actions = emptyList(),
+                        sourceLabel = "Offline 0ms",
+                    ),
+                    latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                    backendBadge = "Offline 0ms",
+                    modelUsed = "Manhwa NLU v1",
+                )
+            }
+        }
+
+        if (preset == AiProviderPreset.LOCAL_GGUF) {
+            val localLlm = localLlmResolver()
+            val plan = runLocalGguf(localLlm, snapshot, recentHistory, userCommand)
+            return AiAssistantResponse(
+                plan = plan,
+                latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                backendBadge = localLlm.activeBackendSummary.ifBlank { "GGUF CPU/GPU" },
+                modelUsed = localLlm.modelPath.substringAfterLast('/').ifBlank { "GGUF Offline" },
+            )
+        }
+
+        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
+        val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand)
+        val rawText = if (preset == AiProviderPreset.GEMINI) {
+            callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt)
+        } else {
+            callOpenAiCompatible(
+                preset = preset,
+                baseUrl = effectiveBase,
+                apiKey = apiKey,
+                model = effectiveModel,
+                system = systemPrompt,
+                user = userPrompt,
+            )
+        }
+
+        val parsed = AiAssistantPlanParser.parse(rawText, snapshot)
+            ?: AiAssistantPlan(
+                reply = rawText.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+                    .ifBlank { "AI không trả về nội dung." },
+                actions = emptyList(),
+                sourceLabel = preset.shortLabel,
+            )
+
+        return AiAssistantResponse(
+            plan = parsed.copy(sourceLabel = "${preset.shortLabel} ($effectiveModel)"),
+            latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+            backendBadge = preset.shortLabel,
+            modelUsed = effectiveModel,
+        )
+    }
+
+    private suspend fun runLocalGguf(
+        localLlm: LocalLlmTranslationProvider,
+        snapshot: AiPageSnapshot,
+        recentHistory: List<Pair<String, String>>,
+        userCommand: String,
+    ): AiAssistantPlan {
+        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true)
+        val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand, maxRegionsInPrompt = 16)
+        val raw = localLlm.chatComplete(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxPredict = 440,
+            temperature = 0.22f,
+        )
+        return AiAssistantPlanParser.parse(raw, snapshot)?.copy(sourceLabel = "GGUF Offline")
+            ?: AiAssistantPlan(
+                reply = raw.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+                    .ifBlank { "Mô hình GGUF chưa trả về hành động hợp lệ." },
+                actions = emptyList(),
+                sourceLabel = "GGUF Offline",
+            )
+    }
+
+    private suspend fun callOpenAiCompatible(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+    ): String {
+        val cleanKey = apiKey.trim()
+        if (preset.requiresApiKey && cleanKey.isBlank()) {
+            throw TranslationException("Chưa nhập API key cho ${preset.shortLabel}. Hãy bấm Đổi Model / API để dán key hoặc chuyển sang Kilo Free.")
+        }
+        val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
+        val payload = buildJsonObject {
+            put("model", model)
+            put("temperature", 0.22)
+            put("max_tokens", 1600)
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", system)
+                })
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", user)
+                })
+            })
+        }
+        val headers = buildMap {
+            if (cleanKey.isNotBlank()) put("Authorization", "Bearer $cleanKey")
+            if (preset == AiProviderPreset.OPENROUTER_FREE || baseUrl.contains("openrouter.ai")) {
+                put("HTTP-Referer", "https://github.com/anhduc2003/Manhwa-translate")
+                put("X-Title", "Manhwa Translate Studio")
+            }
+        }
+        val response = HttpJson.post(url = endpoint, body = payload.toString(), headers = headers)
+        return response["choices"]
+            ?.jsonArray
+            ?.firstOrNull()
+            ?.jsonObject
+            ?.get("message")
+            ?.jsonObject
+            ?.get("content")
+            ?.jsonPrimitive
+            ?.content
+            ?.takeIf { it.isNotBlank() }
+            ?: throw TranslationException("${preset.shortLabel} không trả về nội dung")
+    }
+
+    private suspend fun callGemini(
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+    ): String {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            throw TranslationException("Chưa nhập API key Google Gemini")
+        }
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$cleanKey"
+        val payload = buildJsonObject {
+            put("systemInstruction", buildJsonObject {
+                put("parts", buildJsonArray { add(buildJsonObject { put("text", system) }) })
+            })
+            put("contents", buildJsonArray {
+                add(buildJsonObject {
+                    put("parts", buildJsonArray { add(buildJsonObject { put("text", user) }) })
+                })
+            })
+            put("generationConfig", buildJsonObject {
+                put("temperature", 0.22)
+                put("maxOutputTokens", 2048)
+                put("responseMimeType", "application/json")
+            })
+        }
+        val response = HttpJson.post(endpoint, payload.toString())
+        return response["candidates"]
+            ?.jsonArray
+            ?.firstOrNull()
+            ?.jsonObject
+            ?.get("content")
+            ?.jsonObject
+            ?.get("parts")
+            ?.jsonArray
+            ?.joinToString("") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }
+            ?.takeIf { it.isNotBlank() }
+            ?: throw TranslationException("Gemini không trả về nội dung")
+    }
+
+    /**
+     * Fetches live model IDs from Kilo Gateway ($0 free prioritized), OpenRouter, Gemini,
+     * OpenAI-compatible APIs, or local Ollama/LM Studio servers.
+     */
+    suspend fun fetchLiveModels(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+    ): List<String> {
+        val cleanKey = apiKey.trim()
+        if (preset == AiProviderPreset.GEMINI) {
+            if (cleanKey.isBlank()) return preset.suggestedModels
+            val raw = HttpJson.get("https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey")
+            val root = HttpJson.json.parseToJsonElement(raw).jsonObject
+            return root["models"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.content?.removePrefix("models/") ?: return@mapNotNull null
+                if (name.contains("gemini", ignoreCase = true)) name else null
+            }.distinct().take(40).ifEmpty { preset.suggestedModels }
+        }
+        val base = baseUrl.trim().ifBlank { preset.defaultBaseUrl }.trimEnd('/')
+        val headers = if (cleanKey.isNotBlank()) mapOf("Authorization" to "Bearer $cleanKey") else emptyMap()
+        val raw = HttpJson.get("$base/models", headers)
+        val root = HttpJson.json.parseToJsonElement(raw).jsonObject
+        val data = root["data"] as? JsonArray ?: return preset.suggestedModels
+
+        val freeIds = mutableListOf<String>()
+        val paidIds = mutableListOf<String>()
+        for (el in data) {
+            val obj = el as? JsonObject ?: continue
+            val id = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: continue
+            val pricing = obj["pricing"] as? JsonObject
+            val promptZero = pricing?.get("prompt")?.jsonPrimitive?.content?.toDoubleOrNull() == 0.0
+            val completionZero = pricing?.get("completion")?.jsonPrimitive?.content?.toDoubleOrNull() == 0.0
+            val looksFree = id.endsWith(":free") || id.contains("/free") || (promptZero && completionZero)
+            if (looksFree) freeIds += id else paidIds += id
+        }
+        return when (preset) {
+            AiProviderPreset.KILO_FREE, AiProviderPreset.OPENROUTER_FREE ->
+                (listOf(preset.defaultModel) + freeIds).distinct().take(60)
+            else ->
+                (freeIds + paidIds).distinct().take(60).ifEmpty { preset.suggestedModels }
+        }
+    }
+
+    suspend fun testConnection(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+    ): String {
+        val started = System.currentTimeMillis()
+        if (preset == AiProviderPreset.LOCAL_INSTANT) {
+            return "Offline NLU sẵn sàng (<1ms) • ${DeviceHardwareProfiler.profile().summary()}"
+        }
+        if (preset == AiProviderPreset.LOCAL_GGUF) {
+            val llm = localLlmResolver()
+            val out = llm.chatComplete("Reply OK only.", "OK?", maxPredict = 8, temperature = 0f)
+            val ms = System.currentTimeMillis() - started
+            return "GGUF OK (${ms}ms) • ${llm.activeBackendSummary}: ${out.trim().take(24)}"
+        }
+        val effectiveBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
+        val effectiveModel = model.trim().ifBlank { preset.defaultModel }
+        val reply = if (preset == AiProviderPreset.GEMINI) {
+            callGemini(apiKey, effectiveModel, "Reply with OK", "Ping")
+        } else {
+            callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, "Reply with OK", "Ping")
+        }
+        val ms = System.currentTimeMillis() - started
+        return "${preset.shortLabel} OK (${ms}ms · $effectiveModel): ${reply.trim().take(32)}"
+    }
+}

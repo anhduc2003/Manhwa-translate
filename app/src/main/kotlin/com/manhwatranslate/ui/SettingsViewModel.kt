@@ -68,7 +68,7 @@ class SettingsViewModel(
                     modelUrlProblem = urlProblem,
                     installedOnnxPacks = readInstalledOnnxPacks(),
                     installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
-                    hardwareStatus = container.onnxAccelerator.statusSummary(),
+                    hardwareStatus = "${container.hardwareProfileSummary()} | ${container.onnxAccelerator.statusSummary()}",
                 )
             }
         }

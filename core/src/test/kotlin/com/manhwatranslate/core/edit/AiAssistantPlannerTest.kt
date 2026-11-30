@@ -1,0 +1,102 @@
+package com.manhwatranslate.core.edit
+
+import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.layout.TextAlignment
+import com.manhwatranslate.core.model.ComicTranslationStyle
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class AiAssistantPlannerTest {
+
+    private fun sampleSnapshot(): AiPageSnapshot = AiPageSnapshot(
+        pageWidth = 800,
+        pageHeight = 1400,
+        selectedRegionId = 0,
+        activeTool = EditorTool.SELECT_MOVE,
+        comicStyle = ComicTranslationStyle.NATURAL_CASUAL,
+        targetLanguageLabel = "Tiếng Việt",
+        regions = listOf(
+            AiRegionSnapshot(0, RectI(80, 100, 320, 220), "뭐야?", "Cái gì vậy?", null, false, false, 0f, false),
+            AiRegionSnapshot(1, RectI(420, 320, 680, 460), "조심해!", "Cẩn thận!", 24f, false, false, 0f, false),
+            AiRegionSnapshot(2, RectI(150, 700, 380, 820), "쾅!", "", null, false, false, -8f, true),
+        ),
+    )
+
+    @Test
+    fun `parses fenced LLM JSON containing multiple tools styles and text edits`() {
+        val raw = """
+            <think>plan carefully</think>
+            ```json
+            {
+              "reply": "Đã sửa chữ và đổi màu nổi bật cho 2 khung đầu.",
+              "actions": [
+                {"type":"set_text","regionId":0,"text":"CÁI QUÁI GÌ THẾ?!"},
+                {"type":"set_style","regions":[0,1],"fontSizePx":28,"textColor":"#DC2626","alignment":"CENTER","bold":true},
+                {"type":"run_tool","tool":51,"regions":[2]},
+                {"type":"image_fx","fx":"WHITEN_PAPER","wholePage":true}
+              ]
+            }
+            ```
+        """.trimIndent()
+
+        val plan = AiAssistantPlanParser.parse(raw, sampleSnapshot())
+        assertNotNull(plan)
+        assertEquals(4, plan!!.actions.size)
+        val setText = plan.actions[0] as AiCommandAction.SetText
+        assertEquals(0, setText.regionId)
+        assertEquals("CÁI QUÁI GÌ THẾ?!", setText.text)
+
+        val setStyle = plan.actions[1] as AiCommandAction.SetStyle
+        assertEquals(listOf(0, 1), setStyle.regionIds)
+        assertEquals(28f, setStyle.fontSizePx)
+        assertEquals(TextAlignment.CENTER, setStyle.alignment)
+
+        val runTool = plan.actions[2] as AiCommandAction.RunTool
+        assertEquals(EditorTool.RESTORE_REGION_ORIGINAL, runTool.tool)
+        assertEquals(listOf(2), runTool.regionIds)
+
+        val fx = plan.actions[3] as AiCommandAction.ApplyImageFx
+        assertEquals(ImageFxKind.WHITEN_PAPER, fx.fx)
+        assertTrue(fx.wholePage)
+    }
+
+    @Test
+    fun `offline rule planner executes compound Vietnamese directives instantaneously`() {
+        val snap = sampleSnapshot()
+        val plan = OfflineRuleAiPlanner.plan(
+            "Tất cả khung cỡ 26 chữ đen viền trắng căn giữa rồi làm trắng giấy",
+            snap,
+        )
+        assertNotNull(plan)
+        assertTrue(plan!!.actions.any { it is AiCommandAction.SetStyle })
+        assertTrue(plan.actions.any { it is AiCommandAction.ApplyImageFx && it.fx == ImageFxKind.WHITEN_PAPER })
+        val style = plan.actions.filterIsInstance<AiCommandAction.SetStyle>().first()
+        assertEquals(listOf(0, 1, 2), style.regionIds)
+        assertEquals(26f, style.fontSizePx)
+        assertEquals(TextAlignment.CENTER, style.alignment)
+    }
+
+    @Test
+    fun `offline rule planner handles restore region and find replace`() {
+        val snap = sampleSnapshot()
+        val restorePlan = OfflineRuleAiPlanner.plan("Phục hồi vùng 2 về bản gốc", snap)
+        assertNotNull(restorePlan)
+        val restore = restorePlan!!.actions.first() as AiCommandAction.RestoreOriginalRegions
+        assertEquals(listOf(1), restore.regionIds)
+
+        val replacePlan = OfflineRuleAiPlanner.plan("Tìm 'Cẩn thận' thay bằng 'Coi chừng'", snap)
+        assertNotNull(replacePlan)
+        val replace = replacePlan!!.actions.first() as AiCommandAction.FindReplace
+        assertEquals("Cẩn thận", replace.find)
+        assertEquals("Coi chừng", replace.replace)
+    }
+
+    @Test
+    fun `system prompt lists all 150 tools cleanly`() {
+        val prompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
+        assertTrue(prompt.contains("150:NEXT_PAGE"))
+        assertTrue(prompt.contains("51:RESTORE_REGION_ORIGINAL"))
+    }
+}

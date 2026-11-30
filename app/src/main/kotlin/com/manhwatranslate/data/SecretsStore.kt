@@ -36,6 +36,19 @@ class SecretsStore(context: Context) {
 
     fun hasKey(provider: TranslationProviderType): Boolean = apiKey(provider).isNotBlank()
 
+    fun apiKeyForPreset(presetId: String, fallbackProvider: TranslationProviderType? = null): String {
+        val direct = preferences.getString("preset_$presetId", "").orEmpty()
+        if (direct.isNotBlank()) return direct
+        return fallbackProvider?.let { apiKey(it) }.orEmpty()
+    }
+
+    fun setApiKeyForPreset(presetId: String, value: String) {
+        preferences.edit().putString("preset_$presetId", value.trim()).apply()
+    }
+
+    fun hasPresetKey(presetId: String, fallbackProvider: TranslationProviderType? = null): Boolean =
+        apiKeyForPreset(presetId, fallbackProvider).isNotBlank()
+
     private fun keyOf(provider: TranslationProviderType): String = "key_${provider.name.lowercase()}"
 
     private companion object {

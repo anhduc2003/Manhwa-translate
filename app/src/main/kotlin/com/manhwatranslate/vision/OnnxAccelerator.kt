@@ -2,6 +2,7 @@ package com.manhwatranslate.vision
 
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import com.manhwatranslate.ai.DeviceHardwareProfiler
 import com.manhwatranslate.core.model.AccelerationMode
 import java.util.concurrent.ConcurrentHashMap
 
@@ -110,12 +111,5 @@ class OnnxAccelerator(
             setInterOpNumThreads(1)
         }
 
-    private fun cpuThreadCount(): Int {
-        val cores = Runtime.getRuntime().availableProcessors()
-        return when {
-            cores >= 8 -> 4
-            cores >= 4 -> 3
-            else -> 2
-        }
-    }
+    private fun cpuThreadCount(): Int = DeviceHardwareProfiler.resolveOptimalThreads(0)
 }

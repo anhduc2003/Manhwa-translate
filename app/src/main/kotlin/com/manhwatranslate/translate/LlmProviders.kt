@@ -13,12 +13,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** Any chat-completions endpoint: OpenAI, DeepSeek, Groq, OpenRouter, local servers. */
+/** Any chat-completions endpoint: Kilo Free, OpenAI, DeepSeek, xAI Grok, Zhipu GLM, Groq, OpenRouter, Ollama/local. */
 class OpenAiTranslationProvider(
     private val baseUrl: String,
     private val apiKey: String,
     private val model: String,
     private val tuning: TranslationTuning = TranslationTuning(),
+    private val requireKey: Boolean = true,
 ) : TranslationProvider {
 
     override val id: String = "openai"
@@ -30,7 +31,14 @@ class OpenAiTranslationProvider(
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
     ): List<String> {
-        if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho OpenAI")
+        val cleanKey = apiKey.trim()
+        val isFreeGateway = baseUrl.contains("kilo.ai", ignoreCase = true) ||
+            baseUrl.contains("127.0.0.1") ||
+            baseUrl.contains("localhost") ||
+            baseUrl.contains("192.168.")
+        if (requireKey && cleanKey.isBlank() && !isFreeGateway) {
+            throw TranslationException("Chưa nhập API key cho $baseUrl")
+        }
         val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
         val payload = buildJsonObject {
             put("model", model)
@@ -50,10 +58,11 @@ class OpenAiTranslationProvider(
                 )
             })
         }
+        val headers = if (cleanKey.isNotBlank()) mapOf("Authorization" to "Bearer $cleanKey") else emptyMap()
         val response = HttpJson.post(
             url = endpoint,
             body = payload.toString(),
-            headers = mapOf("Authorization" to "Bearer $apiKey"),
+            headers = headers,
         )
         val content = response["choices"]
             ?.jsonArray
