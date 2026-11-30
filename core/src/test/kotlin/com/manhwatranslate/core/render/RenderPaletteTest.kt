@@ -288,6 +288,90 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `every kind of paper gets readable lettering and no ring that would not show`() {
+        // The papers a manhwa page actually uses, and the ink an artist letters each of them with.
+        // What is asserted for all of them: the drawn ink can be read on the paper it lands on, and
+        // any ring that survives is visible against both the ink it surrounds and that paper.
+        val papers = listOf(
+            "trắng" to 0xFFFFFFFF.toInt(),
+            "trắng ngà" to 0xFFF7F6F2.toInt(),
+            "xám rất nhạt" to 0xFFEDEDEF.toInt(),
+            "xám trung" to 0xFF8C8C90.toInt(),
+            "xám đậm" to 0xFF2B2B31.toInt(),
+            "đen" to 0xFF0E0E12.toInt(),
+            "navy" to 0xFF1B2A4A.toInt(),
+            "hồng nhạt" to 0xFFF6D6DE.toInt(),
+            "hồng đậm" to 0xFFC97E8E.toInt(),
+            "đỏ" to 0xFFB3261E.toInt(),
+            "vàng" to 0xFFF4E3A1.toInt(),
+            "xanh lá" to 0xFF2E8B57.toInt(),
+            "tím" to 0xFF6D4B9C.toInt(),
+        )
+        for ((name, paper) in papers) {
+            val page = page(paper)
+            val dark = RenderPalette.forBlock(page, layout, RenderStyle(), originalTextColorArgb = 0)
+            val light = RenderPalette.forBlock(
+                page,
+                layout,
+                RenderStyle(),
+                originalTextColorArgb = 0,
+                lettering = LetteringStyle(ink = 0xFFFDFDFD.toInt()),
+            )
+            for ((source, palette) in listOf("giấy" to dark, "chữ sáng" to light)) {
+                assertTrue(
+                    Colors.contrastRatio(palette.text, palette.backgroundArgb) >= 1.35f,
+                    "$name / $source: #%08X cannot be read on #%08X".format(palette.text, palette.backgroundArgb),
+                )
+                if (palette.stroke != 0) {
+                    assertTrue(
+                        Colors.contrastRatio(palette.stroke, palette.text) >= 1.35f,
+                        "$name / $source: the ring is a shade of the ink it surrounds",
+                    )
+                    assertTrue(
+                        Colors.contrastRatio(palette.stroke, palette.backgroundArgb) >= 1.35f,
+                        "$name / $source: the ring is a shade of the paper under it",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a ring the source drew survives where it still separates the ink`() {
+        val red = 0xFFB3261E.toInt()
+        val black = 0xFF180A0A.toInt()
+        // White letters ringed in black, the way a coloured panel is lettered.
+        val source = LetteringStyle(ink = 0xFFFDFDFD.toInt(), outline = black)
+
+        val onRed = RenderPalette.forBlock(page(red), layout, RenderStyle(), 0, lettering = source)
+        assertEquals(black, onRed.stroke, "a black ring around white letters on a red bubble is a design")
+
+        // On white paper the same source is lettered in the dark standard ink, and the ring that was
+        // a border around white letters is now the ink's own colour: it would only thicken them.
+        val onWhite = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), 0, lettering = source)
+        assertEquals(RenderStyle().textColor, onWhite.text)
+        assertEquals(0, onWhite.stroke, "a black ring around black letters separates nothing")
+    }
+
+    @Test
+    fun `a pale ink the paper cannot carry becomes the standard ink on every pale paper`() {
+        for (paper in listOf(0xFFFFFFFF.toInt(), 0xFFF7F6F2.toInt(), 0xFFEDEDEF.toInt(), 0xFFF4E3A1.toInt())) {
+            val palette = RenderPalette.forBlock(
+                page(paper),
+                layout,
+                RenderStyle(),
+                originalTextColorArgb = 0,
+                lettering = LetteringStyle(ink = 0xFFFFE9A8.toInt()),
+            )
+            assertEquals(
+                RenderStyle().textColor,
+                palette.text,
+                "pale yellow on #%08X has to come out in the standard ink".format(paper),
+            )
+        }
+    }
+
+    @Test
     fun `light source lettering on a coloured bubble stays light`() {
         // White dialogue on a dusty rose panel. Black would score a higher ratio there, but the
         // artist lettered the bubble light and the translation is lettered light too.
