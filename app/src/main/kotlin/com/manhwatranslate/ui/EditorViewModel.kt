@@ -883,7 +883,7 @@ class EditorViewModel(
         val secondTr = page.translations.firstOrNull { it.regionId == secondId }
         val (merged, mergedTr) = TextEditOperations.mergeRegions(first, second, firstTr, secondTr)
         val updatedRegions = page.regions.filterNot { it.id == secondId }.map { if (it.id == firstId) merged else it }
-        val updatedTranslations = page.translations.filterNot { it.regionId == secondId }.map { if (it.id == firstId) mergedTr else it }
+        val updatedTranslations = page.translations.filterNot { it.regionId == firstId || it.regionId == secondId } + mergedTr
         _state.value = _state.value.copy(
             pendingMergeSourceId = null,
             selectedRegionId = merged.id,
