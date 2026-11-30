@@ -168,28 +168,24 @@ data class AiAssistantPlan(
 object AiAssistantPromptBuilder {
 
     fun systemPrompt(compact: Boolean): String {
-        val toolIndex = EditorTool.entries.joinToString(",") { "${it.number}:${it.name}" }
-        return if (compact) {
-            """
-Manhwa Canvas AI (150 tools). Reply ONLY valid JSON:
-{"reply":"short Vietnamese reply","actions":[...]}
+        if (compact) {
+            return """
+Manhwa AI. ONLY 1 valid JSON: {"reply":"tiếng Việt ngắn","actions":[...]}
 Actions:
-- {"type":"run_tool","tool":51,"regions":[0]} (or "all", omit for selected)
-- {"type":"set_text","regionId":0,"text":"..."}
-- {"type":"set_style","regions":"all","fontSizePx":26,"textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.1,"plateBg":"#FFFFFF","plateShape":"ROUNDED","alignment":"CENTER","weight":"BOLD","italic":false,"opacity":1.0,"autoContrast":true,"hidden":false,"locked":false}
-- {"type":"restore_original","regions":[0],"wholePage":false}
-- {"type":"delete_regions","regions":[0]}
-- {"type":"retranslate","regions":"all","instruction":"..."}
-- {"type":"move_resize","regionId":0,"dx":0,"dy":0,"expandPx":8}
-- {"type":"find_replace","find":"...","replace":"..."}
-- {"type":"image_fx","fx":"BRIGHTNESS_UP|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA|INVERT|MOSAIC|BLUR|CLEAN_FILL|SMART_INPAINT","regions":[0],"wholePage":false}
-- {"type":"add_region","x":100,"y":100,"width":220,"height":90,"text":"..."}
-- {"type":"merge_regions","firstId":0,"secondId":1} / {"type":"split_region","regionId":0}
-- {"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"} / {"type":"history","redo":false,"steps":1}
-Use 0-based regionId (`id=N`). Tools: $toolIndex
+{"type":"set_text","regionId":0,"text":"..."}
+{"type":"set_style","regions":[0],"fontSizePx":26,"textColor":"#101010","strokeColor":"#FFFFFF","alignment":"CENTER","weight":"BOLD","italic":false}
+{"type":"delete_regions","regions":[0]}
+{"type":"restore_original","regions":[0],"wholePage":false}
+{"type":"retranslate","regions":"all","instruction":"..."}
+{"type":"move_resize","regionId":0,"dx":0,"dy":0,"expandPx":8}
+{"type":"find_replace","find":"a","replace":"b"}
+{"type":"image_fx","fx":"BRIGHTNESS_UP|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA","wholePage":true}
+{"type":"run_tool","tool":51,"regions":[0]}
+Ex: {"reply":"Đã thu khung 1","actions":[{"type":"move_resize","regionId":0,"expandPx":-8}]}
 """.trim()
-        } else {
-            """
+        }
+        val toolIndex = EditorTool.entries.joinToString(",") { "${it.number}:${it.name}" }
+        return """
 Bạn là Trợ lý AI Biên tập Manhwa quản lý 150 công cụ Canvas (#1..#150).
 Trả về JSON hợp lệ theo mẫu (nếu chỉ trò chuyện/hỏi đáp thì đặt `"actions":[]`):
 {"reply":"Trả lời ngắn gọn bằng tiếng Việt","actions":[...]}
@@ -211,7 +207,6 @@ Các action hỗ trợ:
 
 150 công cụ: $toolIndex
 """.trim()
-        }
     }
 
     fun userPrompt(
@@ -219,38 +214,36 @@ Các action hỗ trợ:
         recentHistory: List<Pair<String, String>>,
         userCommand: String,
         maxRegionsInPrompt: Int = 40,
+        compact: Boolean = false,
     ): String {
         val sb = StringBuilder()
         sb.appendLine(
-            "Trang: ${snapshot.pageWidth}x${snapshot.pageHeight}px | " +
-                "Đang chọn: ${snapshot.selectedRegionId?.let { "id=$it (khung #${it + 1})" } ?: "chưa chọn"} | " +
-                "Style dịch: ${snapshot.comicStyle.name} | Đích: ${snapshot.targetLanguageLabel} | Tổng khung: ${snapshot.regions.size}",
+            "Trang ${snapshot.pageWidth}x${snapshot.pageHeight} | " +
+                "Chọn: ${snapshot.selectedRegionId?.let { "id=$it (#${it + 1})" } ?: "chưa"} | " +
+                "Tổng: ${snapshot.regions.size} khung",
         )
         if (snapshot.regions.isNotEmpty()) {
-            sb.appendLine("Các khung chữ trên trang (dùng id=N trong JSON):")
-            snapshot.regions.take(maxRegionsInPrompt).forEach { r ->
+            val selectedFirst = snapshot.selectedRegionId?.let { selId ->
+                snapshot.regions.sortedBy { if (it.id == selId) 0 else 1 }
+            } ?: snapshot.regions
+            val textCap = if (compact) 36 else 72
+            selectedFirst.take(maxRegionsInPrompt).forEach { r ->
                 val flags = buildString {
-                    if (r.locked) append(" [LOCK]")
-                    if (r.hidden) append(" [HIDDEN]")
-                    if (r.isSfx) append(" [SFX]")
+                    if (r.locked) append("[K]")
+                    if (r.hidden) append("[Ẩn]")
                 }
                 sb.appendLine(
-                    "- id=${r.id} (#${r.id + 1}) box=[${r.box.left},${r.box.top},${r.box.width},${r.box.height}]" +
-                        "$flags gốc=\"${r.originalText.replace('\n', ' ').take(48)}\" " +
-                        "dịch=\"${r.translatedText.replace('\n', ' ').take(72)}\"",
+                    "id=${r.id}$flags gốc=\"${r.originalText.replace('\n', ' ').take(textCap)}\" " +
+                        "dịch=\"${r.translatedText.replace('\n', ' ').take(textCap)}\"",
                 )
             }
-            if (snapshot.regions.size > maxRegionsInPrompt) {
-                sb.appendLine("... và ${snapshot.regions.size - maxRegionsInPrompt} khung nữa.")
-            }
         }
-        if (recentHistory.isNotEmpty()) {
-            sb.appendLine("Hội thoại gần đây:")
+        if (!compact && recentHistory.isNotEmpty()) {
             recentHistory.takeLast(4).forEach { (role, text) ->
-                sb.appendLine("$role: ${text.replace('\n', ' ').take(140)}")
+                sb.appendLine("$role: ${text.replace('\n', ' ').take(120)}")
             }
         }
-        sb.append("Lệnh người dùng: ").append(userCommand.trim())
+        sb.append("Lệnh: ").append(userCommand.trim())
         return sb.toString()
     }
 }
@@ -280,7 +273,7 @@ object AiAssistantPlanParser {
         return AiAssistantPlan(reply = reply, actions = actions, sourceLabel = "LLM")
     }
 
-    private fun extractJsonObject(text: String): String? {
+    fun extractJsonObject(text: String): String? {
         // Strip markdown code-fence labels without regex braces so Android ICU Regex never fails.
         val normalized = text
             .replace("```json", "", ignoreCase = true)
@@ -313,6 +306,30 @@ object AiAssistantPlanParser {
             }
         }
         return null
+    }
+
+    /** Extracts clean Vietnamese prose if an offline/small LLM truncated mid-JSON after writing `"reply"`. */
+    fun extractReplyFallback(rawOutput: String): String? {
+        val cleaned = rawOutput.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+        val m = Regex(""""reply"\s*:\s*"([^"]+)"""").find(cleaned)
+        if (m != null) return m.groupValues[1].trim()
+        val noFences = cleaned.replace("```json", "", ignoreCase = true).replace("```", "").trim()
+        if (noFences.startsWith("{") && !noFences.endsWith("}")) return null
+        return noFences.takeIf { it.isNotBlank() }
+    }
+
+    private val editVerbHints = listOf(
+        "xóa", "xoá", "bỏ", "sửa", "đổi", "chỉnh", "căn", "phóng", "thu", "xoay", "làm",
+        "khôi phục", "gốc", "dịch", "tìm", "thay", "khóa", "mở khóa", "ẩn", "hiện",
+        "gộp", "tách", "thêm", "nhân đôi", "in hoa", "viết hoa", "đậm", "nghiêng",
+        "cỡ", "màu", "viền", "bóng", "nền", "font", "vẽ", "tô", "tẩy", "lưu", "xuất",
+        "zoom", "undo", "redo", "hoàn tác", "sfx", "kiếm hiệp", "ngôn tình", "học đường",
+    )
+
+    fun looksLikeConversationalQuery(command: String): Boolean {
+        val lower = command.trim().lowercase(Locale.ROOT)
+        if (lower.isBlank()) return false
+        return editVerbHints.none { lower.contains(it) }
     }
 
     private fun parseAction(obj: JsonObject, snapshot: AiPageSnapshot): AiCommandAction? {
@@ -551,7 +568,17 @@ object OfflineRuleAiPlanner {
     fun plan(command: String, snapshot: AiPageSnapshot): AiAssistantPlan? {
         val raw = command.trim()
         if (raw.isEmpty()) return null
-        val lower = raw.lowercase(Locale.ROOT)
+        val lower = normalizeVietnameseTone(raw.lowercase(Locale.ROOT))
+
+        // Instant greetings / status queries
+        if (isGreeting(lower)) {
+            val sel = snapshot.selectedRegionId?.let { "Đang chọn khung #${it + 1}." } ?: "Chưa chọn khung nào."
+            return AiAssistantPlan(
+                reply = "Chào bạn! Tôi đang sẵn sàng quản lý 150 công cụ Canvas trên trang ${snapshot.regions.size} khung ($sel) — bạn cứ ra lệnh bất kỳ thao tác nào!",
+                actions = emptyList(),
+                sourceLabel = "Offline Tức Thì (0ms)",
+            )
+        }
 
         // Help / page stats queries
         if (isInfoQuestion(lower)) {
@@ -574,6 +601,11 @@ object OfflineRuleAiPlanner {
         if (allActions.isEmpty()) return null
         val reply = "Đã tự động thực thi ${allActions.size} thao tác: ${stepSummaries.distinct().joinToString(" • ")}."
         return AiAssistantPlan(reply = reply, actions = allActions, sourceLabel = "Offline Tức Thì (0ms)")
+    }
+
+    private fun isGreeting(lower: String): Boolean {
+        val trimmed = lower.trim('!', '.', '?', ' ')
+        return trimmed in setOf("hello", "hi", "hey", "xin chào", "chào", "chào bạn", "ok", "test", "cảm ơn", "thanks", "bạn là ai")
     }
 
     private fun isInfoQuestion(lower: String): Boolean =
@@ -613,7 +645,7 @@ object OfflineRuleAiPlanner {
 
         val targetRegions = detectTargetRegions(lower, snapshot)
 
-        // 1. Find & replace
+        // 1. Find & replace OR direct text rewrite ("đổi chữ khung 1 thành ...", "sửa thành ...")
         Regex("""(?:tìm|find)\s+['"“]([^'"”]+)['"”]\s+(?:thay(?:\s+bằng)?|đổi\s+thành|replace(?:\s+with)?|->)\s+['"“]([^'"”]*)['"”]""", RegexOption.IGNORE_CASE)
             .find(clause)?.let { m ->
                 val f = m.groupValues[1]
@@ -621,6 +653,16 @@ object OfflineRuleAiPlanner {
                 actions += AiCommandAction.FindReplace(f, r, ignoreCase = true)
                 notes += "Thay \"$f\" → \"$r\""
                 return actions to notes.joinToString(", ")
+            }
+        Regex("""(?:đổi chữ|sửa chữ|sửa thoại|viết lại|đặt chữ)(?:\s+khung\s*#?\d+)?\s+(?:thành|là|:)\s+['"“]?(.+?)['"”]?$""", RegexOption.IGNORE_CASE)
+            .find(clause)?.let { m ->
+                val targetId = targetRegions?.firstOrNull() ?: snapshot.selectedRegionId
+                val newText = m.groupValues[1].trim()
+                if (targetId != null && newText.isNotEmpty()) {
+                    actions += AiCommandAction.SetText(targetId, newText)
+                    notes += "Đổi chữ khung #${targetId + 1}"
+                    return actions to notes.joinToString(", ")
+                }
             }
 
         // 2. Restore region(s) or whole page back to original
@@ -775,6 +817,15 @@ object OfflineRuleAiPlanner {
             val all = isWholePageTarget(lower)
             actions += AiCommandAction.RunTool(if (all) EditorTool.AUTO_CLEAN_PAGE_TEXT else EditorTool.CLEAN_PUNCTUATION, targetRegions)
             notes += "Chuẩn hóa dấu câu"
+        }
+
+        // Relative font-size actions ("tăng cỡ chữ", "chữ to lên", "giảm cỡ chữ", "chữ nhỏ đi")
+        if (lower.contains("tăng cỡ") || lower.contains("chữ to lên") || lower.contains("chữ lớn hơn") || lower.contains("to chữ")) {
+            actions += AiCommandAction.RunTool(EditorTool.FONT_SIZE_STEP_UP, targetRegions)
+            notes += "Tăng cỡ chữ"
+        } else if (lower.contains("giảm cỡ") || lower.contains("chữ nhỏ đi") || lower.contains("chữ nhỏ hơn") || lower.contains("nhỏ chữ")) {
+            actions += AiCommandAction.RunTool(EditorTool.FONT_SIZE_STEP_DOWN, targetRegions)
+            notes += "Giảm cỡ chữ"
         }
 
         // 9. Detailed style changes

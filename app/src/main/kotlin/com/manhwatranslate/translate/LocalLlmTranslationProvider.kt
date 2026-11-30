@@ -3,6 +3,7 @@ package com.manhwatranslate.translate
 import android.content.Context
 import android.os.Build
 import com.manhwatranslate.ai.DeviceHardwareProfiler
+import com.manhwatranslate.core.edit.AiAssistantPlanParser
 import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
@@ -119,17 +120,17 @@ class LocalLlmTranslationProvider(
         runCatching { System.loadLibrary("omp") }
 
         val hw = DeviceHardwareProfiler.profile(context)
+        val effectiveGpuLayers = if (hw.hasVulkanGpu) desiredGpuLayers else 0
 
-        fun buildParams(gpuLayers: Int, useMask: Boolean, useFastKv: Boolean): ModelParameters =
+        fun buildParams(gpuLayers: Int, useFastKv: Boolean): ModelParameters =
             ModelParameters()
                 .setModel(file.absolutePath)
                 .setCtxSize(ctxSize)
-                .setBatchSize(512)
+                .setBatchSize(256)
                 .setUbatchSize(256)
                 .setThreads(threads)
                 .setThreadsBatch(threads)
                 .setGpuLayers(gpuLayers)
-                .setPriority(2)
                 .skipWarmup()
                 .apply {
                     if (useFastKv) {
@@ -137,26 +138,24 @@ class LocalLlmTranslationProvider(
                         setCacheTypeK(CacheType.Q8_0)
                         setCacheTypeV(CacheType.Q8_0)
                     }
-                    val mask = hw.cpuMaskHex
-                    if (useMask && !mask.isNullOrBlank()) {
-                        setCpuMask(mask)
-                        setCpuMaskBatch(mask)
-                    }
                 }
 
-        // Try highest-speed profile first (GPU offload + big-core mask + FlashAttn/Q8 KV), falling back gracefully.
-        val attempts = listOf(
-            Triple(desiredGpuLayers, true, true) to "GPU($desiredGpuLayers) + ${threads}P-Cores + FlashAttn",
-            Triple(desiredGpuLayers, false, true) to "GPU($desiredGpuLayers) + ${threads}T + FlashAttn",
-            Triple(0, true, true) to "CPU(${threads}P-Cores) + FlashAttn + Q8 KV",
-            Triple(0, false, false) to "CPU(${threads}T)",
-        ).distinctBy { it.first }
+        // Start with clean multi-core OpenMP/NEON settings (avoiding sched_setaffinity/priority spinlocks
+        // on non-root Android big.LITTLE kernels), enabling FlashAttn/GPU when supported.
+        val attempts = buildList {
+            if (effectiveGpuLayers > 0) {
+                add(Pair(effectiveGpuLayers, true) to "GPU($effectiveGpuLayers) + ${threads}T + FlashAttn")
+                add(Pair(effectiveGpuLayers, false) to "GPU($effectiveGpuLayers) + ${threads}T")
+            }
+            add(Pair(0, false) to "CPU ARM64 (${threads}T)")
+            add(Pair(0, true) to "CPU ARM64 (${threads}T + FlashAttn)")
+        }.distinctBy { it.first }
 
         var lastError: Throwable? = null
         for ((cfg, desc) in attempts) {
-            val (gpuL, useMask, useFastKv) = cfg
+            val (gpuL, useFastKv) = cfg
             val loadedAttempt = runCatching {
-                LlamaModel(buildParams(gpuL, useMask, useFastKv))
+                LlamaModel(buildParams(gpuL, useFastKv))
             }
             loadedAttempt.onSuccess { model ->
                 loadedModel = model
@@ -176,28 +175,30 @@ class LocalLlmTranslationProvider(
     }
 
     /**
-     * Runs an interactive AI Assistant planning/chat completion on the shared GGUF model using
-     * prompt KV prefix caching + big-core thread boosting so repeated commands respond rapidly.
+     * Runs an interactive AI Assistant planning/chat completion on the shared GGUF model with
+     * early JSON termination and wall-clock guard so small on-device models respond rapidly.
      */
     suspend fun chatComplete(
         systemPrompt: String,
         userPrompt: String,
-        maxPredict: Int = 512,
-        temperature: Float = 0.25f,
+        maxPredict: Int = 220,
+        temperature: Float = 0.22f,
+        expectJson: Boolean = true,
+        timeoutMs: Long = 35_000L,
     ): String {
         val tuning = tuningProvider()
         return mutex.withLock {
             withContext(Dispatchers.Default) {
                 DeviceHardwareProfiler.withBoostedInferencePriority {
-                    val model = getOrLoadModel(tuning, minCtxSize = 2048)
+                    val model = getOrLoadModel(tuning, minCtxSize = 1536)
                     val formatted = buildPrompt(model, systemPrompt, userPrompt)
                     val params = InferenceParameters(formatted)
                         .setTemperature(temperature.coerceIn(0f, 1.0f))
                         .setTopP(0.9f)
-                        .setRepeatPenalty(1.12f)
+                        .setRepeatPenalty(1.14f)
                         .setRepeatLastN(48)
-                        .setNPredict(maxPredict.coerceIn(96, 1024))
-                        .setCachePrompt(true)
+                        .setNPredict(maxPredict.coerceIn(32, 768))
+                        .setCachePrompt(false)
                         .setStopStrings(
                             "</s>",
                             "<|im_end|>",
@@ -208,6 +209,7 @@ class LocalLlmTranslationProvider(
                         )
 
                     val sb = StringBuilder()
+                    val deadline = System.currentTimeMillis() + timeoutMs
                     val iterator = model.generate(params).iterator()
                     try {
                         while (iterator.hasNext()) {
@@ -215,14 +217,35 @@ class LocalLlmTranslationProvider(
                                 iterator.cancel()
                                 throw CancellationException("Đã huỷ suy luận AI Offline")
                             }
+                            if (System.currentTimeMillis() > deadline) {
+                                iterator.cancel()
+                                break
+                            }
                             val token = iterator.next().text
                             if (token.isNotEmpty()) {
                                 sb.append(token)
-                                if (hasRepetitionLoop(sb.toString())) {
+                                val current = sb.toString()
+                                if (hasRepetitionLoop(current)) {
+                                    iterator.cancel()
+                                    break
+                                }
+                                if (expectJson && AiAssistantPlanParser.extractJsonObject(current) != null) {
                                     iterator.cancel()
                                     break
                                 }
                             }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        runCatching { iterator.cancel() }
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        runCatching { iterator.cancel() }
+                        if (sb.isEmpty()) {
+                            throw TranslationFailure(
+                                "Lỗi suy luận GGUF trên máy: ${error.message ?: error.javaClass.simpleName}",
+                                cause = error,
+                                transient = false,
+                            )
                         }
                     } finally {
                         runCatching { iterator.cancel() }
@@ -504,18 +527,33 @@ class LocalLlmTranslationProvider(
                 .setMessages(system, listOf(LlamaPair("user", user)))
             model.applyTemplate(chatParams)
         }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+                // Models like Gemma 2 reject system roles in Jinja templates; fold system into user turn.
+                val merged = if (system.isBlank()) user else "$system\n\n$user"
+                val chatParams = InferenceParameters("")
+                    .setMessages("", listOf(LlamaPair("user", merged)))
+                model.applyTemplate(chatParams)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
 
-        if (templated != null) {
+        val rawPrompt = if (templated != null) {
             val trimmed = templated.trimEnd()
             // Many GGUF Jinja templates default add_generation_prompt=false when called via C API.
-            return when {
+            when {
                 trimmed.endsWith("<|im_end|>") -> "$trimmed\n<|im_start|>assistant\n"
                 trimmed.endsWith("<|eot_id|>") -> "$trimmed<|start_header_id|>assistant<|end_header_id|>\n\n"
                 trimmed.endsWith("<end_of_turn>") -> "$trimmed\n<start_of_turn>model\n"
                 else -> templated
             }
+        } else {
+            "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
         }
-        return "$system\n\n$user\n\n"
+
+        // Qwen3 models enter an empty/slow <think> loop on small mobile context unless skipped.
+        return if (modelPath.contains("qwen3", ignoreCase = true) && rawPrompt.endsWith("<|im_start|>assistant\n")) {
+            "$rawPrompt<think>\n\n</think>\n\n"
+        } else {
+            rawPrompt
+        }
     }
 
     private fun hasRepetitionLoop(text: String): Boolean {

@@ -103,9 +103,33 @@ class AiAssistantPlannerTest {
     }
 
     @Test
-    fun `system prompt lists all 150 tools cleanly`() {
-        val prompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
-        assertTrue(prompt.contains("150:NEXT_PAGE"))
-        assertTrue(prompt.contains("51:RESTORE_REGION_ORIGINAL"))
+    fun `offline rule planner handles greetings direct text edit and relative size`() {
+        val snap = sampleSnapshot()
+        val greet = OfflineRuleAiPlanner.plan("hello", snap)
+        assertNotNull(greet)
+        assertTrue(greet!!.actions.isEmpty())
+        assertTrue(AiAssistantPlanParser.looksLikeConversationalQuery("hello"))
+
+        val rewrite = OfflineRuleAiPlanner.plan("đổi chữ khung 1 thành Không thể nào!", snap)
+        assertNotNull(rewrite)
+        val setText = rewrite!!.actions.single() as AiCommandAction.SetText
+        assertEquals(0, setText.regionId)
+        assertEquals("Không thể nào!", setText.text)
+
+        val bigger = OfflineRuleAiPlanner.plan("tăng cỡ chữ khung 2", snap)
+        assertNotNull(bigger)
+        val stepUp = bigger!!.actions.single() as AiCommandAction.RunTool
+        assertEquals(EditorTool.FONT_SIZE_STEP_UP, stepUp.tool)
+        assertEquals(listOf(1), stepUp.regionIds)
+    }
+
+    @Test
+    fun `system prompt compact stays brief for offline mobile models`() {
+        val full = AiAssistantPromptBuilder.systemPrompt(compact = false)
+        assertTrue(full.contains("150:NEXT_PAGE"))
+        assertTrue(full.contains("51:RESTORE_REGION_ORIGINAL"))
+        val compact = AiAssistantPromptBuilder.systemPrompt(compact = true)
+        assertTrue(compact.length < 1000)
+        assertEquals("Chào", AiAssistantPlanParser.extractReplyFallback("""{"reply":"Chào","actions":["""))
     }
 }

@@ -149,21 +149,54 @@ class AiAssistantService(
         recentHistory: List<Pair<String, String>>,
         userCommand: String,
     ): AiAssistantPlan {
-        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true)
-        val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand, maxRegionsInPrompt = 16)
-        val raw = localLlm.chatComplete(
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            maxPredict = 440,
-            temperature = 0.22f,
-        )
-        return AiAssistantPlanParser.parse(raw, snapshot)?.copy(sourceLabel = "GGUF Offline")
-            ?: AiAssistantPlan(
-                reply = raw.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
-                    .ifBlank { "Mô hình GGUF chưa trả về hành động hợp lệ." },
+        if (!localLlm.isModelAvailable()) {
+            throw TranslationException(
+                "Chưa có mô hình Offline GGUF trên máy. Vào tab Model · API · Offline → chọn tải Qwen 2.5 0.5B (~398 MB) hoặc Sailor2 1B, hoặc chuyển sang Offline 0ms!",
+            )
+        }
+        if (AiAssistantPlanParser.looksLikeConversationalQuery(userCommand)) {
+            val sysChat = "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Trả lời tự nhiên, thân thiện và ngắn gọn bằng tiếng Việt (tối đa 2 câu)."
+            val usrChat = "Trang hiện có ${snapshot.regions.size} khung chữ. Người dùng nói: ${userCommand.trim()}"
+            val rawChat = localLlm.chatComplete(
+                systemPrompt = sysChat,
+                userPrompt = usrChat,
+                maxPredict = 96,
+                temperature = 0.45f,
+                expectJson = false,
+                timeoutMs = 25_000L,
+            )
+            val cleanChat = AiAssistantPlanParser.extractReplyFallback(rawChat)
+                ?: rawChat.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+            return AiAssistantPlan(
+                reply = cleanChat.ifBlank { "Xin chào! Tôi đã sẵn sàng nhận lệnh chỉnh sửa cho ${snapshot.regions.size} khung trên trang." },
                 actions = emptyList(),
                 sourceLabel = "GGUF Offline",
             )
+        }
+        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true)
+        val userPrompt = AiAssistantPromptBuilder.userPrompt(
+            snapshot = snapshot,
+            recentHistory = recentHistory,
+            userCommand = userCommand,
+            maxRegionsInPrompt = 8,
+            compact = true,
+        )
+        val raw = localLlm.chatComplete(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxPredict = 220,
+            temperature = 0.15f,
+            expectJson = true,
+            timeoutMs = 35_000L,
+        )
+        val parsed = AiAssistantPlanParser.parse(raw, snapshot)
+        if (parsed != null) return parsed.copy(sourceLabel = "GGUF Offline")
+        val fallbackReply = AiAssistantPlanParser.extractReplyFallback(raw)
+        return AiAssistantPlan(
+            reply = fallbackReply ?: "Model offline chưa tạo xong lệnh chi tiết. Hãy thử diễn đạt cụ thể hơn (vd: \"Cỡ chữ 26 màu đen căn giữa\" hoặc \"Phục hồi vùng 1 về gốc\").",
+            actions = emptyList(),
+            sourceLabel = "GGUF Offline",
+        )
     }
 
     private suspend fun callOpenAiCompatible(
@@ -312,7 +345,14 @@ class AiAssistantService(
         }
         if (preset == AiProviderPreset.LOCAL_GGUF) {
             val llm = localLlmResolver()
-            val out = llm.chatComplete("Reply OK only.", "OK?", maxPredict = 8, temperature = 0f)
+            val out = llm.chatComplete(
+                systemPrompt = "Reply OK only.",
+                userPrompt = "OK?",
+                maxPredict = 32,
+                temperature = 0f,
+                expectJson = false,
+                timeoutMs = 20_000L,
+            )
             val ms = System.currentTimeMillis() - started
             return "GGUF OK (${ms}ms) • ${llm.activeBackendSummary}: ${out.trim().take(24)}"
         }
