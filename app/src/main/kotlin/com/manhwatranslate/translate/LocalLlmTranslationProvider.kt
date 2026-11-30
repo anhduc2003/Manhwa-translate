@@ -167,8 +167,15 @@ class LocalLlmTranslationProvider(
             }
         }
 
+        val rawMsg = lastError?.message ?: lastError?.javaClass?.simpleName.orEmpty()
+        val friendlyHint = if (rawMsg.contains("unknown model architecture", ignoreCase = true)) {
+            "Engine GGUF hiện tại hỗ trợ Qwen 2.5, DeepSeek-R1-Distill, Gemma 3/2, Llama 3.2, Phi-3.5, Sailor2, SeaLLMs. " +
+                "Với kiến trúc mới hơn (Qwen 3.x), hãy dùng qua Kilo/OpenRouter/Ollama hoặc chọn model GGUF tương thích trong danh sách."
+        } else {
+            "Không nạp được mô hình GGUF ($rawMsg)"
+        }
         throw TranslationFailure(
-            "Không nạp được mô hình GGUF (${lastError?.message ?: lastError?.javaClass?.simpleName})",
+            friendlyHint,
             cause = lastError,
             transient = false,
         )
@@ -176,26 +183,27 @@ class LocalLlmTranslationProvider(
 
     /**
      * Runs an interactive AI Assistant planning/chat completion on the shared GGUF model with
-     * early JSON termination and wall-clock guard so small on-device models respond rapidly.
+     * `<think>` preservation in deep-thinking mode, early JSON termination, and wall-clock guard.
      */
     suspend fun chatComplete(
         systemPrompt: String,
         userPrompt: String,
-        maxPredict: Int = 220,
+        maxPredict: Int = 260,
         temperature: Float = 0.22f,
         expectJson: Boolean = true,
-        timeoutMs: Long = 35_000L,
+        allowThink: Boolean = false,
+        timeoutMs: Long = 45_000L,
     ): String {
         val tuning = tuningProvider()
         return mutex.withLock {
             withContext(Dispatchers.Default) {
                 DeviceHardwareProfiler.withBoostedInferencePriority {
-                    val model = getOrLoadModel(tuning, minCtxSize = 1536)
-                    val formatted = buildPrompt(model, systemPrompt, userPrompt)
+                    val model = getOrLoadModel(tuning, minCtxSize = 2048)
+                    val formatted = buildPrompt(model, systemPrompt, userPrompt, allowThink = allowThink)
                     val params = InferenceParameters(formatted)
                         .setTemperature(temperature.coerceIn(0f, 1.0f))
                         .setTopP(0.9f)
-                        .setRepeatPenalty(1.14f)
+                        .setRepeatPenalty(1.13f)
                         .setRepeatLastN(48)
                         .setNPredict(maxPredict.coerceIn(32, 768))
                         .setCachePrompt(false)
@@ -206,6 +214,7 @@ class LocalLlmTranslationProvider(
                             "<end_of_turn>",
                             "<|end|>",
                             "<|endoftext|>",
+                            "<｜end▁of▁sentence｜>",
                         )
 
                     val sb = StringBuilder()
@@ -229,7 +238,14 @@ class LocalLlmTranslationProvider(
                                     iterator.cancel()
                                     break
                                 }
-                                if (expectJson && AiAssistantPlanParser.extractJsonObject(current) != null) {
+                                val jsonDone = if (expectJson) {
+                                    if (allowThink) {
+                                        AiAssistantPlanParser.extractCompletePlanJson(current) != null
+                                    } else {
+                                        AiAssistantPlanParser.extractJsonObject(current) != null
+                                    }
+                                } else false
+                                if (jsonDone) {
                                     iterator.cancel()
                                     break
                                 }
@@ -521,14 +537,14 @@ class LocalLlmTranslationProvider(
         return sb.toString()
     }
 
-    private fun buildPrompt(model: LlamaModel, system: String, user: String): String {
+    private fun buildPrompt(model: LlamaModel, system: String, user: String, allowThink: Boolean = false): String {
         val templated = runCatching {
             val chatParams = InferenceParameters("")
                 .setMessages(system, listOf(LlamaPair("user", user)))
             model.applyTemplate(chatParams)
         }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: runCatching {
-                // Models like Gemma 2 reject system roles in Jinja templates; fold system into user turn.
+                // Models like Gemma 2/3 reject system roles in Jinja templates; fold system into user turn.
                 val merged = if (system.isBlank()) user else "$system\n\n$user"
                 val chatParams = InferenceParameters("")
                     .setMessages("", listOf(LlamaPair("user", merged)))
@@ -548,11 +564,15 @@ class LocalLlmTranslationProvider(
             "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
         }
 
-        // Qwen3 models enter an empty/slow <think> loop on small mobile context unless skipped.
-        return if (modelPath.contains("qwen3", ignoreCase = true) && rawPrompt.endsWith("<|im_start|>assistant\n")) {
-            "$rawPrompt<think>\n\n</think>\n\n"
-        } else {
-            rawPrompt
+        // Skip empty/slow <think> only when fast mode is requested; preserve <think> for Deep Reasoning mode.
+        val isThinkingFamily = modelPath.contains("qwen3", ignoreCase = true) ||
+            modelPath.contains("deepseek-r1", ignoreCase = true)
+        return when {
+            allowThink && isThinkingFamily && !rawPrompt.endsWith("<think>") && rawPrompt.endsWith("\n") ->
+                "${rawPrompt}<think>\n"
+            !allowThink && modelPath.contains("qwen3", ignoreCase = true) && rawPrompt.endsWith("<|im_start|>assistant\n") ->
+                "$rawPrompt<think>\n\n</think>\n\n"
+            else -> rawPrompt
         }
     }
 

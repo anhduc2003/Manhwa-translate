@@ -5,11 +5,13 @@ import com.manhwatranslate.core.edit.AiAssistantPlanParser
 import com.manhwatranslate.core.edit.AiAssistantPromptBuilder
 import com.manhwatranslate.core.edit.AiPageSnapshot
 import com.manhwatranslate.core.edit.OfflineRuleAiPlanner
+import com.manhwatranslate.core.edit.PostVerificationResult
 import com.manhwatranslate.translate.HttpJson
 import com.manhwatranslate.translate.LocalLlmTranslationProvider
 import com.manhwatranslate.translate.TranslationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -22,6 +24,11 @@ data class AiAssistantResponse(
     val latencyMs: Long,
     val backendBadge: String,
     val modelUsed: String,
+)
+
+private data class RawLlmOutput(
+    val content: String,
+    val externalReasoning: String = "",
 )
 
 class AiAssistantService(
@@ -37,6 +44,7 @@ class AiAssistantService(
         recentHistory: List<Pair<String, String>>,
         userCommand: String,
         hybridInstantOffline: Boolean = true,
+        deepThinking: Boolean = true,
     ): AiAssistantResponse {
         val started = System.currentTimeMillis()
         val rawBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
@@ -45,21 +53,21 @@ class AiAssistantService(
         } else rawBase
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }
 
-        // Hybrid zero-latency path: clear tool directives execute in <5ms on-device without waiting for network.
+        // Hybrid zero-latency path: clear tool directives execute on-device with page inspection + post-verification.
         if (preset == AiProviderPreset.LOCAL_INSTANT || hybridInstantOffline) {
-            val instant = OfflineRuleAiPlanner.plan(userCommand, snapshot)
+            val instant = OfflineRuleAiPlanner.plan(userCommand, snapshot, deepThinking = deepThinking)
             if (instant != null) {
                 return AiAssistantResponse(
                     plan = instant,
                     latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                     backendBadge = "Offline 0ms CPU",
-                    modelUsed = "Manhwa NLU v1",
+                    modelUsed = if (deepThinking) "Manhwa Reasoner" else "Manhwa NLU v1",
                 )
             }
             if (preset == AiProviderPreset.LOCAL_INSTANT) {
                 val localLlm = localLlmResolver()
                 if (localLlm.isModelAvailable()) {
-                    val ggufAnswer = runLocalGguf(localLlm, snapshot, recentHistory, userCommand)
+                    val ggufAnswer = runLocalGguf(localLlm, snapshot, recentHistory, userCommand, deepThinking = deepThinking)
                     return AiAssistantResponse(
                         plan = ggufAnswer,
                         latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
@@ -67,25 +75,26 @@ class AiAssistantService(
                         modelUsed = localLlm.modelPath.substringAfterLast('/'),
                     )
                 }
+                val auditFallback = OfflineRuleAiPlanner.plan("kiểm tra trang", snapshot, deepThinking = true)
                 return AiAssistantResponse(
                     plan = AiAssistantPlan(
-                        reply = "Lệnh này cần mô hình AI tạo sinh (hoặc bạn thử diễn đạt rõ hơn như: " +
-                            "\"Tất cả khung cỡ 26 chữ đen viền trắng căn giữa\", \"Phục hồi vùng 1 về gốc\", " +
-                            "\"Đổi giọng kiếm hiệp\", \"Tìm 'cậu' thay bằng 'ngươi'\"). " +
-                            "Bạn cũng có thể chọn **Kilo Free** hoặc tải model **GGUF ~398 MB** ngay ở tab **Model · API · Offline**!",
+                        reply = "Câu lệnh mở này cần mô hình AI tạo sinh (hoặc bạn thử: \"kiểm tra và tự sửa hết lỗi trang này\", " +
+                            "\"tất cả khung cỡ 26 chữ đen viền trắng căn giữa\", \"phục hồi vùng 1 về gốc\").\n\n" +
+                            auditFallback?.reply.orEmpty(),
                         actions = emptyList(),
-                        sourceLabel = "Offline 0ms",
+                        thinking = auditFallback?.thinking.orEmpty(),
+                        sourceLabel = "Offline Reasoner",
                     ),
                     latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
-                    backendBadge = "Offline 0ms",
-                    modelUsed = "Manhwa NLU v1",
+                    backendBadge = "Offline Reasoner",
+                    modelUsed = "Manhwa NLU",
                 )
             }
         }
 
         if (preset == AiProviderPreset.LOCAL_GGUF) {
             val localLlm = localLlmResolver()
-            val plan = runLocalGguf(localLlm, snapshot, recentHistory, userCommand)
+            val plan = runLocalGguf(localLlm, snapshot, recentHistory, userCommand, deepThinking = deepThinking)
             return AiAssistantResponse(
                 plan = plan,
                 latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
@@ -94,12 +103,12 @@ class AiAssistantService(
             )
         }
 
-        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
-        val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand)
+        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false, deepThinking = deepThinking)
+        val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand, includeDiagnostics = true)
         var actualModelUsed = effectiveModel
-        val rawText = try {
+        val rawOutput = try {
             if (preset == AiProviderPreset.GEMINI) {
-                callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt)
+                callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt, deepThinking = deepThinking)
             } else {
                 callOpenAiCompatible(
                     preset = preset,
@@ -108,6 +117,7 @@ class AiAssistantService(
                     model = effectiveModel,
                     system = systemPrompt,
                     user = userPrompt,
+                    deepThinking = deepThinking,
                 )
             }
         } catch (primaryErr: Exception) {
@@ -121,17 +131,19 @@ class AiAssistantService(
                     model = actualModelUsed,
                     system = systemPrompt,
                     user = userPrompt,
+                    deepThinking = deepThinking,
                 )
             } else {
                 throw primaryErr
             }
         }
 
-        val parsed = AiAssistantPlanParser.parse(rawText, snapshot)
+        val parsed = AiAssistantPlanParser.parse(rawOutput.content, snapshot, externalReasoning = rawOutput.externalReasoning)
             ?: AiAssistantPlan(
-                reply = rawText.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+                reply = rawOutput.content.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
                     .ifBlank { "AI không trả về nội dung." },
                 actions = emptyList(),
+                thinking = rawOutput.externalReasoning,
                 sourceLabel = preset.shortLabel,
             )
 
@@ -143,58 +155,101 @@ class AiAssistantService(
         )
     }
 
+    /** Round-2 verification & follow-up refinement when post-action checks report remaining issues. */
+    suspend fun verifyAndRefine(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        userCommand: String,
+        verification: PostVerificationResult,
+        afterSnapshot: AiPageSnapshot,
+    ): AiAssistantPlan? {
+        if (preset == AiProviderPreset.LOCAL_INSTANT || preset == AiProviderPreset.LOCAL_GGUF) {
+            return null
+        }
+        val rawBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
+        val effectiveBase = if (preset == AiProviderPreset.KILO_FREE && rawBase.contains("ai-gateway.kilo.ai")) {
+            preset.defaultBaseUrl
+        } else rawBase
+        val effectiveModel = model.trim().ifBlank { preset.defaultModel }
+        val sys = AiAssistantPromptBuilder.systemPrompt(compact = true, deepThinking = true)
+        val usr = AiAssistantPromptBuilder.verificationPrompt(userCommand, verification, afterSnapshot)
+        val raw = if (preset == AiProviderPreset.GEMINI) {
+            callGemini(apiKey, effectiveModel, sys, usr, deepThinking = true)
+        } else {
+            callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, sys, usr, deepThinking = true)
+        }
+        return AiAssistantPlanParser.parse(raw.content, afterSnapshot, externalReasoning = raw.externalReasoning)
+    }
+
     private suspend fun runLocalGguf(
         localLlm: LocalLlmTranslationProvider,
         snapshot: AiPageSnapshot,
         recentHistory: List<Pair<String, String>>,
         userCommand: String,
+        deepThinking: Boolean,
     ): AiAssistantPlan {
         if (!localLlm.isModelAvailable()) {
             throw TranslationException(
-                "Chưa có mô hình Offline GGUF trên máy. Vào tab Model · API · Offline → chọn tải Qwen 2.5 0.5B (~398 MB) hoặc Sailor2 1B, hoặc chuyển sang Offline 0ms!",
+                "Chưa có mô hình Offline GGUF trên máy. Vào tab Model · API · Offline → chọn tải DeepSeek-R1 1.5B (Thinking), Sailor2 1B hoặc Gemma 3 1B, hoặc chuyển sang Offline 0ms!",
             )
         }
         if (AiAssistantPlanParser.looksLikeConversationalQuery(userCommand)) {
-            val sysChat = "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Trả lời tự nhiên, thân thiện và ngắn gọn bằng tiếng Việt (tối đa 2 câu)."
-            val usrChat = "Trang hiện có ${snapshot.regions.size} khung chữ. Người dùng nói: ${userCommand.trim()}"
+            val sysChat = if (deepThinking) {
+                "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Hãy suy nghĩ ngắn trong <think>...</think> rồi trả lời chi tiết, tự nhiên và hữu ích bằng tiếng Việt."
+            } else {
+                "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Trả lời tự nhiên và ngắn gọn bằng tiếng Việt (tối đa 2 câu)."
+            }
+            val usrChat = "Trang ${snapshot.pageWidth}x${snapshot.pageHeight}px có ${snapshot.regions.size} khung chữ. " +
+                "Người dùng hỏi: ${userCommand.trim()}"
             val rawChat = localLlm.chatComplete(
                 systemPrompt = sysChat,
                 userPrompt = usrChat,
-                maxPredict = 96,
-                temperature = 0.45f,
+                maxPredict = if (deepThinking) 240 else 96,
+                temperature = 0.35f,
                 expectJson = false,
-                timeoutMs = 25_000L,
+                allowThink = deepThinking,
+                timeoutMs = if (deepThinking) 45_000L else 25_000L,
             )
+            val thinkMatches = Regex("""(?is)<think>(.*?)</think>""").findAll(rawChat)
+                .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n")
             val cleanChat = AiAssistantPlanParser.extractReplyFallback(rawChat)
                 ?: rawChat.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
             return AiAssistantPlan(
                 reply = cleanChat.ifBlank { "Xin chào! Tôi đã sẵn sàng nhận lệnh chỉnh sửa cho ${snapshot.regions.size} khung trên trang." },
                 actions = emptyList(),
+                thinking = thinkMatches,
                 sourceLabel = "GGUF Offline",
             )
         }
-        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true)
+        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true, deepThinking = deepThinking)
         val userPrompt = AiAssistantPromptBuilder.userPrompt(
             snapshot = snapshot,
             recentHistory = recentHistory,
             userCommand = userCommand,
             maxRegionsInPrompt = 8,
             compact = true,
+            includeDiagnostics = deepThinking,
         )
         val raw = localLlm.chatComplete(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxPredict = 220,
-            temperature = 0.15f,
+            maxPredict = if (deepThinking) 420 else 220,
+            temperature = 0.18f,
             expectJson = true,
-            timeoutMs = 35_000L,
+            allowThink = deepThinking,
+            timeoutMs = if (deepThinking) 55_000L else 35_000L,
         )
         val parsed = AiAssistantPlanParser.parse(raw, snapshot)
         if (parsed != null) return parsed.copy(sourceLabel = "GGUF Offline")
         val fallbackReply = AiAssistantPlanParser.extractReplyFallback(raw)
+        val fallbackThink = Regex("""(?is)<think>(.*?)</think>""").findAll(raw)
+            .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n")
         return AiAssistantPlan(
-            reply = fallbackReply ?: "Model offline chưa tạo xong lệnh chi tiết. Hãy thử diễn đạt cụ thể hơn (vd: \"Cỡ chữ 26 màu đen căn giữa\" hoặc \"Phục hồi vùng 1 về gốc\").",
+            reply = fallbackReply ?: "Model offline chưa tạo xong lệnh chi tiết. Hãy thử diễn đạt cụ thể hơn (vd: \"Cỡ chữ 26 màu đen căn giữa\" hoặc \"Kiểm tra và tự sửa hết lỗi\").",
             actions = emptyList(),
+            thinking = fallbackThink,
             sourceLabel = "GGUF Offline",
         )
     }
@@ -206,7 +261,8 @@ class AiAssistantService(
         model: String,
         system: String,
         user: String,
-    ): String {
+        deepThinking: Boolean = true,
+    ): RawLlmOutput {
         val cleanKey = apiKey.trim()
         if (preset.requiresApiKey && cleanKey.isBlank()) {
             throw TranslationException("Chưa nhập API key cho ${preset.shortLabel}. Hãy bấm Đổi Model / API để dán key hoặc chuyển sang Kilo Free.")
@@ -214,8 +270,8 @@ class AiAssistantService(
         val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
         val payload = buildJsonObject {
             put("model", model)
-            put("temperature", 0.22)
-            put("max_tokens", 1600)
+            put("temperature", if (deepThinking) 0.25 else 0.18)
+            put("max_tokens", if (deepThinking) 2400 else 1400)
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
@@ -235,17 +291,23 @@ class AiAssistantService(
             }
         }
         val response = HttpJson.postAi(url = endpoint, body = payload.toString(), headers = headers)
-        return response["choices"]
+        val msgObj = response["choices"]
             ?.jsonArray
             ?.firstOrNull()
             ?.jsonObject
             ?.get("message")
             ?.jsonObject
-            ?.get("content")
-            ?.jsonPrimitive
-            ?.content
-            ?.takeIf { it.isNotBlank() }
-            ?: throw TranslationException("${preset.shortLabel} không trả về nội dung")
+        val content = msgObj?.get("content")?.jsonPrimitive?.content.orEmpty()
+        val reasoning = (msgObj?.get("reasoning_content")?.jsonPrimitive?.content
+            ?: msgObj?.get("reasoning")?.jsonPrimitive?.content)
+            .orEmpty()
+        if (content.isBlank() && reasoning.isBlank()) {
+            throw TranslationException("${preset.shortLabel} không trả về nội dung")
+        }
+        return RawLlmOutput(
+            content = content.ifBlank { reasoning },
+            externalReasoning = reasoning,
+        )
     }
 
     private suspend fun callGemini(
@@ -253,7 +315,8 @@ class AiAssistantService(
         model: String,
         system: String,
         user: String,
-    ): String {
+        deepThinking: Boolean = true,
+    ): RawLlmOutput {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
             throw TranslationException("Chưa nhập API key Google Gemini")
@@ -269,13 +332,13 @@ class AiAssistantService(
                 })
             })
             put("generationConfig", buildJsonObject {
-                put("temperature", 0.22)
-                put("maxOutputTokens", 2048)
+                put("temperature", if (deepThinking) 0.25 else 0.18)
+                put("maxOutputTokens", if (deepThinking) 2400 else 1600)
                 put("responseMimeType", "application/json")
             })
         }
         val response = HttpJson.postAi(endpoint, payload.toString())
-        return response["candidates"]
+        val parts = response["candidates"]
             ?.jsonArray
             ?.firstOrNull()
             ?.jsonObject
@@ -283,9 +346,20 @@ class AiAssistantService(
             ?.jsonObject
             ?.get("parts")
             ?.jsonArray
-            ?.joinToString("") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }
-            ?.takeIf { it.isNotBlank() }
-            ?: throw TranslationException("Gemini không trả về nội dung")
+            .orEmpty()
+        val thoughts = parts.mapNotNull { part ->
+            val obj = part as? JsonObject ?: return@mapNotNull null
+            if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) {
+                obj["text"]?.jsonPrimitive?.content
+            } else null
+        }.joinToString("\n")
+        val content = parts.mapNotNull { part ->
+            val obj = part as? JsonObject ?: return@mapNotNull null
+            if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) null
+            else obj["text"]?.jsonPrimitive?.content
+        }.joinToString("")
+        if (content.isBlank()) throw TranslationException("Gemini không trả về nội dung")
+        return RawLlmOutput(content = content, externalReasoning = thoughts)
     }
 
     /**

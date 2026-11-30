@@ -591,6 +591,7 @@ internal fun EditorContent(
             onUpdateConfig = { url, model, key -> viewModel.updateAiConfig(url, model, key) },
             onSaveApiKey = { viewModel.saveAiApiKey() },
             onSetHybridInstant = { viewModel.setAiHybridInstant(it) },
+            onSetDeepThinking = { viewModel.setAiDeepThinking(it) },
             onSetAutoExecute = { viewModel.setAiAutoExecute(it) },
             onSetOfflineHardware = { t, g -> viewModel.setAiOfflineHardware(t, g) },
             onFetchLiveModels = { viewModel.fetchAiLiveModels() },

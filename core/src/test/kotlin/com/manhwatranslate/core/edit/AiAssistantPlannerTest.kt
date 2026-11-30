@@ -129,7 +129,44 @@ class AiAssistantPlannerTest {
         assertTrue(full.contains("150:NEXT_PAGE"))
         assertTrue(full.contains("51:RESTORE_REGION_ORIGINAL"))
         val compact = AiAssistantPromptBuilder.systemPrompt(compact = true)
-        assertTrue(compact.length < 1000)
+        assertTrue(compact.length < 1050)
         assertEquals("Chào", AiAssistantPlanParser.extractReplyFallback("""{"reply":"Chào","actions":["""))
+    }
+
+    @Test
+    fun `reasoning engine extracts think trace, inspects defects, and verifies post-edit state`() {
+        val raw = """
+            <think>Phát hiện khung #1 bình thường, khung #3 bị sót dịch chưa có text.</think>
+            {"thinking":"Đề xuất dịch khung 3","reply":"Đã sửa dấu và kiểm tra toàn trang.","actions":[{"type":"run_tool","tool":138}]}
+        """.trimIndent()
+        // While <think> is unclosed, streaming guard returns null
+        assertEquals(null, AiAssistantPlanParser.extractCompletePlanJson("<think>abc {\"a\":1}"))
+        assertNotNull(AiAssistantPlanParser.extractCompletePlanJson(raw))
+
+        val snap = sampleSnapshot()
+        val parsed = AiAssistantPlanParser.parse(raw, snap, externalReasoning = "API trace")
+        assertNotNull(parsed)
+        assertTrue(parsed!!.thinking.contains("API trace"))
+        assertTrue(parsed.thinking.contains("Phát hiện khung #1"))
+        assertTrue(parsed.thinking.contains("Đề xuất dịch khung 3"))
+
+        val auditPlan = OfflineRuleAiPlanner.plan("kiểm tra và tự sửa hết lỗi trang này", snap, deepThinking = true)
+        assertNotNull(auditPlan)
+        assertTrue(auditPlan!!.thinking.contains("sót/chưa dịch"))
+        assertTrue(auditPlan.actions.isNotEmpty())
+
+        val afterSnap = snap.copy(
+            regions = snap.regions.dropLast(1),
+        )
+        val verification = CanvasPostVerifier.verify(
+            before = snap,
+            after = afterSnap,
+            userCommand = "xóa khung 3",
+            plannedActions = listOf(AiCommandAction.DeleteRegions(listOf(2))),
+            appliedLabels = listOf("✓ Xóa 1 khung"),
+            pixelsModified = false,
+        )
+        assertTrue(verification.verifiedOk)
+        assertTrue(verification.changesSummary.any { it.contains("xóa 1 khung") })
     }
 }

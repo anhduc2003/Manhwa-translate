@@ -162,15 +162,21 @@ sealed interface AiCommandAction {
 data class AiAssistantPlan(
     val reply: String,
     val actions: List<AiCommandAction>,
+    val thinking: String = "",
     val sourceLabel: String = "AI",
 )
 
 object AiAssistantPromptBuilder {
 
-    fun systemPrompt(compact: Boolean): String {
+    fun systemPrompt(compact: Boolean, deepThinking: Boolean = false): String {
         if (compact) {
+            val thinkHint = if (deepThinking) {
+                "Trước tiên phân tích ngắn gọn trong <think>...</think> (chọn id nào, tránh khung khóa, kiểm tra kích thước), sau đó CHỈ xuất 1 JSON:"
+            } else {
+                "Manhwa AI. ONLY 1 valid JSON:"
+            }
             return """
-Manhwa AI. ONLY 1 valid JSON: {"reply":"tiếng Việt ngắn","actions":[...]}
+$thinkHint {"thinking":"lý do ngắn","reply":"tiếng Việt chi tiết","actions":[...]}
 Actions:
 {"type":"set_text","regionId":0,"text":"..."}
 {"type":"set_style","regions":[0],"fontSizePx":26,"textColor":"#101010","strokeColor":"#FFFFFF","alignment":"CENTER","weight":"BOLD","italic":false}
@@ -181,14 +187,23 @@ Actions:
 {"type":"find_replace","find":"a","replace":"b"}
 {"type":"image_fx","fx":"BRIGHTNESS_UP|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA","wholePage":true}
 {"type":"run_tool","tool":51,"regions":[0]}
-Ex: {"reply":"Đã thu khung 1","actions":[{"type":"move_resize","regionId":0,"expandPx":-8}]}
+Ex: {"thinking":"Khung 1 hơi chật","reply":"Đã nới khung 1","actions":[{"type":"move_resize","regionId":0,"expandPx":8}]}
 """.trim()
         }
         val toolIndex = EditorTool.entries.joinToString(",") { "${it.number}:${it.name}" }
+        val deepGuide = if (deepThinking) {
+            """
+CHẾ ĐỘ SUY LUẬN SÂU & TỰ KIỂM CHỨNG:
+1. Đọc kỹ báo cáo [KIỂM TRA TRANG] và từng khung (id, box, [LOCK]/[HIDDEN], gốc/dịch).
+2. Suy luận từng bước: xác định mục tiêu, phát hiện vấn đề (tràn chữ, lệch khung, sót dịch, sai xưng hô, dấu câu, khóa khung) và chọn chuỗi công cụ tối ưu nhất trong 150 công cụ.
+3. Điền rõ lý do & đánh giá vào `"thinking"` (hoặc `<think>...</think>`), giải thích cụ thể từng thay đổi trong `"reply"`, tuyệt đối không trả lời qua loa.
+"""
+        } else ""
         return """
 Bạn là Trợ lý AI Biên tập Manhwa quản lý 150 công cụ Canvas (#1..#150).
+$deepGuide
 Trả về JSON hợp lệ theo mẫu (nếu chỉ trò chuyện/hỏi đáp thì đặt `"actions":[]`):
-{"reply":"Trả lời ngắn gọn bằng tiếng Việt","actions":[...]}
+{"thinking":"Phân tích từng bước & kiểm tra chéo","reply":"Trả lời đầy đủ, rõ ràng bằng tiếng Việt","actions":[...]}
 
 Các action hỗ trợ:
 - {"type":"run_tool","tool":51 hoặc "ENUM","regions":[0] hoặc "all"} (bỏ qua regions = khung đang chọn)
@@ -215,6 +230,7 @@ Các action hỗ trợ:
         userCommand: String,
         maxRegionsInPrompt: Int = 40,
         compact: Boolean = false,
+        includeDiagnostics: Boolean = true,
     ): String {
         val sb = StringBuilder()
         sb.appendLine(
@@ -222,6 +238,9 @@ Các action hỗ trợ:
                 "Chọn: ${snapshot.selectedRegionId?.let { "id=$it (#${it + 1})" } ?: "chưa"} | " +
                 "Tổng: ${snapshot.regions.size} khung",
         )
+        if (includeDiagnostics && snapshot.regions.isNotEmpty()) {
+            sb.appendLine("[KIỂM TRA TRANG] ${CanvasPageInspector.inspect(snapshot).toPromptSummary()}")
+        }
         if (snapshot.regions.isNotEmpty()) {
             val selectedFirst = snapshot.selectedRegionId?.let { selId ->
                 snapshot.regions.sortedBy { if (it.id == selId) 0 else 1 }
@@ -233,7 +252,8 @@ Các action hỗ trợ:
                     if (r.hidden) append("[Ẩn]")
                 }
                 sb.appendLine(
-                    "id=${r.id}$flags gốc=\"${r.originalText.replace('\n', ' ').take(textCap)}\" " +
+                    "id=${r.id} [${r.box.left},${r.box.top},${r.box.width}x${r.box.height}]$flags " +
+                        "gốc=\"${r.originalText.replace('\n', ' ').take(textCap)}\" " +
                         "dịch=\"${r.translatedText.replace('\n', ' ').take(textCap)}\"",
                 )
             }
@@ -246,6 +266,20 @@ Các action hỗ trợ:
         sb.append("Lệnh: ").append(userCommand.trim())
         return sb.toString()
     }
+
+    fun verificationPrompt(
+        userCommand: String,
+        verification: PostVerificationResult,
+        afterSnapshot: AiPageSnapshot,
+    ): String = buildString {
+        appendLine("Lệnh ban đầu: \"$userCommand\"")
+        appendLine(verification.formatAuditBlock())
+        if (verification.followUpHint.isNotBlank()) {
+            appendLine("Gợi ý tự kiểm tra: ${verification.followUpHint}")
+        }
+        appendLine("Trạng thái hiện tại: ${CanvasPageInspector.inspect(afterSnapshot).toPromptSummary()}")
+        append("Nếu mọi thứ đã ổn hãy trả actions=[], hoặc trả danh sách actions sửa nốt lỗi còn sót theo JSON {\"thinking\":\"...\",\"reply\":\"...\",\"actions\":[...]}.")
+    }
 }
 
 object AiAssistantPlanParser {
@@ -254,13 +288,28 @@ object AiAssistantPlanParser {
         isLenient = true
     }
 
-    fun parse(rawOutput: String, snapshot: AiPageSnapshot): AiAssistantPlan? {
+    fun parse(
+        rawOutput: String,
+        snapshot: AiPageSnapshot,
+        externalReasoning: String = "",
+    ): AiAssistantPlan? {
+        val thinkRegex = Regex("""(?is)<think>(.*?)</think>""")
+        val inlineThinks = thinkRegex.findAll(rawOutput)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
         val cleaned = rawOutput
-            .replace(Regex("""(?is)<think>.*?</think>"""), "")
+            .replace(thinkRegex, "")
             .trim()
         val jsonPayload = extractJsonObject(cleaned) ?: return null
         val root = runCatching { lenientJson.parseToJsonElement(jsonPayload) as? JsonObject }.getOrNull()
             ?: return null
+
+        val jsonThinking = root.stringOrNull("thinking") ?: root.stringOrNull("reasoning").orEmpty()
+        val combinedThinking = listOf(externalReasoning.trim(), inlineThinks.joinToString("\n"), jsonThinking.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n\n")
 
         val reply = root.stringOrNull("reply")
             ?: root.stringOrNull("message")
@@ -270,7 +319,24 @@ object AiAssistantPlanParser {
         val actions = actionsArray.orEmpty().mapNotNull { element ->
             (element as? JsonObject)?.let { parseAction(it, snapshot) }
         }
-        return AiAssistantPlan(reply = reply, actions = actions, sourceLabel = "LLM")
+        return AiAssistantPlan(
+            reply = reply,
+            actions = actions,
+            thinking = combinedThinking,
+            sourceLabel = "LLM",
+        )
+    }
+
+    /**
+     * Checks whether a streaming model output contains a complete final JSON object outside any
+     * open `<think>...</think>` reasoning block, preventing premature stream cancellation mid-thought.
+     */
+    fun extractCompletePlanJson(rawOutput: String): String? {
+        val lastOpen = rawOutput.lastIndexOf("<think>", ignoreCase = true)
+        val lastClose = rawOutput.lastIndexOf("</think>", ignoreCase = true)
+        if (lastOpen >= 0 && lastClose < lastOpen) return null
+        val cleaned = rawOutput.replace(Regex("""(?is)<think>.*?</think>"""), "")
+        return extractJsonObject(cleaned)
     }
 
     fun extractJsonObject(text: String): String? {
@@ -565,24 +631,36 @@ object AiAssistantPlanParser {
  */
 object OfflineRuleAiPlanner {
 
-    fun plan(command: String, snapshot: AiPageSnapshot): AiAssistantPlan? {
+    fun plan(command: String, snapshot: AiPageSnapshot, deepThinking: Boolean = true): AiAssistantPlan? {
         val raw = command.trim()
         if (raw.isEmpty()) return null
         val lower = normalizeVietnameseTone(raw.lowercase(Locale.ROOT))
+        val diag = CanvasPageInspector.inspect(snapshot)
 
-        // Instant greetings / status queries
+        // Instant greetings / status queries with real page telemetry
         if (isGreeting(lower)) {
             val sel = snapshot.selectedRegionId?.let { "Đang chọn khung #${it + 1}." } ?: "Chưa chọn khung nào."
+            val think = if (deepThinking) {
+                "1. Quét trang ${snapshot.pageWidth}x${snapshot.pageHeight}px (${snapshot.regions.size} khung).\n" +
+                    "2. ${diag.toPromptSummary()}"
+            } else ""
+            val reply = buildString {
+                append("Chào bạn! Tôi đã phân tích nhanh trang này: ${snapshot.regions.size} khung chữ ($sel")
+                append(" ${diag.translatedCount} khung đã có bản dịch")
+                if (diag.totalDefectCount > 0) append(", phát hiện ${diag.totalDefectCount} điểm có thể tối ưu")
+                append("). Bạn có thể ra lệnh \"kiểm tra và tự sửa hết lỗi\" hoặc bất kỳ thao tác nào trong 150 công cụ!")
+            }
             return AiAssistantPlan(
-                reply = "Chào bạn! Tôi đang sẵn sàng quản lý 150 công cụ Canvas trên trang ${snapshot.regions.size} khung ($sel) — bạn cứ ra lệnh bất kỳ thao tác nào!",
+                reply = reply,
                 actions = emptyList(),
-                sourceLabel = "Offline Tức Thì (0ms)",
+                thinking = think,
+                sourceLabel = "Offline Reasoner (0ms)",
             )
         }
 
-        // Help / page stats queries
-        if (isInfoQuestion(lower)) {
-            return buildInfoPlan(lower, snapshot)
+        // Deep Audit / Page Analysis / Self-Repair
+        if (isAuditOrOptimizeRequest(lower)) {
+            return buildDeepAuditPlan(lower, snapshot, diag)
         }
 
         // Split compound directives cleanly unless quote/find-replace spans delimiters
@@ -599,8 +677,21 @@ object OfflineRuleAiPlanner {
         }
 
         if (allActions.isEmpty()) return null
-        val reply = "Đã tự động thực thi ${allActions.size} thao tác: ${stepSummaries.distinct().joinToString(" • ")}."
-        return AiAssistantPlan(reply = reply, actions = allActions, sourceLabel = "Offline Tức Thì (0ms)")
+        val think = if (deepThinking) {
+            buildString {
+                appendLine("1. Quét trạng thái ban đầu: ${diag.toPromptSummary()}")
+                appendLine("2. Tách ${clauses.size} mệnh đề lệnh -> Lập kế hoạch ${allActions.size} thao tác:")
+                stepSummaries.distinct().forEachIndexed { i, s -> appendLine("   - Bước ${i + 1}: $s") }
+                append("3. Chuẩn bị thực thi và kiểm chứng diff sau cập nhật.")
+            }.trim()
+        } else ""
+        val reply = "Đã lập kế hoạch và thực thi ${allActions.size} thao tác: ${stepSummaries.distinct().joinToString(" • ")}."
+        return AiAssistantPlan(
+            reply = reply,
+            actions = allActions,
+            thinking = think,
+            sourceLabel = "Offline Reasoner",
+        )
     }
 
     private fun isGreeting(lower: String): Boolean {
@@ -608,26 +699,67 @@ object OfflineRuleAiPlanner {
         return trimmed in setOf("hello", "hi", "hey", "xin chào", "chào", "chào bạn", "ok", "test", "cảm ơn", "thanks", "bạn là ai")
     }
 
-    private fun isInfoQuestion(lower: String): Boolean =
+    private fun isAuditOrOptimizeRequest(lower: String): Boolean =
         lower.contains("thống kê") || lower.contains("bao nhiêu khung") || lower.contains("có những công cụ") ||
-            lower.contains("lệnh mẫu") || lower == "help" || lower == "trợ giúp"
+            lower.contains("lệnh mẫu") || lower == "help" || lower == "trợ giúp" ||
+            lower.contains("kiểm tra") || lower.contains("soi lỗi") || lower.contains("có lỗi gì") ||
+            lower.contains("phân tích") || lower.contains("tư vấn") || lower.contains("tự sửa") ||
+            lower.contains("tối ưu trang")
 
-    private fun buildInfoPlan(lower: String, snapshot: AiPageSnapshot): AiAssistantPlan {
-        val emptyCount = snapshot.regions.count { it.translatedText.isBlank() }
-        val hiddenCount = snapshot.regions.count { it.hidden }
-        val lockedCount = snapshot.regions.count { it.locked }
+    private fun buildDeepAuditPlan(
+        lower: String,
+        snapshot: AiPageSnapshot,
+        diag: PageDiagnosticReport,
+    ): AiAssistantPlan {
+        val shouldFix = lower.contains("sửa") || lower.contains("tối ưu") || lower.contains("làm đẹp") || lower.contains("dọn")
+        val actions = mutableListOf<AiCommandAction>()
+        val think = buildString {
+            appendLine("1. Đã rà soát toàn bộ ${snapshot.regions.size} khung trên trang ${snapshot.pageWidth}×${snapshot.pageHeight}px:")
+            diag.toDetailedChecklist().forEach { appendLine("   $it") }
+            if (shouldFix) {
+                appendLine("2. Lập chuỗi sửa chữa tự động theo các lỗi phát hiện:")
+            } else {
+                appendLine("2. Đây là chế độ kiểm tra — liệt kê chẩn đoán và gợi ý hành động.")
+            }
+        }
+        val planNotes = mutableListOf<String>()
+        if (shouldFix) {
+            if (diag.emptyGarbageIds.isNotEmpty()) {
+                actions += AiCommandAction.RunTool(EditorTool.DELETE_EMPTY_REGIONS)
+                planNotes += "xóa ${diag.emptyGarbageIds.size} khung rỗng (#67)"
+            }
+            if (diag.punctuationDefectIds.isNotEmpty() || snapshot.regions.isNotEmpty()) {
+                actions += AiCommandAction.RunTool(EditorTool.AUTO_CLEAN_PAGE_TEXT)
+                planNotes += "chuẩn hóa dấu câu toàn trang (#138)"
+            }
+            if (diag.untranslatedIds.isNotEmpty()) {
+                actions += AiCommandAction.RunTool(EditorTool.TRANSLATE_ALL_FAILED)
+                planNotes += "gửi dịch bù ${diag.untranslatedIds.size} khung sót (#81)"
+            }
+            if (diag.overflowRiskIds.isNotEmpty()) {
+                actions += AiCommandAction.SetStyle(regionIds = diag.overflowRiskIds, autoWrap = true, autoFitSize = true)
+                planNotes += "tự co giãn ${diag.overflowRiskIds.size} khung chật chữ"
+            }
+            actions += AiCommandAction.RunTool(EditorTool.SORT_READING_ORDER)
+            planNotes += "sắp xếp thứ tự đọc chuẩn (#70)"
+        }
+
         val info = buildString {
-            appendLine("Trang ${snapshot.pageWidth}×${snapshot.pageHeight}px có ${snapshot.regions.size} khung chữ ($emptyCount trống, $lockedCount khóa, $hiddenCount ẩn).")
-            if (lower.contains("công cụ") || lower.contains("lệnh") || lower == "help" || lower == "trợ giúp") {
-                appendLine("Tôi quản lý toàn bộ 150 công cụ. Ví dụ bạn có thể ra lệnh:")
-                appendLine("• \"Tất cả khung cỡ 24 màu đen viền trắng căn giữa\"")
-                appendLine("• \"Phục hồi vùng 2 về bản gốc\"")
-                appendLine("• \"Tìm 'cậu' thay bằng 'ngươi' cả trang\"")
-                appendLine("• \"Đổi giọng kiếm hiệp rồi làm trắng giấy cả trang\"")
-                appendLine("• \"Dịch lại vùng đang chọn tự nhiên và gắt hơn\"")
+            appendLine("Kết quả phân tích trang (${snapshot.pageWidth}×${snapshot.pageHeight}px):")
+            diag.toDetailedChecklist().forEach { appendLine(it) }
+            if (actions.isNotEmpty()) {
+                append("\nĐã tự động sửa: ${planNotes.joinToString(", ")}.")
+            } else if (lower.contains("công cụ") || lower.contains("lệnh") || lower == "help" || lower == "trợ giúp") {
+                append("\nGợi ý: thử lệnh \"kiểm tra và tự sửa hết lỗi trang này\", \"tất cả khung cỡ 24 căn giữa\", hoặc \"phục hồi vùng 2 về gốc\".")
             }
         }.trim()
-        return AiAssistantPlan(reply = info, actions = emptyList(), sourceLabel = "Offline Tức Thì (0ms)")
+
+        return AiAssistantPlan(
+            reply = info,
+            actions = actions,
+            thinking = (think + if (planNotes.isNotEmpty()) "\n   → Chọn: ${planNotes.joinToString(", ")}" else "").trim(),
+            sourceLabel = "Offline Reasoner",
+        )
     }
 
     private fun containsFindReplace(lower: String): Boolean =

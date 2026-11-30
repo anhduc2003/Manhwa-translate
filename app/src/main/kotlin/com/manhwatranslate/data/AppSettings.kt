@@ -80,6 +80,7 @@ data class AppSettings(
     val aiAssistantModel: String = "kilo-auto/free",
     val aiAssistantAutoExecute: Boolean = true,
     val aiAssistantHybridInstant: Boolean = true,
+    val aiAssistantDeepThinking: Boolean = true,
 ) {
     fun toTranslationTuning(): TranslationTuning = TranslationTuning(
         speedPreset = translationSpeed,

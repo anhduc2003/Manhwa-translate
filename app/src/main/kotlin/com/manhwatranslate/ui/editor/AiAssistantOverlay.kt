@@ -98,6 +98,7 @@ fun AiAssistantBottomSheet(
     onUpdateConfig: (baseUrl: String?, model: String?, apiKey: String?) -> Unit,
     onSaveApiKey: () -> Unit,
     onSetHybridInstant: (Boolean) -> Unit,
+    onSetDeepThinking: (Boolean) -> Unit,
     onSetAutoExecute: (Boolean) -> Unit,
     onSetOfflineHardware: (threads: Int?, gpuLayers: Int?) -> Unit,
     onFetchLiveModels: () -> Unit,
@@ -185,6 +186,7 @@ fun AiAssistantBottomSheet(
                     onApplyPendingPlan = onApplyPendingPlan,
                     onUndoBatch = onUndoBatch,
                     onOpenModelTab = { activeTab = 1 },
+                    onSetDeepThinking = onSetDeepThinking,
                     onSetAutoExecute = onSetAutoExecute,
                 )
             } else {
@@ -215,6 +217,7 @@ private fun AiChatTabContent(
     onApplyPendingPlan: (Long) -> Unit,
     onUndoBatch: () -> Unit,
     onOpenModelTab: () -> Unit,
+    onSetDeepThinking: (Boolean) -> Unit,
     onSetAutoExecute: (Boolean) -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -238,16 +241,28 @@ private fun AiChatTabContent(
         ) {
             OutlinedButton(
                 onClick = onOpenModelTab,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 shape = CircleShape,
                 modifier = Modifier.height(30.dp),
             ) {
-                Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Đổi Model / API", style = MaterialTheme.typography.labelSmall)
+                Text("Model/API", style = MaterialTheme.typography.labelSmall)
             }
+            FilterChip(
+                selected = state.aiDeepThinking,
+                onClick = { onSetDeepThinking(!state.aiDeepThinking) },
+                label = {
+                    Text(
+                        if (state.aiDeepThinking) "🧠 Thinking + Kiểm chứng" else "⚡ Nhanh",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                },
+                modifier = Modifier.height(30.dp),
+            )
             Spacer(Modifier.weight(1f))
-            Text("Tự áp dụng", style = MaterialTheme.typography.labelSmall)
+            Text("Tự chạy", style = MaterialTheme.typography.labelSmall)
             Switch(
                 checked = state.aiAutoExecute,
                 onCheckedChange = onSetAutoExecute,
@@ -256,6 +271,7 @@ private fun AiChatTabContent(
 
         // One-tap Automation Command Presets
         val quickCommands = listOf(
+            "🔎 Soi lỗi & Tự sửa" to "Kiểm tra trang này có lỗi gì rồi tự sửa tối ưu hết giúp tôi",
             "✨ Làm đẹp trang" to "Tất cả khung dọn dấu câu, xếp thứ tự đọc, tự cân dòng và khử nhiễu",
             "↩️ Về bản gốc" to "Phục hồi vùng đang chọn về bản gốc",
             "⚔️ Kiếm hiệp" to "Đổi giọng kiếm hiệp ta ngươi toàn trang",
@@ -263,7 +279,6 @@ private fun AiChatTabContent(
             "💬 Dịch lại hay" to "Dịch lại vùng đang chọn tự nhiên và mượt hơn",
             "🔊 Kiểu Hét" to "IN HOA khung đang chọn, viền dày và đổ bóng",
             "🧼 Trắng giấy" to "Làm trắng giấy và tăng tương phản toàn trang",
-            "📊 Thống kê" to "Thống kê trang",
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(quickCommands) { (chipLabel, promptText) ->
@@ -414,6 +429,39 @@ private fun AiChatBubble(
                 style = MaterialTheme.typography.bodySmall,
                 color = textColor,
             )
+            val combinedAudit = listOf(msg.thinking, msg.verificationReport)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+            if (combinedAudit.isNotBlank()) {
+                var expanded by remember(msg.id) { mutableStateOf(msg.verificationReport.isNotBlank()) }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded },
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (expanded) "🧠 Suy luận Thinking & Kiểm chứng (thu gọn)" else "🧠 Xem suy luận Thinking & Kiểm chứng",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (expanded) {
+                            Text(
+                                combinedAudit,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             if (msg.appliedTools.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),

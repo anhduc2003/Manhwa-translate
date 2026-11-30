@@ -12,6 +12,8 @@ import com.manhwatranslate.ai.AiProviderPreset
 import com.manhwatranslate.core.edit.AiAssistantPlan
 import com.manhwatranslate.core.edit.AiPageSnapshot
 import com.manhwatranslate.core.edit.AiRegionSnapshot
+import com.manhwatranslate.core.edit.CanvasPageInspector
+import com.manhwatranslate.core.edit.CanvasPostVerifier
 import com.manhwatranslate.core.edit.CanvasRetouch
 import com.manhwatranslate.core.edit.EditorHistory
 import com.manhwatranslate.core.edit.EditorStep
@@ -75,6 +77,8 @@ data class AiChatMessageUi(
     val id: Long,
     val isUser: Boolean,
     val text: String,
+    val thinking: String = "",
+    val verificationReport: String = "",
     val badge: String = "",
     val latencyMs: Long? = null,
     val appliedTools: List<String> = emptyList(),
@@ -138,6 +142,7 @@ data class EditorUiState(
     val aiApiKeyInput: String = "",
     val aiHasSavedKey: Boolean = false,
     val aiHybridInstant: Boolean = true,
+    val aiDeepThinking: Boolean = true,
     val aiAutoExecute: Boolean = true,
     val aiLlmGpuLayers: Int = 99,
     val aiLlmThreads: Int = 0,
@@ -207,6 +212,7 @@ class EditorViewModel(
                     aiHasSavedKey = savedKey.isNotBlank(),
                     aiApiKeyInput = if (cur.aiApiKeyInput.isBlank()) savedKey else cur.aiApiKeyInput,
                     aiHybridInstant = latest.aiAssistantHybridInstant,
+                    aiDeepThinking = latest.aiAssistantDeepThinking,
                     aiAutoExecute = latest.aiAssistantAutoExecute,
                     aiLlmGpuLayers = latest.llmGpuLayers,
                     aiLlmThreads = latest.llmThreads,
@@ -2266,6 +2272,13 @@ class EditorViewModel(
         }
     }
 
+    fun setAiDeepThinking(enabled: Boolean) {
+        _state.value = _state.value.copy(aiDeepThinking = enabled)
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(aiAssistantDeepThinking = enabled) }
+        }
+    }
+
     fun setAiAutoExecute(enabled: Boolean) {
         _state.value = _state.value.copy(aiAutoExecute = enabled)
         viewModelScope.launch {
@@ -2375,19 +2388,72 @@ class EditorViewModel(
                     recentHistory = recentHistory,
                     userCommand = prompt,
                     hybridInstantOffline = cur.aiHybridInstant,
+                    deepThinking = cur.aiDeepThinking,
                 )
                 val plan = response.plan
                 if (plan.actions.isNotEmpty() && _state.value.aiAutoExecute) {
-                    val resultSummary = applyAiPlanInternal(plan)
+                    val batch1 = applyAiPlanInternal(plan)
+                    var afterSnap = batch1.afterPage?.let { buildAiPageSnapshot(it, _state.value) } ?: snapshot
+                    var verification = CanvasPostVerifier.verify(
+                        before = snapshot,
+                        after = afterSnap,
+                        userCommand = prompt,
+                        plannedActions = plan.actions,
+                        appliedLabels = batch1.labels,
+                        pixelsModified = batch1.pixelsModified,
+                    )
+                    val combinedLabels = batch1.labels.toMutableList()
+                    var totalChanged = batch1.pageChanged
+                    val thinkingSections = mutableListOf<String>()
+                    if (plan.thinking.isNotBlank()) thinkingSections += plan.thinking
+
+                    // Round-2 autonomous verification & refinement pass when deep thinking detects leftover issues
+                    if (cur.aiDeepThinking && verification.needsFollowUpRefinement && !cur.aiPreset.isOffline) {
+                        _state.value = _state.value.copy(aiBusyStatus = "Đang tự kiểm chứng & tinh chỉnh vòng 2...")
+                        val round2 = runCatching {
+                            container.aiAssistantService.verifyAndRefine(
+                                preset = cur.aiPreset,
+                                baseUrl = cur.aiBaseUrl,
+                                apiKey = cur.aiApiKeyInput,
+                                model = cur.aiModel,
+                                userCommand = prompt,
+                                verification = verification,
+                                afterSnapshot = afterSnap,
+                            )
+                        }.getOrNull()
+                        if (round2 != null) {
+                            if (round2.thinking.isNotBlank()) thinkingSections += "Vòng 2 (Tự kiểm chứng):\n${round2.thinking}"
+                            if (round2.actions.isNotEmpty()) {
+                                val batch2 = applyAiPlanInternal(round2)
+                                combinedLabels += batch2.labels
+                                totalChanged = totalChanged || batch2.pageChanged
+                                afterSnap = batch2.afterPage?.let { buildAiPageSnapshot(it, _state.value) } ?: afterSnap
+                                verification = CanvasPostVerifier.verify(
+                                    before = snapshot,
+                                    after = afterSnap,
+                                    userCommand = prompt,
+                                    plannedActions = plan.actions + round2.actions,
+                                    appliedLabels = combinedLabels.distinct(),
+                                    pixelsModified = batch1.pixelsModified || batch2.pixelsModified,
+                                )
+                            }
+                        }
+                    } else if (thinkingSections.isEmpty() && cur.aiDeepThinking) {
+                        val preDiag = CanvasPageInspector.inspect(snapshot)
+                        thinkingSections += "Phân tích trước sửa: ${preDiag.toPromptSummary()}"
+                    }
+
                     val aiMsg = AiChatMessageUi(
                         id = ++aiMsgSeq,
                         isUser = false,
                         text = plan.reply,
+                        thinking = thinkingSections.joinToString("\n\n"),
+                        verificationReport = verification.formatAuditBlock(),
                         badge = "${response.backendBadge} · ${response.modelUsed}",
                         latencyMs = response.latencyMs,
-                        appliedTools = resultSummary.first,
+                        appliedTools = (combinedLabels + verification.verifiedBadges).distinct(),
                         pendingPlan = null,
-                        canUndoBatch = resultSummary.second,
+                        canUndoBatch = totalChanged,
                     )
                     _state.value = _state.value.copy(
                         aiBusy = false,
@@ -2395,10 +2461,14 @@ class EditorViewModel(
                         aiChatMessages = _state.value.aiChatMessages + aiMsg,
                     )
                 } else {
+                    val preDiag = if (cur.aiDeepThinking && plan.thinking.isBlank()) {
+                        CanvasPageInspector.inspect(snapshot).toPromptSummary()
+                    } else ""
                     val aiMsg = AiChatMessageUi(
                         id = ++aiMsgSeq,
                         isUser = false,
                         text = plan.reply,
+                        thinking = listOf(plan.thinking, preDiag).firstOrNull { it.isNotBlank() }.orEmpty(),
                         badge = "${response.backendBadge} · ${response.modelUsed}",
                         latencyMs = response.latencyMs,
                         pendingPlan = plan.takeIf { it.actions.isNotEmpty() },
@@ -2441,19 +2511,44 @@ class EditorViewModel(
     fun applyPendingAiPlan(messageId: Long) {
         val msg = _state.value.aiChatMessages.firstOrNull { it.id == messageId } ?: return
         val plan = msg.pendingPlan ?: return
+        val beforePage = _state.value.page ?: return
+        val beforeSnap = buildAiPageSnapshot(beforePage, _state.value)
         viewModelScope.launch {
             _state.value = _state.value.copy(aiBusy = true, aiBusyStatus = "Đang áp dụng ${plan.actions.size} lệnh...")
-            val (labels, changed) = applyAiPlanInternal(plan)
+            val batch = applyAiPlanInternal(plan)
+            val afterSnap = batch.afterPage?.let { buildAiPageSnapshot(it, _state.value) } ?: beforeSnap
+            val verification = CanvasPostVerifier.verify(
+                before = beforeSnap,
+                after = afterSnap,
+                userCommand = "",
+                plannedActions = plan.actions,
+                appliedLabels = batch.labels,
+                pixelsModified = batch.pixelsModified,
+            )
             val updatedMsgs = _state.value.aiChatMessages.map {
-                if (it.id == messageId) it.copy(pendingPlan = null, appliedTools = labels, canUndoBatch = changed) else it
+                if (it.id == messageId) {
+                    it.copy(
+                        pendingPlan = null,
+                        verificationReport = verification.formatAuditBlock(),
+                        appliedTools = (batch.labels + verification.verifiedBadges).distinct(),
+                        canUndoBatch = batch.pageChanged,
+                    )
+                } else it
             }
             _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "", aiChatMessages = updatedMsgs)
         }
     }
 
-    private suspend fun applyAiPlanInternal(plan: AiAssistantPlan): Pair<List<String>, Boolean> {
+    private data class AppliedAiBatchResult(
+        val labels: List<String>,
+        val pageChanged: Boolean,
+        val afterPage: SavedPage?,
+        val pixelsModified: Boolean,
+    )
+
+    private suspend fun applyAiPlanInternal(plan: AiAssistantPlan): AppliedAiBatchResult {
         val currentState = _state.value
-        val page = currentState.page ?: return emptyList<String>() to false
+        val page = currentState.page ?: return AppliedAiBatchResult(emptyList(), false, null, false)
         val cleanedImage = cleaned
         val src = sourceImage(page)
         val result = withContext(Dispatchers.Default) {
@@ -2585,7 +2680,12 @@ class EditorViewModel(
         }
         result.sideEffectTools.forEach { tool -> activateTool(tool) }
 
-        return (result.appliedLabels + extraLabels).distinct() to workingChanged
+        return AppliedAiBatchResult(
+            labels = (result.appliedLabels + extraLabels).distinct(),
+            pageChanged = workingChanged,
+            afterPage = workingPage,
+            pixelsModified = result.imagePatch != null,
+        )
     }
 
     private fun buildAiPageSnapshot(page: SavedPage, cur: EditorUiState): AiPageSnapshot =
