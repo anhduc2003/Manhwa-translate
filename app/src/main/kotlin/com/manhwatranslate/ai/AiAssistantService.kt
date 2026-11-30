@@ -438,6 +438,6 @@ class AiAssistantService(
             callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, "Reply with OK", "Ping")
         }
         val ms = System.currentTimeMillis() - started
-        return "${preset.shortLabel} OK (${ms}ms · $effectiveModel): ${reply.trim().take(32)}"
+        return "${preset.shortLabel} OK (${ms}ms · $effectiveModel): ${reply.content.trim().take(32)}"
     }
 }
