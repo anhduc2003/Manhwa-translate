@@ -61,15 +61,16 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         paint.letterSpacing = layout.font.tracking
         paint.textAlign = Paint.Align.LEFT
 
-        val lineWidths = layout.lines.map { paint.measureText(it) }
-        val maxLineWidth = lineWidths.maxOrNull() ?: 0f
+        val maxLineWidth = layout.lines.maxOfOrNull { paint.measureText(it) } ?: 0f
         val fitScale = layout.scaleToFit(maxLineWidth)
         if (fitScale < 0.999f) {
-            // Scaling around the box would drag the block off the spot the layout anchored it
-            // to; scaling around the block keeps it where the original lettering sat.
-            val block = layout.drawnRect(lineWidths)
             canvas.save()
-            canvas.scale(fitScale, fitScale, block.centerX.toFloat(), block.centerY.toFloat())
+            canvas.scale(
+                fitScale,
+                fitScale,
+                layout.box.centerX.toFloat(),
+                layout.box.centerY.toFloat(),
+            )
         }
 
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
@@ -95,7 +96,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
-            val width = lineWidths[index]
+            val width = paint.measureText(line)
             val left = layout.leftFor(width, index)
             val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
             if (lineTurn != 0f) {

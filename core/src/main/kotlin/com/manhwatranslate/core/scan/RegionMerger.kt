@@ -1,7 +1,6 @@
 package com.manhwatranslate.core.scan
 
 import com.manhwatranslate.core.geometry.RectI
-import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 
@@ -20,13 +19,13 @@ object RegionMerger {
         val mergeAdjacentSplits: Boolean = true,
     )
 
-    fun refine(raw: List<TextRegion>, options: Options = Options(), image: ArgbImage? = null): List<TextRegion> {
+    fun refine(raw: List<TextRegion>, options: Options = Options()): List<TextRegion> {
         val cleaned = raw
             .filter { !it.isBlank }
             .filter { it.box.width >= options.minBoxSizePx && it.box.height >= options.minBoxSizePx }
             .filter { it.letterCount >= options.minLetterCount }
         val deduped = mergeOverlaps(cleaned, options)
-        val stitched = if (options.mergeAdjacentSplits) mergeSplits(deduped, options, image) else deduped
+        val stitched = if (options.mergeAdjacentSplits) mergeSplits(deduped, options) else deduped
         return sortReadingOrder(stitched).mapIndexed { index, region -> region.copy(id = index) }
     }
 
@@ -53,11 +52,11 @@ object RegionMerger {
         return result
     }
 
-    private fun mergeSplits(regions: List<TextRegion>, options: Options, image: ArgbImage?): List<TextRegion> {
+    private fun mergeSplits(regions: List<TextRegion>, options: Options): List<TextRegion> {
         val sorted = regions.sortedBy { it.box.top }
         val result = ArrayList<TextRegion>()
         for (region in sorted) {
-            val split = result.firstOrNull { existing -> isSplit(existing, region, options, image) }
+            val split = result.firstOrNull { existing -> isSplit(existing, region, options) }
             if (split != null) {
                 result.remove(split)
                 result += merge(split, region)
@@ -68,7 +67,7 @@ object RegionMerger {
         return result
     }
 
-    private fun isSplit(a: TextRegion, b: TextRegion, options: Options, image: ArgbImage?): Boolean {
+    private fun isSplit(a: TextRegion, b: TextRegion, options: Options): Boolean {
         val gap = a.box.verticalGap(b.box)
         if (gap > options.maxSplitGapPx) return false
         val overlapWidth = a.box.horizontalOverlap(b.box)
@@ -78,12 +77,7 @@ object RegionMerger {
         if (horizontalOverlapRatio < 0.75f) return false
         val leftAligned = kotlin.math.abs(a.box.left - b.box.left) <= 4
         val centered = kotlin.math.abs(a.box.centerX - b.box.centerX) <= maxOf(3, minWidth / 8)
-        if (!leftAligned && !centered) return false
-        if (image != null) {
-            val lineH = maxOf(10, minOf(a.box.height / a.lines.size.coerceAtLeast(1), b.box.height / b.lines.size.coerceAtLeast(1)))
-            if (BubbleBoundary.separated(image, a.box, b.box, lineH)) return false
-        }
-        return true
+        return leftAligned || centered
     }
 
     private fun merge(a: TextRegion, b: TextRegion): TextRegion {
@@ -96,11 +90,6 @@ object RegionMerger {
         }
         val confidence = listOfNotNull(a.confidence, b.confidence).average().takeIf { !it.isNaN() }
         val dominant = if (a.letterCount >= b.letterCount) a else b
-        val (uprightW, uprightH) = if (dominant.rotationDegrees != 0f) {
-            mergeUprightBounds(a, b, dominant.rotationDegrees)
-        } else {
-            0 to 0
-        }
         return TextRegion(
             id = a.id,
             box = box,
@@ -109,36 +98,10 @@ object RegionMerger {
             script = if (a.script == com.manhwatranslate.core.model.SourceScript.AUTO) b.script else a.script,
             confidence = confidence?.toFloat(),
             rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = uprightW,
-            uprightHeightPx = uprightH,
+            uprightWidthPx = dominant.uprightWidthPx,
+            uprightHeightPx = dominant.uprightHeightPx,
             originalTextColorArgb = dominant.originalTextColorArgb,
         )
-    }
-
-    internal fun mergeUprightBounds(a: TextRegion, b: TextRegion, angleDegrees: Float): Pair<Int, Int> {
-        val rad = Math.toRadians(angleDegrees.toDouble())
-        val cos = kotlin.math.cos(rad)
-        val sin = kotlin.math.sin(rad)
-        var minU = Double.POSITIVE_INFINITY
-        var maxU = Double.NEGATIVE_INFINITY
-        var minV = Double.POSITIVE_INFINITY
-        var maxV = Double.NEGATIVE_INFINITY
-        for (region in listOf(a, b)) {
-            val upright = region.uprightBox()
-            val cx = region.box.centerX.toDouble()
-            val cy = region.box.centerY.toDouble()
-            val hw = upright.width / 2.0
-            val hh = upright.height / 2.0
-            val uCenter = cx * cos + cy * sin
-            val vCenter = -cx * sin + cy * cos
-            minU = minOf(minU, uCenter - hw)
-            maxU = maxOf(maxU, uCenter + hw)
-            minV = minOf(minV, vCenter - hh)
-            maxV = maxOf(maxV, vCenter + hh)
-        }
-        val width = kotlin.math.ceil(maxU - minU).toInt().coerceAtLeast(1)
-        val height = kotlin.math.ceil(maxV - minV).toInt().coerceAtLeast(1)
-        return width to height
     }
 
     fun dedupeLines(lines: List<TextLine>): List<TextLine> {

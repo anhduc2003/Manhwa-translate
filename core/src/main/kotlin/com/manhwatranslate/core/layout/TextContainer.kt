@@ -78,26 +78,6 @@ class TextContainer internal constructor(
         return left >= span.left - 0.5f && right <= span.right + 0.5f && span.width > 0f
     }
 
-    /**
-     * The same interior cut down to the rows between [top] and [bottom]: the row spans outside
-     * the slice are dropped, so a block laid into the slice keeps the wall clearance at the
-     * height it is drawn. Null when the range covers no row of this interior.
-     */
-    fun rowsBetween(top: Float, bottom: Float): TextContainer? {
-        if (bottom < top) return null
-        val from = rowIndex(top)
-        val to = rowIndex(bottom)
-        if (to < from) return null
-        return TextContainer.ofSpans(
-            bounds = RectI(bounds.left, bounds.top + from, bounds.right, bounds.top + to + 1),
-            paddingPx = paddingPx,
-            outlinePx = outlinePx,
-            foundOutline = foundOutline,
-            lefts = lefts.copyOfRange(from, to + 1),
-            rights = rights.copyOfRange(from, to + 1),
-        )
-    }
-
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is TextContainer) return false

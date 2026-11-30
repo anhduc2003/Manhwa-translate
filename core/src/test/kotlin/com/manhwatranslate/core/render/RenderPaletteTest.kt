@@ -207,38 +207,4 @@ class RenderPaletteTest {
         )
         assertEquals(null, greyGradient.gradient, "a grey gradient is shading, not a design")
     }
-
-    @Test
-    fun `white lettering on a mid-tone panel keeps its light colour`() {
-        val midBlue = 0xFF5D89B3.toInt() // luminance ~ 132 (between 118 and 210)
-        val style = LetteringStyle(ink = 0xFFFFFFFF.toInt(), outline = 0xFF141414.toInt())
-        val palette = RenderPalette.forBlock(
-            page(midBlue),
-            layout,
-            RenderStyle(),
-            originalTextColorArgb = 0xFFFFFFFF.toInt(),
-            lettering = style,
-        )
-        assertEquals(0xFFFFFFFF.toInt(), palette.text)
-    }
-
-    @Test
-    fun `mixed light-to-vivid gradient keeps its gradient instead of flattening`() {
-        val mixed = LetteringStyle(
-            ink = 0xFFE63946.toInt(),
-            gradient = InkGradient(
-                dx = 0f,
-                dy = 1f,
-                stops = listOf(InkStop(0f, 0xFFFFF5F5.toInt()), InkStop(1f, 0xFFC0392B.toInt())),
-            ),
-        )
-        val palette = RenderPalette.forBlock(
-            page(0xFF202020.toInt()),
-            layout,
-            RenderStyle(),
-            originalTextColorArgb = 0,
-            lettering = mixed,
-        )
-        assertEquals(2, palette.gradient?.stops?.size)
-    }
 }

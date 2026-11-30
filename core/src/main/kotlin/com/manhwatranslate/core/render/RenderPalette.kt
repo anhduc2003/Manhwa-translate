@@ -146,38 +146,10 @@ object RenderPalette {
             )
         }
 
-        // Reaching here with a stylised measurement means it was not legible enough to keep, so what
+        // Reaching here with a stylised measurement means it was legible enough to keep, so what
         // is left is either a colour the artist did not choose or one this paper cannot carry.
         val fellBack = measured != null && stylised
         val policy = measured != null && !stylised
-        // Keep light / white original lettering on mid-tone or coloured panels instead of turning
-        // it dark when there is clear contrast against the background or a dark outline around it.
-        val lightSourceInk = measured?.ink?.takeIf { it != 0 } ?: originalTextColorArgb
-        if (background.luminance in 118f..210f &&
-            lightSourceInk != 0 &&
-            Colors.luminance(lightSourceInk) >= 205f
-        ) {
-            val contrast = Colors.distance(lightSourceInk, background.argb)
-            val outlineContrast = measured?.outline?.takeIf { it != 0 }
-                ?.let { Colors.distance(it, background.argb) } ?: 0f
-            if (contrast >= MIN_INK_CONTRAST ||
-                (measured?.outline != 0 && outlineContrast >= MIN_INK_CONTRAST && contrast >= 30f)
-            ) {
-                val outline = measured?.outline?.takeIf {
-                    it != 0 && Colors.distance(it, background.argb) >= MIN_OUTLINE_CONTRAST
-                } ?: outlineFor(lightSourceInk)
-                return TextPalette(
-                    text = lightSourceInk,
-                    stroke = outline,
-                    shadow = measured?.shadow?.argb ?: DEFAULT_SHADOW,
-                    strokeScale = 1f,
-                    backgroundArgb = background.argb,
-                    measuredInk = measured?.ink ?: 0,
-                    measuredOutline = measured?.outline ?: 0,
-                    shadowStyle = measured?.shadow?.scaledTo(sourceTextSizePx, textSizePx),
-                )
-            }
-        }
         val vivid = originalTextColorArgb.takeIf {
             it != 0 && isStylisedInk(it) && Colors.distance(it, background.argb) >= MIN_INK_CONTRAST
         }
@@ -239,7 +211,7 @@ object RenderPalette {
      */
     private fun isStylisedInk(style: LetteringStyle): Boolean {
         val stops = style.gradient?.stops?.map { it.argb }
-        if (!stops.isNullOrEmpty()) return stops.any { isStylisedInk(it) }
+        if (!stops.isNullOrEmpty()) return stops.all { isStylisedInk(it) }
         return isStylisedInk(style.ink)
     }
 

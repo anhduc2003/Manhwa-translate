@@ -330,42 +330,4 @@ class RotatedLetteringTest {
             "bubble outline in rotated corner must not be inside oriented ROI",
         )
     }
-
-    @Test
-    fun `tilted lettering in a second band lands at its true page coordinates`() {
-        val tallHeight = 900
-        val image = ArgbImage.filled(width, tallHeight, Colors.opaque(255, 255, 255))
-        val targetCenterY = 700.0
-        val radians = Math.toRadians(20.0)
-        val cx = width / 2.0
-        for (step in -60..60) {
-            val x = cx + step * 1.4 * cos(radians)
-            val y = targetCenterY + step * 1.4 * sin(radians)
-            for (thick in -4..4) {
-                val px = (x - thick * sin(radians)).toInt()
-                val py = (y + thick * cos(radians)).toInt()
-                if (px in 0 until width && py in 0 until tallHeight) image.set(px, py, Colors.opaque(15, 15, 15))
-            }
-        }
-        val pipeline = pipeline(CapturingCompositor())
-        val result = runBlocking {
-            pipeline.process(
-                image,
-                PipelineOptions(
-                    script = SourceScript.LATIN,
-                    rotationAngles = listOf(20f),
-                    maxBandHeight = 500,
-                    bandSearchPx = 60,
-                    bandMarginPx = 60,
-                    sfxSensitivity = com.manhwatranslate.core.scan.SfxSensitivity.OFF,
-                ),
-            )
-        }
-        assertTrue(result.regions.isNotEmpty(), "tilted lettering in band 1 should be detected")
-        val found = result.regions.first()
-        assertTrue(
-            abs(found.box.centerY - targetCenterY.toInt()) < 30,
-            "tilted box in second band landed at ${found.box}, expected centerY~$targetCenterY",
-        )
-    }
 }

@@ -63,23 +63,6 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             item.lettering,
             item.sourceTextSizePx,
         )
-        val glyphs = layout.lines.map { line -> if (line.isEmpty()) null else font.createGlyphVector(context, line) }
-        val lineWidths = glyphs.map { it?.logicalBounds?.width?.toFloat() ?: 0f }
-        val maxLineWidth = lineWidths.maxOrNull() ?: 0f
-        val fitScale = layout.scaleToFit(maxLineWidth)
-        val outerTransform = graphics.transform
-        if (fitScale < 0.999f) {
-            // Scaling around the block keeps it on the spot the layout anchored it to, matching
-            // the Android compositor; skipping the scale would let a line spill out of the bubble.
-            val block = layout.drawnRect(lineWidths)
-            val pivotX = block.centerX.toDouble()
-            val pivotY = block.centerY.toDouble()
-            val scaled = graphics.transform
-            scaled.translate(pivotX, pivotY)
-            scaled.scale(fitScale.toDouble(), fitScale.toDouble())
-            scaled.translate(-pivotX, -pivotY)
-            graphics.transform = scaled
-        }
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
         val outlineWidth = layout.textSizePx * strokeFactor * palette.strokeScale * 2f
         // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
@@ -102,10 +85,10 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val baseline = layout.baselineFor(index)
-            val glyphVector = glyphs[index] ?: continue
-            val width = lineWidths[index]
+            val glyphs = font.createGlyphVector(context, line)
+            val width = glyphs.logicalBounds.width.toFloat()
             val left = layout.leftFor(width, index)
-            val shape = glyphVector.getOutline(left, baseline)
+            val shape = glyphs.getOutline(left, baseline)
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
             val previous = if (lineTurn != 0f) {
@@ -144,7 +127,6 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             graphics.fill(shape)
             if (previous != null) graphics.transform = previous
         }
-        graphics.transform = outerTransform
     }
 
     /**

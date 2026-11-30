@@ -170,7 +170,7 @@ object LetteringStyler {
     private const val INK_ON_PAPER_FLOOR = 30f
 
     /** A pixel this close to the paper's colour is paper, whatever the mask says. */
-    private const val INK_FROM_PAPER = 24f
+    private const val INK_FROM_PAPER = 40f
 
     /** Contrast between two stops under which the ink only looks flat. */
     private const val GRADIENT_SPREAD = 64f

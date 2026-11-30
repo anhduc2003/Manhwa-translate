@@ -39,47 +39,28 @@ class ComicOnnxCodecsTest {
         )
         val scores = floatArrayOf(0.9f, 0.85f, 0.8f)
         val extracted = ComicDetectorCodec.extractBoxes(labels, boxes, scores, 200, 100, scoreThreshold = 0.4f)
-        assertEquals(2, extracted.text.size)
-        assertEquals(RectI(20, 20, 80, 80), extracted.text[0])
-        assertTrue(extracted.text[1].left >= 110 && extracted.text[1].right <= 190)
-        // Both bubbles come back whole, so a line inside one can be reported as the bubble itself.
-        assertEquals(2, extracted.bubbles.size)
-        assertEquals(RectI(10, 10, 90, 90), extracted.bubbles[0])
+        assertEquals(2, extracted.size)
+        assertEquals(RectI(20, 20, 80, 80), extracted[0])
+        assertTrue(extracted[1].left >= 110 && extracted[1].right <= 190)
     }
 
     @Test
-    fun `CtdSegCodec packs input the U-Net can run and extracts segmented text lines`() {
+    fun `CtdSegCodec packs multiple-of-32 input and extracts segmented text boxes`() {
         val image = ArgbImage(320, 160, IntArray(320 * 160) { Colors.opaque(200, 100, 50) })
         val packed = CtdSegCodec.packInput(image)
         assertEquals(320, packed.inputWidth)
-        // The skip connections halve the grid four times, so 160 columns do not fit; the pass used
-        // to hand 160 to the model and the whole window failed with a concat shape error.
-        assertEquals(192, packed.inputHeight)
-        assertEquals(0, packed.inputWidth % CtdSegCodec.ALIGN)
-        assertEquals(0, packed.inputHeight % CtdSegCodec.ALIGN)
+        assertEquals(160, packed.inputHeight)
         assertEquals(200f / 255f, packed.data[0], 0.01f)
 
-        val prob = FloatArray(320 * 192)
+        val prob = FloatArray(320 * 160)
         for (y in 20 until 50) {
             for (x in 40 until 120) {
                 prob[y * 320 + x] = 0.9f
             }
         }
-        val proposals = CtdSegCodec.extractProposals(prob, 320, 192, 1f, 192f / 160f, 320, 160)
-        assertEquals(1, proposals.size)
-        assertTrue(proposals[0].box.left <= 40 && proposals[0].box.right >= 120)
-        assertEquals(0f, proposals[0].angleDegrees)
-    }
-
-    @Test
-    fun `CtdSegCodec keeps every page width a multiple of 64`() {
-        // 1000x1500 was the shape the old rounding turned into 672 columns, which the model threw on.
-        val image = ArgbImage(1000, 1500, IntArray(1000 * 1500) { Colors.opaque(10, 10, 10) })
-        val packed = CtdSegCodec.packInput(image)
-        assertEquals(0, packed.inputWidth % CtdSegCodec.ALIGN)
-        assertEquals(0, packed.inputHeight % CtdSegCodec.ALIGN)
-        assertTrue(packed.inputWidth <= CtdSegCodec.MAX_SIDE + CtdSegCodec.ALIGN)
-        assertTrue(packed.inputHeight <= CtdSegCodec.MAX_SIDE + CtdSegCodec.ALIGN)
+        val boxes = CtdSegCodec.extractBoxes(prob, 320, 160, packed.scaleX, packed.scaleY, 320, 160)
+        assertEquals(1, boxes.size)
+        assertTrue(boxes[0].left <= 40 && boxes[0].right >= 120)
     }
 
     @Test

@@ -199,7 +199,7 @@ fun WebReaderScreen(
         }
     }
 
-    LaunchedEffect(darkPage, state.readerMode, state.adBlockEnabled) {
+    LaunchedEffect(darkPage, state.readerMode) {
         webView?.let { view ->
             injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         }
@@ -1431,11 +1431,6 @@ private fun injectReaderScripts(
             null,
         )
         view.evaluateJavascript(blocker.pageScript, null)
-    } else {
-        view.evaluateJavascript(
-            "(function(){var s=document.getElementById('mt-guard');if(s){s.remove();}})()",
-            null,
-        )
     }
     if (state.readerMode) {
         val readerCss = JSONObject.quote(ReaderStyle.css(dark))
