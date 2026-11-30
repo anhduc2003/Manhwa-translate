@@ -166,8 +166,23 @@ object LetteringStyler {
     /** Below this a colour difference is JPEG noise rather than a different ink. */
     private const val DISTINCT_INK = 52f
 
-    /** Least an outlined ink has to stand out from the paper before the outline can save it. */
-    private const val INK_ON_PAPER_FLOOR = 30f
+    /**
+     * Least luminance ratio between lettering and its paper before the ink reads on its own.
+     *
+     * These three are contrast ratios, not colour distances: the eye compares brightness, and a
+     * ratio of 1.35 is roughly where a colour stops looking like a shade of the one behind it.
+     * Pale gold on white paper sits at 1.47 and is kept; a washed-out grey at 1.26 is not.
+     */
+    private const val LEGIBLE_INK_RATIO = 1.35f
+
+    /** Least luminance ratio between an outline and its ink before the outline is a border. */
+    private const val OUTLINE_TO_INK_RATIO = 1.35f
+
+    /** Least luminance ratio between an outline and the paper before the outline can be seen. */
+    private const val OUTLINE_TO_PAPER_RATIO = 1.35f
+
+    /** Least luminance ratio between an ink an outline is carrying and the paper it sits on. */
+    private const val CARRIED_INK_RATIO = 1.15f
 
     /** A pixel this close to the paper's colour is paper, whatever the mask says. */
     private const val INK_FROM_PAPER = 40f
@@ -731,19 +746,37 @@ object LetteringStyler {
         return if (ink != 0) ink else fallback
     }
 
-    /** True when a measured style is close enough to the paper to be unreadable on it. */
-    fun isLegible(style: LetteringStyle, background: Int, minimumContrast: Float): Boolean {
+    /**
+     * The outline of [style] worth drawing on [background]: the source's own, when it is a border
+     * the eye can follow — a different colour from the ink and visible on the paper.
+     *
+     * Zero means "draw no ring". A source outline the same colour as its ink is not a design, it is
+     * the artist's own thickening; drawn again around a cleaner typeface it only fattens the
+     * letters, which is exactly the block the reader calls too heavy. An outline the colour of the
+     * paper is invisible, and drawing one there steals the counters of small letters for nothing.
+     */
+    fun usableOutline(style: LetteringStyle?, background: Int): Int {
+        val outline = style?.outline ?: return 0
+        if (outline == 0) return 0
+        val ink = style.gradient?.meanArgb ?: style.ink
+        if (ink != 0 && Colors.contrastRatio(outline, ink) < OUTLINE_TO_INK_RATIO) return 0
+        if (Colors.contrastRatio(outline, background) < OUTLINE_TO_PAPER_RATIO) return 0
+        return outline
+    }
+
+    /**
+     * True when a measured style can be read on [background]: the ink stands out from the paper on
+     * its own, or the source's own outline still separates it from the paper. The second answer is
+     * why gold lettering on pale paper survives — it reads because of the line around it.
+     */
+    fun isLegible(style: LetteringStyle, background: Int): Boolean {
         val gradient = style.gradient
         val inks = gradient?.stops?.map { it.argb } ?: listOfNotNull(style.ink.takeIf { it != 0 })
         if (inks.isEmpty()) return false
+        if (inks.all { Colors.contrastRatio(it, background) >= LEGIBLE_INK_RATIO }) return true
         val mean = gradient?.meanArgb ?: inks.first()
-        if (inks.all { Colors.distance(it, background) >= minimumContrast }) return true
-        // Gold on white paper reads because of the black line around it, so a contrasting
-        // outline keeps a low-contrast ink; without one the ink would dissolve into the paper.
-        val outline = style.outline
-        if (outline == 0) return false
-        if (Colors.distance(outline, background) < minimumContrast) return false
-        return Colors.distance(mean, background) >= INK_ON_PAPER_FLOOR
+        if (Colors.contrastRatio(mean, background) < CARRIED_INK_RATIO) return false
+        return usableOutline(style, background) != 0
     }
 
     /** Region area the style was measured over, for reports. */

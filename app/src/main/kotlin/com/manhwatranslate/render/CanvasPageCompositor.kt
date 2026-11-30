@@ -74,19 +74,18 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         }
 
         val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
-        val strokeWidth = layout.textSizePx * strokeFactor * palette.strokeScale
+        val outlineWeight = layout.textSizePx * strokeFactor
         // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
         val measuredShadow = palette.shadowStyle
-        val shadowColour = when {
-            measuredShadow != null -> Color.argb(
+        val shadowColour = if (measuredShadow != null) {
+            Color.argb(
                 255,
                 Color.red(measuredShadow.argb),
                 Color.green(measuredShadow.argb),
                 Color.blue(measuredShadow.argb),
             )
-            item.lettering != null -> Color.TRANSPARENT
-            style.shadowEnabled -> palette.shadow
-            else -> Color.TRANSPARENT
+        } else {
+            palette.shadow
         }
         val shadowRadius = (measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
             .coerceAtMost(layout.textSizePx * 0.35f)
@@ -113,9 +112,12 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
                 paint.clearShadowLayer()
             }
 
-            if (strokeWidth > 0.4f) {
+            // The line's own palette decides whether it wears a ring at all: a source with no
+            // outline, or one whose outline is a shade of its ink, is drawn as plain fill.
+            val lineStroke = if (linePalette.stroke == 0) 0f else outlineWeight * linePalette.strokeScale
+            if (lineStroke > 0.4f) {
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = strokeWidth * 2f
+                paint.strokeWidth = lineStroke * 2f
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.strokeCap = Paint.Cap.ROUND
                 paint.color = linePalette.stroke

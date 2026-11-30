@@ -55,6 +55,18 @@ tasks.register<JavaExec>("colorize") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("palette") {
+    group = "application"
+    description = "Draws one bubble per kind of paper (white, grey, dark, coloured, shaded) and writes the palette's answer"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.PaletteGalleryMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx2g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
