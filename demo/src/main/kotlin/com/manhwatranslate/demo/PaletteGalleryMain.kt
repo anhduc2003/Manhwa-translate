@@ -41,6 +41,30 @@ private data class GalleryCase(
 
 private fun flat(argb: Int) = { _: Int, _: Int, _: Int, _: Int -> argb }
 
+private fun horizontalGradient(left: Int, right: Int) = { x: Int, _: Int, width: Int, _: Int ->
+    val t = (x.toFloat() / width.coerceAtLeast(1)).coerceIn(0f, 1f)
+    blend(left, right, t)
+}
+
+private fun diagonalGradient(topLeft: Int, bottomRight: Int) = { x: Int, y: Int, width: Int, height: Int ->
+    val t = ((x.toFloat() / width.coerceAtLeast(1)) + (y.toFloat() / height.coerceAtLeast(1))) / 2f
+    blend(topLeft, bottomRight, t.coerceIn(0f, 1f))
+}
+
+/** A soft highlight in the middle of the paper, the way a shaded bubble is painted. */
+private fun highlightGradient(centre: Int, edge: Int) = { x: Int, y: Int, width: Int, height: Int ->
+    val dx = (x.toFloat() / width.coerceAtLeast(1)) - 0.5f
+    val dy = (y.toFloat() / height.coerceAtLeast(1)) - 0.5f
+    blend(centre, edge, (kotlin.math.hypot(dx, dy) * 2.2f).coerceIn(0f, 1f))
+}
+
+private fun blend(from: Int, to: Int, t: Float): Int = com.manhwatranslate.core.image.Colors.pack(
+    0xFF,
+    (com.manhwatranslate.core.image.Colors.red(from) + (com.manhwatranslate.core.image.Colors.red(to) - com.manhwatranslate.core.image.Colors.red(from)) * t).toInt(),
+    (com.manhwatranslate.core.image.Colors.green(from) + (com.manhwatranslate.core.image.Colors.green(to) - com.manhwatranslate.core.image.Colors.green(from)) * t).toInt(),
+    (com.manhwatranslate.core.image.Colors.blue(from) + (com.manhwatranslate.core.image.Colors.blue(to) - com.manhwatranslate.core.image.Colors.blue(from)) * t).toInt(),
+)
+
 private fun verticalGradient(top: Int, bottom: Int) = { _: Int, y: Int, _: Int, height: Int ->
     val t = (y.toFloat() / height.coerceAtLeast(1)).coerceIn(0f, 1f)
     com.manhwatranslate.core.image.Colors.pack(
@@ -65,7 +89,11 @@ private fun cases(): List<GalleryCase> = listOf(
     GalleryCase("vàng · chữ đen", flat(0xFFF4E3A1.toInt()), 0xFF131313.toInt()),
     GalleryCase("xanh lá · chữ trắng", flat(0xFF2E8B57.toInt()), 0xFFFDFDFD.toInt()),
     GalleryCase("tím · chữ trắng", flat(0xFF6D4B9C.toInt()), 0xFFFDFDFD.toInt()),
-    GalleryCase("bong bóng chuyển sắc · chữ đen", verticalGradient(0xFFFFFFFF.toInt(), 0xFFBFC4CC.toInt()), 0xFF131313.toInt()),
+    GalleryCase("bong bóng chuyển sắc dọc · chữ đen", verticalGradient(0xFFFFFFFF.toInt(), 0xFFBFC4CC.toInt()), 0xFF131313.toInt()),
+    GalleryCase("bong bóng chuyển sắc ngang · chữ đen", horizontalGradient(0xFFDDE6F2.toInt(), 0xFF9AA6B8.toInt()), 0xFF131313.toInt()),
+    GalleryCase("bong bóng chuyển sắc chéo · chữ trắng", diagonalGradient(0xFF5A6C8C.toInt(), 0xFF1B2233.toInt()), 0xFFFDFDFD.toInt()),
+    GalleryCase("bong bóng có quầng sáng giữa · chữ đen", highlightGradient(0xFFFFFFFF.toInt(), 0xFFC3C8D2.toInt()), 0xFF131313.toInt()),
+    GalleryCase("bong bóng hồng chuyển sắc · chữ trắng", verticalGradient(0xFFF6D6DE.toInt(), 0xFFB0728A.toInt()), 0xFFFDFDFD.toInt()),
     GalleryCase(
         "panel tối · shout vàng gradient, viền + bóng của gốc",
         flat(0xFF3A3550.toInt()),
@@ -79,6 +107,16 @@ private fun cases(): List<GalleryCase> = listOf(
         ),
     ),
     GalleryCase("viền gần trùng màu chữ đỏ", flat(0xFFFFFFFF.toInt()), 0xFFC0392B.toInt(), outline = 0xFFB0301F.toInt()),
+    GalleryCase(
+        "chữ navy có sắc độ như ảnh chụp",
+        flat(0xFFFFFFFF.toInt()),
+        ink = 0xFF4A6FA8.toInt(),
+        gradient = InkGradient(
+            dx = 0f,
+            dy = 1f,
+            stops = listOf(InkStop(0f, 0xFF4A6FA8.toInt()), InkStop(1f, 0xFF3D5B85.toInt())),
+        ),
+    ),
     GalleryCase("chữ navy như ảnh chụp trên bong bóng trắng", flat(0xFFFFFFFF.toInt()), 0xFF2E4A73.toInt()),
     GalleryCase("cùng màu navy đó trên trang bị ám xanh", flat(0xFFA8C0E8.toInt()), 0xFF2E4A73.toInt()),
     GalleryCase("chữ vàng nhạt trên giấy trắng", flat(0xFFFFFFFF.toInt()), 0xFFFFE9A8.toInt()),

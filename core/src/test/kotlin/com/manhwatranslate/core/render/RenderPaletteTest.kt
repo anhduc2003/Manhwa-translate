@@ -440,6 +440,27 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `a dyed gradient that shifts by a few dozen levels survives`() {
+        val palette = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(
+                ink = 0xFF345082.toInt(),
+                gradient = InkGradient(
+                    dx = 0f,
+                    dy = 1f,
+                    stops = listOf(InkStop(0f, 0xFF4A6FA8.toInt()), InkStop(1f, 0xFF1E325C.toInt())),
+                ),
+            ),
+        )
+
+        assertEquals(2, palette.gradient?.stops?.size, "a navy shade is design, not noise")
+        assertEquals(0xFF4A6FA8.toInt(), palette.gradient?.stops?.first()?.argb)
+    }
+
+    @Test
     fun `a line takes the block's ring only when the ring separates it`() {
         val block = TextPalette(
             text = 0xFFC0392B.toInt(),

@@ -111,6 +111,56 @@ class LetteringStylerTest {
     }
 
     @Test
+    fun `dyed lettering that shifts by a couple of dozen levels is still a gradient`() {
+        // The navy a real page was lettered in, run from a lighter top to a darker bottom by about
+        // 35 levels: far below the 56 black lettering needs, and plainly visible on the page.
+        val image = blank()
+        val top = Colors.opaque(74, 111, 168)
+        val bottom = Colors.opaque(61, 91, 133)
+        for (y in 40 until 160) {
+            val share = (y - 40) / 119f
+            val ink = Colors.opaque(
+                Colors.red(top) + ((Colors.red(bottom) - Colors.red(top)) * share).toInt(),
+                Colors.green(top) + ((Colors.green(bottom) - Colors.green(top)) * share).toInt(),
+                Colors.blue(top) + ((Colors.blue(bottom) - Colors.blue(top)) * share).toInt(),
+            )
+            if ((y / 9) % 2 == 0) continue
+            for (x in 60 until 200) image.set(x, y, ink)
+        }
+
+        val gradient = LetteringStyler.measure(image, maskOf(image)).gradient
+
+        assertNotNull(gradient, "a dyed block that shades by 30 levels is a gradient")
+        assertTrue(gradient!!.isVertical, "it runs down the block")
+        assertTrue(
+            Colors.distance(gradient.stops.first().argb, top) < 40f,
+            "top stop read as ${Integer.toHexString(gradient.stops.first().argb)}",
+        )
+    }
+
+    @Test
+    fun `black lettering that shifts by the same amount is noise, not a gradient`() {
+        val image = blank()
+        val top = Colors.opaque(40, 40, 44)
+        val bottom = Colors.opaque(10, 10, 14)
+        for (y in 40 until 160) {
+            val share = (y - 40) / 119f
+            val ink = Colors.opaque(
+                Colors.red(top) + ((Colors.red(bottom) - Colors.red(top)) * share).toInt(),
+                Colors.green(top) + ((Colors.green(bottom) - Colors.green(top)) * share).toInt(),
+                Colors.blue(top) + ((Colors.blue(bottom) - Colors.blue(top)) * share).toInt(),
+            )
+            if ((y / 9) % 2 == 0) continue
+            for (x in 60 until 200) image.set(x, y, ink)
+        }
+
+        assertNull(
+            LetteringStyler.measure(image, maskOf(image)).gradient,
+            "a grey block that drifts by 30 levels is JPEG shading, not a design",
+        )
+    }
+
+    @Test
     fun `the outline is the ink that wraps the letters, whatever it is coloured`() {
         val image = blank()
         disc(image, 130, 100, 46, Colors.opaque(21, 90, 190))

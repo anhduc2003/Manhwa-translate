@@ -196,6 +196,21 @@ object LetteringStyler {
     /** A gradient needs its change to be bigger than the noise along the same axis. */
     private const val GRADIENT_NOISE_RATIO = 2.6f
 
+    /**
+     * The same three thresholds for lettering drawn in a colour rather than in black.
+     *
+     * A colour's own tonal shift is design: dyed lettering is commonly run from a lighter top to a
+     * darker bottom by a few dozen levels, which is far too little for the thresholds above (they
+     * are sized to tell a black block apart from JPEG noise) and plainly visible on the page. A
+     * neutral ink keeps the strict numbers, because for black lettering that size really is noise.
+     */
+    private const val COLOURED_GRADIENT_SPREAD = 26f
+    private const val COLOURED_GRADIENT_ENDS = 22f
+    private const val COLOURED_GRADIENT_NOISE_RATIO = 2.2f
+
+    /** Chroma the fill needs before its own tonal shifts are read as design rather than noise. */
+    private const val COLOURED_FILL_CHROMA = 18f
+
     private const val AXIS_BINS = 8
 
     /** Share of the lettering an ink must cover before it can be part of the fill's gradient. */
@@ -703,7 +718,10 @@ object LetteringStyler {
             }
         }
         val winner = best ?: return null
-        if (bestSpread < GRADIENT_SPREAD || bestSpread < winner.noise * GRADIENT_NOISE_RATIO) return null
+        val coloured = Colors.chroma(fill) >= COLOURED_FILL_CHROMA
+        val minSpread = if (coloured) COLOURED_GRADIENT_SPREAD else GRADIENT_SPREAD
+        val noiseRatio = if (coloured) COLOURED_GRADIENT_NOISE_RATIO else GRADIENT_NOISE_RATIO
+        if (bestSpread < minSpread || bestSpread < winner.noise * noiseRatio) return null
         val profile = winner.profile.filterNotNull()
         if (profile.size < 3) return null
         val start = profile.first()
@@ -720,7 +738,8 @@ object LetteringStyler {
         }
         // The ends have to differ from each other, not just wander: binned noise can sum to a
         // spread while both ends of the axis stay the same colour.
-        if (Colors.distance(start, end) < GRADIENT_ENDS) return null
+        val minEnds = if (coloured) COLOURED_GRADIENT_ENDS else GRADIENT_ENDS
+        if (Colors.distance(start, end) < minEnds) return null
         if (Colors.distance(start, fill) < 8f && Colors.distance(end, fill) < 8f) return null
         return InkGradient(winner.dx, winner.dy, stops)
     }
