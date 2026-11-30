@@ -9,6 +9,8 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.vision.awaitTask
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Google's on-device model. Free and offline once the ~30 MB language pack is downloaded,
@@ -21,6 +23,7 @@ class MlKitTranslationProvider : TranslationProvider {
     override val recommendedBatchSize: Int = 4
 
     private val clients = HashMap<String, Translator>()
+    private val mutex = Mutex()
 
     override suspend fun translate(
         texts: List<String>,
@@ -35,23 +38,27 @@ class MlKitTranslationProvider : TranslationProvider {
                 "ML Kit không hỗ trợ ${target.label}. Hãy chọn nhà cung cấp khác như Google Cloud hoặc OpenAI.",
             )
         }
-        val translator = clientFor(sourceCode, targetCode)
-        try {
-            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
-        } catch (error: Exception) {
-            throw TranslationException(
-                "Không tải được gói ngôn ngữ ${target.label}. Kiểm tra kết nối mạng rồi thử lại.",
-                error,
-            )
-        }
-        val results = ArrayList<String>(texts.size)
-        for (text in texts) {
-            val translated = runCatching { translator.translate(text).awaitTask() }.getOrElse { error ->
-                throw TranslationException("ML Kit không dịch được đoạn văn bản này", error)
+        // ML Kit's Translator is a single native client, so concurrent batches must not call it
+        // at once; cloud backends answer in parallel, the on-device model runs one batch at a time.
+        return mutex.withLock {
+            val translator = clientFor(sourceCode, targetCode)
+            try {
+                translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
+            } catch (error: Exception) {
+                throw TranslationException(
+                    "Không tải được gói ngôn ngữ ${target.label}. Kiểm tra kết nối mạng rồi thử lại.",
+                    error,
+                )
             }
-            results += translated
+            val results = ArrayList<String>(texts.size)
+            for (text in texts) {
+                val translated = runCatching { translator.translate(text).awaitTask() }.getOrElse { error ->
+                    throw TranslationException("ML Kit không dịch được đoạn văn bản này", error)
+                }
+                results += translated
+            }
+            results
         }
-        return results
     }
 
     private fun clientFor(sourceCode: String, targetCode: String): Translator =

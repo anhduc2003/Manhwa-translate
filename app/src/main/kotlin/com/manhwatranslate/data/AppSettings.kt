@@ -1,13 +1,18 @@
 package com.manhwatranslate.data
 
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
+import com.manhwatranslate.core.model.AccelerationMode
+import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.TranslationProviderType
+import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.render.RenderStyle
 import kotlinx.serialization.Serializable
@@ -26,6 +31,8 @@ data class AppSettings(
     val fontWeight: FontWeightLevel? = null,
     val autoSizeFromOriginal: Boolean = true,
     val customFontName: String = "",
+    /** File name inside the bundled pack, used when the reader picks one of the shipped faces. */
+    val bundledFont: String = "",
     val sfxSensitivity: SfxSensitivity = SfxSensitivity.LOW,
     val matchBackgroundColor: Boolean = true,
     val autoContrast: Boolean = true,
@@ -34,7 +41,7 @@ data class AppSettings(
     val minTextSizePx: Float = 11f,
     val maxTextSizePx: Float = 96f,
     val strokeWidthFactor: Float = 0.09f,
-    val lineSpacing: Float = 1.08f,
+    val lineSpacing: Float = 1.12f,
     val maxLines: Int = 8,
     val boxExpansion: Float = 1.15f,
     val maxPagePixels: Int = 24_000_000,
@@ -48,18 +55,45 @@ data class AppSettings(
     val libreTranslateUrl: String = "",
     val paddleOcrUrl: String = "http://192.168.1.10:8866",
     val paddleOcrToken: String = "",
+    val useTextDetector: Boolean = true,
+    val accelerationMode: AccelerationMode = AccelerationMode.AUTO,
+    val onnxOcrPackId: String = "bundled_small",
+    val onnxOcrDetPath: String = "",
+    val onnxOcrRecPath: String = "",
+    val onnxOcrDictPath: String = "",
+    val onnxNmtPackId: String = "nllb_600m",
     val localLlmModelUrl: String = "",
     val localLlmModelPath: String = "",
     val localLlmModelName: String = "",
+    val translationSpeed: TranslationSpeedPreset = TranslationSpeedPreset.BALANCED,
+    val comicStyle: ComicTranslationStyle = ComicTranslationStyle.NATURAL_CASUAL,
+    val uncensoredTranslation: Boolean = false,
+    val customTranslationPrompt: String = "",
+    val translationGlossary: String = "",
+    val hybridNmtLlmEdit: Boolean = false,
+    val llmTemperature: Float = 0.22f,
+    val llmThreads: Int = 0,
     val keepOriginalOnFailure: Boolean = true,
 ) {
+    fun toTranslationTuning(): TranslationTuning = TranslationTuning(
+        speedPreset = translationSpeed,
+        comicStyle = comicStyle,
+        uncensored = uncensoredTranslation,
+        customPrompt = customTranslationPrompt,
+        glossaryRules = translationGlossary,
+        hybridNmtLlmEdit = hybridNmtLlmEdit,
+        llmTemperature = llmTemperature,
+        llmThreads = llmThreads,
+    )
     fun toRenderStyle(): RenderStyle = RenderStyle(
         fontMode = fontMode,
         fontWeightOverride = fontWeight,
         autoSizeFromOriginal = autoSizeFromOriginal,
         autoContrast = autoContrast,
         textColor = textColor,
-        strokeColor = if (autoContrast) 0xFFFFFFFF.toInt() else 0xFF0A0A0A.toInt(),
+        // The ring is a separation device, not a decoration: the palette drops it where it would
+        // not show (the ink's own colour, or the paper's), so its colour is the light default.
+        strokeColor = 0xFFFFFFFF.toInt(),
         strokeWidthFactor = strokeWidthFactor,
         shadowEnabled = true,
         minTextSizePx = minTextSizePx,
@@ -67,9 +101,16 @@ data class AppSettings(
         lineSpacing = lineSpacing,
         maxLines = maxLines,
         textSizeScale = textSizeScale,
+        // The reader's own pick has no family of its own, so the pipeline is told which file it is.
+        facePath = FontLibrary.face(bundledFont.takeIf { fontMode == FontMode.CUSTOM }.orEmpty())?.assetPath,
     )
 
     fun toPipelineOptions(): PipelineOptions = PipelineOptions(
+        // Lettering drawn on a slant is invisible to a level OCR pass, so the app reads each
+        // tile again at two angles. Costs two extra passes per tile, which is why it is a
+        // setting the app opts into rather than something the core does by default.
+        rotationAngles = listOf(-20f, 20f),
+        detectMissedText = useTextDetector,
         script = sourceScript,
         target = target,
         eraseMode = eraseMode,

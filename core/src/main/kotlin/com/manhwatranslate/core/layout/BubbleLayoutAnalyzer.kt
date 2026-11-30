@@ -1,0 +1,496 @@
+package com.manhwatranslate.core.layout
+
+import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.model.TextRegion
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+enum class TextAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
+}
+
+/**
+ * On-device document layout & container analyzer:
+ * 1. Infers original paragraph alignment (`LEFT`, `CENTER`, `RIGHT`) from OCR line positions.
+ * 2. Fits the interior of the container around a region by ray marching from its centre, so a
+ *    translation can use the whole of a bubble rather than its bounding rectangle.
+ * 3. Orders regions by horizontal panel bands (gutter-separated) before left-to-right sorting.
+ */
+object BubbleLayoutAnalyzer {
+
+    /** Rays cast around the region; 96 is one every 3.75 degrees, fine enough for a bubble wall. */
+    private const val RAY_COUNT = 96
+
+    /** How far a ray may travel before the interior is called unbounded, as a share of the box. */
+    private const val REACH_FACTOR = 2.5f
+    private const val MIN_REACH_PX = 40f
+    private const val MAX_REACH_PX = 1400f
+
+    /**
+     * How far from the paper a pixel has to be to count as a wall. The seam an eraser leaves
+     * between the repainted text area and the paper around it is only a few levels wide, while a
+     * bubble outline is a hard edge, so the test is on brightness contrast rather than raw colour.
+     */
+    private const val WALL_CONTRAST = 40f
+    private const val WALL_DISTANCE = 60f
+    private const val WALL_SAMPLES = 2
+    private const val MAX_WALL_PX = 8
+
+    /** Rays that must find a wall before the geometry is trusted at all. */
+    private const val MIN_WALL_SHARE = 0.28f
+
+    /**
+     * Every direction is capped at this multiple of the fitted shape. A ray that slipped out
+     * through a gap in the outline — the tail's opening, or a stretch the eraser took with it —
+     * carries on across the page and lands on whatever is next, which is nowhere near the
+     * container. The fit says how far the container plausibly reaches; the cap keeps a ray from
+     * inventing a wall beyond it.
+     */
+    private const val FIT_CAP = 1.08f
+
+    /**
+     * Quantile of the hits the shape is read from. Taking the extent of the walls at a high
+     * quantile rather than the farthest hit is what makes the fit ignore the handful of rays that
+     * escaped: a bubble wall covers most directions, the artwork beyond covers a few.
+     */
+    private const val FIT_QUANTILE = 0.75
+    private const val FIT_MIN_POINTS = 12
+
+    /** |cos| at [FIT_QUANTILE] for directions spread evenly around the circle. */
+    private const val QUANTILE_COS = 0.924f
+
+    /** A row this much narrower than the widest row is a bubble tail, not somewhere to set text. */
+    private const val BODY_SHARE = 0.35f
+    private const val SPAN_SMOOTHING = 3
+
+    /** Clearance kept from the outline, as a share of its measured thickness, plus a pixel or two. */
+    private const val CLEARANCE_FACTOR = 0.7f
+    private const val CLEARANCE_FLOOR_PX = 1.6f
+
+    fun inferAlignment(region: TextRegion): TextAlignment {
+        val lines = region.lines
+        if (lines.size < 2) return TextAlignment.CENTER
+        val minLeft = lines.minOf { it.box.left }
+        val maxRight = lines.maxOf { it.box.right }
+        val leftSpread = lines.maxOf { abs(it.box.left - minLeft) }
+        val rightSpread = lines.maxOf { abs(maxRight - it.box.right) }
+        val centerAvg = lines.map { it.box.centerX }.average()
+        val centerSpread = lines.maxOf { abs(it.box.centerX - centerAvg) }
+        return when {
+            leftSpread <= 6 && centerSpread > leftSpread + 6.0 && rightSpread > leftSpread + 8 -> TextAlignment.LEFT
+            rightSpread <= 6 && centerSpread > rightSpread + 6.0 && leftSpread > rightSpread + 8 -> TextAlignment.RIGHT
+            else -> TextAlignment.CENTER
+        }
+    }
+
+    /**
+     * The interior of the container around [baseBox], as far as the cleaned page shows it.
+     *
+     * Rays leave the region centre in every direction and stop on the first wall they meet, which
+     * gives the interior as a star-shaped region: round bubbles come out round, and a rectangle
+     * comes out rectangular without being special-cased. A ray that finds no wall is interpolated
+     * from the walls on either side of it, because a bubble whose outline is partly covered by
+     * artwork or partly eaten by the eraser still has the other three sides. Rays that shoot into
+     * a tail are pulled back to their neighbourhood, so words never wander down the point.
+     *
+     * The page is axis-aligned even when the lettering is not, so the walls are found in page
+     * space and the resulting spans are turned into the region's own frame. That is what lets a
+     * rotated bubble use its interior instead of falling back to the OCR box.
+     */
+    fun interior(
+        cleaned: ArgbImage,
+        baseBox: RectI,
+        desired: RectI,
+        rotationDegrees: Float = 0f,
+    ): TextContainer {
+        val fallback = TextContainer.rectangle(desired, paddingOf(desired))
+        val base = baseBox.clamped(cleaned.width, cleaned.height) ?: return fallback
+        val want = desired.clamped(cleaned.width, cleaned.height) ?: return fallback
+        if (base.isEmpty || want.width < 12 || want.height < 12) return fallback
+
+        val cx = base.centerX.coerceIn(1, cleaned.width - 2)
+        val cy = base.centerY.coerceIn(1, cleaned.height - 2)
+        val paper = cleaned.get(cx, cy)
+        if (!interiorIsFlat(cleaned, cx, cy, want, paper)) return fallback
+
+        val reach = (max(want.width, want.height) * REACH_FACTOR)
+            .coerceIn(MIN_REACH_PX, MAX_REACH_PX)
+        val walls = marchRays(cleaned, cx, cy, reach, paper)
+        val found = walls.distance.indices.filter { walls.distance[it] > 0f }
+        if (found.size < RAY_COUNT * MIN_WALL_SHARE) return fallback
+
+        val radius = fittedRadius(walls.distance, found) ?: interpolate(walls.distance, found)
+        val thickness = medianThickness(walls.thickness)
+        val sizeLimit = min(want.width, want.height) * 0.05f
+        val pad = max(CLEARANCE_FLOOR_PX, thickness * CLEARANCE_FACTOR + 1f)
+            .coerceAtMost(max(CLEARANCE_FLOOR_PX, sizeLimit))
+
+        // Points of the usable interior, in page space, turned into the region's own frame.
+        val radians = Math.toRadians(-rotationDegrees.toDouble())
+        val cosR = cos(radians).toFloat()
+        val sinR = sin(radians).toFloat()
+        val px = FloatArray(RAY_COUNT)
+        val py = FloatArray(RAY_COUNT)
+        for (index in 0 until RAY_COUNT) {
+            val angle = index * 2.0 * Math.PI / RAY_COUNT
+            val usable = (radius[index] - pad).coerceAtLeast(1f)
+            val x = cx + usable * cos(angle).toFloat()
+            val y = cy + usable * sin(angle).toFloat()
+            val dx = x - cx
+            val dy = y - cy
+            px[index] = cx + dx * cosR - dy * sinR
+            py[index] = cy + dx * sinR + dy * cosR
+        }
+
+        val raw = polygonBounds(px, py, cleaned) ?: return fallback
+        val spans = rowSpans(px, py, raw) ?: return fallback
+        val body = bodyRows(spans.first, spans.second) ?: return fallback
+        val bounds = RectI(raw.left, raw.top + body.first, raw.right, raw.top + body.last + 1)
+        val lefts = spans.first.copyOfRange(body.first, body.last + 1)
+        val rights = spans.second.copyOfRange(body.first, body.last + 1)
+        smooth(lefts, rights)
+        val container = TextContainer.ofSpans(
+            bounds = bounds,
+            paddingPx = 0f,
+            outlinePx = thickness,
+            foundOutline = true,
+            lefts = lefts,
+            rights = rights,
+        )
+        if (container.interiorArea <= 0L || container.maxWidth < 8f) return fallback
+        return container
+    }
+
+    /**
+     * Keeps [constrainToContainer]'s contract for callers that only need a rectangle, but the
+     * pipeline now lays out inside the whole interior.
+     */
+    fun constrainToContainer(
+        cleaned: ArgbImage,
+        baseBox: RectI,
+        desired: RectI,
+        rotationDegrees: Float = 0f,
+    ): RectI = interior(cleaned, baseBox, desired, rotationDegrees).bounds
+
+    private fun paddingOf(box: RectI): Float =
+        maxOf(2f, minOf(box.width, box.height) * 0.05f)
+
+    private class Walls(val distance: FloatArray, val thickness: FloatArray)
+
+    /**
+     * Distance to the first wall in every direction, or -1 where the ray left the page or found
+     * none, plus how thick that wall is along the ray.
+     */
+    private fun marchRays(cleaned: ArgbImage, cx: Int, cy: Int, reach: Float, paper: Int): Walls {
+        val distance = FloatArray(RAY_COUNT) { -1f }
+        val thickness = FloatArray(RAY_COUNT)
+        for (index in 0 until RAY_COUNT) {
+            val angle = index * 2.0 * Math.PI / RAY_COUNT
+            val dx = cos(angle).toFloat()
+            val dy = sin(angle).toFloat()
+            var walked = 1f
+            var run = 0
+            while (walked <= reach) {
+                val x = (cx + dx * walked).roundToInt()
+                val y = (cy + dy * walked).roundToInt()
+                if (x < 0 || y < 0 || x >= cleaned.width || y >= cleaned.height) break
+                if (isWall(cleaned.get(x, y), paper)) {
+                    run++
+                    if (run >= WALL_SAMPLES) {
+                        distance[index] = (walked - run + 1).coerceAtLeast(1f)
+                        var depth = run.toFloat()
+                        var probe = walked + 1f
+                        while (depth < MAX_WALL_PX && probe < reach + MAX_WALL_PX) {
+                            val px = (cx + dx * probe).roundToInt()
+                            val py = (cy + dy * probe).roundToInt()
+                            if (px < 0 || py < 0 || px >= cleaned.width || py >= cleaned.height) break
+                            if (!isWall(cleaned.get(px, py), paper)) break
+                            depth += 1f
+                            probe += 1f
+                        }
+                        thickness[index] = depth
+                        break
+                    }
+                } else {
+                    run = 0
+                }
+                walked += 1f
+            }
+        }
+        return Walls(distance, thickness)
+    }
+
+    /**
+     * The container's outline as an axis-aligned ellipse fitted to the walls that were found.
+     *
+     * A bubble wall is smooth, so a few dozen hits describe it even when a third of the outline is
+     * gone. The fit is what the directions without a wall fall back to, and what caps directions
+     * whose hit is implausibly far: a ray that escaped through a gap lands on the artwork beyond,
+     * not on this container's own wall.
+     *
+     * Returns null when the hits do not describe an ellipse, in which case the caller interpolates
+     * between neighbours instead.
+     */
+    private fun fittedRadius(walls: FloatArray, found: List<Int>): FloatArray? {
+        if (found.size < FIT_MIN_POINTS) return null
+        val across = FloatArray(found.size) {
+            kotlin.math.abs((walls[found[it]] * cos(angle(found[it]))).toFloat())
+        }
+        val down = FloatArray(found.size) {
+            kotlin.math.abs((walls[found[it]] * sin(angle(found[it]))).toFloat())
+        }
+        across.sort()
+        down.sort()
+        val semiX = across[(across.size * FIT_QUANTILE).toInt().coerceAtMost(across.lastIndex)] / QUANTILE_COS
+        val semiY = down[(down.size * FIT_QUANTILE).toInt().coerceAtMost(down.lastIndex)] / QUANTILE_COS
+        if (semiX < 4f || semiY < 4f) return null
+        val radius = FloatArray(RAY_COUNT)
+        for (index in 0 until RAY_COUNT) {
+            val theta = angle(index)
+            val expected = (1.0 / kotlin.math.sqrt(
+                (cos(theta) / semiX).let { it * it } + (sin(theta) / semiY).let { it * it },
+            )).toFloat()
+            if (expected <= 0f) return null
+            val measured = walls[index]
+            radius[index] = if (measured > 0f) min(measured, expected * FIT_CAP) else expected
+        }
+        return radius
+    }
+
+    private fun angle(index: Int): Double = index * 2.0 * Math.PI / RAY_COUNT
+
+    /** Fills the directions that found no wall from the nearest directions that did. */
+    private fun interpolate(walls: FloatArray, found: List<Int>): FloatArray {
+        val radius = FloatArray(RAY_COUNT)
+        for (index in 0 until RAY_COUNT) {
+            if (walls[index] > 0f) {
+                radius[index] = walls[index]
+                continue
+            }
+            var before = -1
+            var after = -1
+            for (step in 1..RAY_COUNT) {
+                val candidate = ((index - step) % RAY_COUNT + RAY_COUNT) % RAY_COUNT
+                if (walls[candidate] > 0f) {
+                    before = candidate
+                    break
+                }
+            }
+            for (step in 1..RAY_COUNT) {
+                val candidate = (index + step) % RAY_COUNT
+                if (walls[candidate] > 0f) {
+                    after = candidate
+                    break
+                }
+            }
+            if (before < 0 || after < 0) {
+                radius[index] = walls[found.first()]
+                continue
+            }
+            val backSteps = ((index - before) % RAY_COUNT + RAY_COUNT) % RAY_COUNT
+            val forwardSteps = ((after - index) % RAY_COUNT + RAY_COUNT) % RAY_COUNT
+            val total = (backSteps + forwardSteps).coerceAtLeast(1)
+            val t = backSteps.toFloat() / total
+            radius[index] = walls[before] * (1f - t) + walls[after] * t
+        }
+        return radius
+    }
+
+    private fun isWall(pixel: Int, paper: Int): Boolean =
+        kotlin.math.abs(Colors.luminance(pixel) - Colors.luminance(paper)) >= WALL_CONTRAST ||
+            Colors.distance(pixel, paper) >= WALL_DISTANCE
+
+    /**
+     * Rows that belong to the body of the container rather than to its tail.
+     *
+     * A tail is a narrow run of rows hanging off one end: it is connected to the interior, so the
+     * rays reach into it, but setting text in it is useless. Cutting the rows that are much
+     * narrower than the widest one keeps the block centred on the bubble and keeps the last line
+     * from being squeezed into the point.
+     */
+    private fun bodyRows(lefts: IntArray, rights: IntArray): IntRange? {
+        if (lefts.isEmpty()) return null
+        val widths = IntArray(lefts.size) { (rights[it] - lefts[it]).coerceAtLeast(0) }
+        val widest = widths.max()
+        if (widest < 8) return null
+        val floor = max(8, (widest * BODY_SHARE).toInt())
+        var widestRow = 0
+        for (index in widths.indices) if (widths[index] > widths[widestRow]) widestRow = index
+        var top = widestRow
+        while (top > 0 && widths[top - 1] >= floor) top--
+        var bottom = widestRow
+        while (bottom < widths.lastIndex && widths[bottom + 1] >= floor) bottom++
+        if (bottom < top) return null
+        return top..bottom
+    }
+
+    /** Median filter along the rows, so a narrow protrusion on one side cannot widen a span. */
+    private fun smooth(lefts: IntArray, rights: IntArray) {
+        val originalLeft = lefts.copyOf()
+        val originalRight = rights.copyOf()
+        for (index in lefts.indices) {
+            val from = (index - SPAN_SMOOTHING).coerceAtLeast(0)
+            val to = (index + SPAN_SMOOTHING).coerceAtMost(lefts.lastIndex)
+            if (from == to) continue
+            val medianLeft = IntArray(to - from + 1) { originalLeft[from + it] }.sorted()[((to - from) / 2)]
+            val medianRight = IntArray(to - from + 1) { originalRight[from + it] }.sorted()[((to - from) / 2)]
+            if (medianRight > medianLeft) {
+                lefts[index] = medianLeft
+                rights[index] = medianRight
+            }
+        }
+    }
+
+    /** Median thickness of the walls the rays hit, which is the outline weight to keep clear of. */
+    private fun medianThickness(thickness: FloatArray): Float {
+        val hits = thickness.filter { it > 0f }.sorted()
+        if (hits.isEmpty()) return 0f
+        return hits[hits.size / 2].coerceIn(1f, MAX_WALL_PX.toFloat())
+    }
+
+    private fun interiorIsFlat(cleaned: ArgbImage, cx: Int, cy: Int, box: RectI, paper: Int): Boolean {
+        val radius = min(box.width, box.height) / 2f
+        if (radius < 4f) return false
+        val step = max(2f, radius / 6f).toInt()
+        var samples = 0
+        var varying = 0
+        var y = cy - radius.toInt()
+        while (y <= cy + radius) {
+            var x = cx - radius.toInt()
+            while (x <= cx + radius) {
+                if (x in 0 until cleaned.width && y in 0 until cleaned.height) {
+                    samples++
+                    if (Colors.distance(cleaned.get(x, y), paper) >= 46f) varying++
+                }
+                x += step
+            }
+            y += step
+        }
+        if (samples == 0) return false
+        return varying.toFloat() / samples <= 0.28f
+    }
+
+    private fun polygonBounds(px: FloatArray, py: FloatArray, cleaned: ArgbImage): RectI? {
+        var left = Float.MAX_VALUE
+        var top = Float.MAX_VALUE
+        var right = -Float.MAX_VALUE
+        var bottom = -Float.MAX_VALUE
+        for (index in px.indices) {
+            if (px[index] < left) left = px[index]
+            if (px[index] > right) right = px[index]
+            if (py[index] < top) top = py[index]
+            if (py[index] > bottom) bottom = py[index]
+        }
+        val l = floor(left).toInt().coerceIn(0, cleaned.width - 2)
+        val t = floor(top).toInt().coerceIn(0, cleaned.height - 2)
+        val r = kotlin.math.ceil(right).toInt().coerceIn(l + 1, cleaned.width)
+        val b = kotlin.math.ceil(bottom).toInt().coerceIn(t + 1, cleaned.height)
+        if (r - l < 8 || b - t < 8) return null
+        return RectI(l, t, r, b)
+    }
+
+    /** Horizontal extent of the interior on every row of [bounds]. */
+    private fun rowSpans(px: FloatArray, py: FloatArray, bounds: RectI): Pair<IntArray, IntArray>? {
+        val rows = bounds.height
+        val lefts = IntArray(rows)
+        val rights = IntArray(rows)
+        val crossings = FloatArray(px.size)
+        for (row in 0 until rows) {
+            val y = bounds.top + row + 0.5f
+            var count = 0
+            for (index in px.indices) {
+                val next = (index + 1) % px.size
+                val y1 = py[index]
+                val y2 = py[next]
+                if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) {
+                    val t = (y - y1) / (y2 - y1)
+                    crossings[count++] = px[index] + t * (px[next] - px[index])
+                }
+            }
+            if (count == 0) {
+                lefts[row] = (bounds.left + bounds.width / 2)
+                rights[row] = lefts[row]
+                continue
+            }
+            var low = Float.MAX_VALUE
+            var high = -Float.MAX_VALUE
+            for (index in 0 until count) {
+                if (crossings[index] < low) low = crossings[index]
+                if (crossings[index] > high) high = crossings[index]
+            }
+            val left = kotlin.math.ceil(low).toInt().coerceIn(bounds.left, bounds.right)
+            val right = floor(high).toInt().coerceIn(bounds.left, bounds.right)
+            lefts[row] = left
+            rights[row] = max(left, right)
+        }
+        return lefts to rights
+    }
+
+    /**
+     * Groups regions into horizontal panel bands separated by flat gutters, then orders regions
+     * top-to-bottom and left-to-right within each panel.
+     */
+    fun sortPanelReadingOrder(image: ArgbImage, regions: List<TextRegion>): List<TextRegion> {
+        if (regions.size <= 1) return regions
+        val sortedByTop = regions.sortedBy { it.box.top }
+        val panels = ArrayList<MutableList<TextRegion>>()
+        var currentPanel = mutableListOf(sortedByTop.first())
+        var panelBottom = sortedByTop.first().box.bottom
+
+        for (index in 1 until sortedByTop.size) {
+            val region = sortedByTop[index]
+            val gap = region.box.top - panelBottom
+            if (gap > 20 && hasHorizontalGutter(image, panelBottom, region.box.top)) {
+                panels += currentPanel
+                currentPanel = mutableListOf(region)
+                panelBottom = region.box.bottom
+            } else {
+                currentPanel += region
+                panelBottom = maxOf(panelBottom, region.box.bottom)
+            }
+        }
+        panels += currentPanel
+
+        val ordered = ArrayList<TextRegion>(regions.size)
+        for (panel in panels) {
+            val sorted = panel.sortedWith(
+                compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left },
+            )
+            ordered += sorted
+        }
+        return ordered.mapIndexed { index, region -> region.copy(id = index) }
+    }
+
+    private fun hasHorizontalGutter(image: ArgbImage, fromY: Int, toY: Int): Boolean {
+        val yStart = (fromY + 2).coerceIn(0, image.height - 1)
+        val yEnd = (toY - 2).coerceIn(yStart, image.height)
+        if (yEnd <= yStart) return false
+        val stepX = maxOf(4, image.width / 40)
+        val stepY = maxOf(2, (yEnd - yStart) / 6)
+        var y = yStart
+        while (y < yEnd) {
+            var minLum = 255f
+            var maxLum = 0f
+            var x = 0
+            while (x < image.width) {
+                val lum = Colors.luminance(image.get(x, y))
+                if (lum < minLum) minLum = lum
+                if (lum > maxLum) maxLum = lum
+                x += stepX
+            }
+            if (maxLum - minLum <= 12f) return true
+            y += stepY
+        }
+        return false
+    }
+}

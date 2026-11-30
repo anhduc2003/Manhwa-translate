@@ -3,13 +3,16 @@ package com.manhwatranslate.render
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
-import com.manhwatranslate.core.render.RenderStyle
+import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.TextPalette
 
 /**
  * Draws translations onto the erased page. The page is uploaded into a Bitmap once, every
@@ -35,12 +38,27 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         val style = item.style
         if (layout.lines.isEmpty()) return
 
-        val palette = paletteFor(page, layout, style)
+        val hasLineColors = item.lineTextColors.any { it != 0 }
+        val palette = RenderPalette.forBlock(
+            page,
+            layout,
+            style,
+            if (hasLineColors) 0 else item.originalTextColorArgb,
+            item.lettering,
+            item.sourceTextSizePx,
+        )
+        val turned = item.rotationDegrees
+        if (turned != 0f) {
+            // Lettering drawn along a slant is translated along the same line, not levelled out.
+            canvas.save()
+            canvas.rotate(turned, layout.box.centerX.toFloat(), layout.box.centerY.toFloat())
+        }
         paint.reset()
         paint.isAntiAlias = true
         paint.isSubpixelText = true
         paint.typeface = measurer.typefaceFor(layout.font)
         paint.textSize = layout.textSizePx
+        paint.letterSpacing = layout.font.tracking
         paint.textAlign = Paint.Align.LEFT
 
         val maxLineWidth = layout.lines.maxOfOrNull { paint.measureText(it) } ?: 0f
@@ -55,74 +73,87 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             )
         }
 
-        val strokeWidth = layout.textSizePx * style.strokeWidthFactor
+        val strokeFactor = if (item.strokeWidthFactor > 0f) item.strokeWidthFactor else style.strokeWidthFactor
+        val outlineWeight = layout.textSizePx * strokeFactor
+        // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
+        val measuredShadow = palette.shadowStyle
+        val shadowColour = if (measuredShadow != null) {
+            Color.argb(
+                255,
+                Color.red(measuredShadow.argb),
+                Color.green(measuredShadow.argb),
+                Color.blue(measuredShadow.argb),
+            )
+        } else {
+            palette.shadow
+        }
+        val shadowRadius = (measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
+            .coerceAtMost(layout.textSizePx * 0.35f)
+        val shadowDx = measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
+        val shadowDy = measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
+            val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
             val width = paint.measureText(line)
-            val left = layout.box.left + (layout.box.width - width) / 2f
+            val left = layout.leftFor(width, index)
+            val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
+            if (lineTurn != 0f) {
+                // A source line that is not level keeps its own angle inside the block.
+                canvas.save()
+                canvas.rotate(lineTurn, left + width / 2f, baseline - layout.capHeightPx / 2f)
+            }
 
-            if (style.shadowEnabled && palette.shadow != Color.TRANSPARENT) {
+            if (shadowColour != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL
-                paint.color = palette.text
-                paint.setShadowLayer(
-                    maxOf(1f, layout.textSizePx * 0.06f),
-                    layout.textSizePx * 0.03f,
-                    layout.textSizePx * 0.05f,
-                    palette.shadow,
-                )
+                paint.color = linePalette.text
+                paint.setShadowLayer(maxOf(1f, shadowRadius), shadowDx, shadowDy, shadowColour)
                 canvas.drawText(line, left, baseline, paint)
                 paint.clearShadowLayer()
             }
 
-            if (strokeWidth > 0.4f) {
+            // The line's own palette decides whether it wears a ring at all: a source with no
+            // outline, or one whose outline is a shade of its ink, is drawn as plain fill.
+            val lineStroke = if (linePalette.stroke == 0) 0f else outlineWeight * linePalette.strokeScale
+            if (lineStroke > 0.4f) {
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = strokeWidth * 2f
+                paint.strokeWidth = lineStroke * 2f
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.strokeCap = Paint.Cap.ROUND
-                paint.color = palette.stroke
+                paint.color = linePalette.stroke
                 canvas.drawText(line, left, baseline, paint)
             }
 
             paint.style = Paint.Style.FILL
-            paint.color = palette.text
+            paint.color = linePalette.text
+            paint.shader = gradientShader(linePalette, layout, left, width, baseline)
             canvas.drawText(line, left, baseline, paint)
+            paint.shader = null
+            if (lineTurn != 0f) canvas.restore()
         }
         if (fitScale < 0.999f) canvas.restore()
+        if (turned != 0f) canvas.restore()
     }
 
-    private data class Palette(val text: Int, val stroke: Int, val shadow: Int)
-
     /**
-     * Bubbles are usually white, but manhwa also uses black bubbles and dark panel captions.
-     * Reading the page under the text box keeps the translated line legible in both cases.
+     * The source's measured gradient, mapped onto this line by the shared helper in core so the
+     * Android canvas and the demo harness draw the same thing.
      */
-    private fun paletteFor(page: ArgbImage, layout: TextLayout, style: RenderStyle): Palette {
-        if (!style.autoContrast) {
-            return Palette(style.textColor, style.strokeColor, style.shadowColor)
-        }
-        var sum = 0f
-        var count = 0
-        val step = maxOf(1, minOf(page.width, page.height) / 400)
-        var y = layout.box.top.coerceAtLeast(0)
-        while (y < layout.box.bottom && y < page.height) {
-            var x = layout.box.left.coerceAtLeast(0)
-            while (x < layout.box.right && x < page.width) {
-                sum += Colors.luminance(page.get(x, y))
-                count++
-                x += step
-            }
-            y += step
-        }
-        val mean = if (count == 0) 255f else sum / count
-        return if (mean < 118f) {
-            Palette(0xFFF6F6F6.toInt(), 0xE6000000.toInt(), 0x66000000)
-        } else {
-            Palette(
-                style.textColor,
-                if (Colors.isDark(style.textColor)) 0xFFFFFFFF.toInt() else 0xFF080808.toInt(),
-                0x55000000,
-            )
-        }
+    private fun gradientShader(
+        palette: TextPalette,
+        layout: TextLayout,
+        left: Float,
+        width: Float,
+        baseline: Float,
+    ): Shader? {
+        val gradient = palette.gradient ?: return null
+        if (gradient.stops.size < 2) return null
+        val axis = LetteringStyler.gradientAxis(gradient, layout, left, width, baseline)
+        if (axis.lengthSquared < 0.5f) return null
+        val colors = gradient.stops.map { it.argb }.toIntArray()
+        val positions = gradient.stops.map { it.position.coerceIn(0f, 1f) }.toFloatArray()
+        return runCatching {
+            LinearGradient(axis.x0, axis.y0, axis.x1, axis.y1, colors, positions, Shader.TileMode.CLAMP)
+        }.getOrNull()
     }
 }

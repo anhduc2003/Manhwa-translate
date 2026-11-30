@@ -68,4 +68,45 @@ class RegionGrouperTest {
         assertTrue(grouped.size <= 2, "expected the lines to join, got ${grouped.size}")
         assertEquals("MOT HAI BA BON", grouped.first().text)
     }
+
+    @Test
+    fun `tight detector boxes whose own ink reaches into the gap still join`() {
+        val image = whitePage()
+        // The rows hugging each box are the lines' own ink: the descenders and the soft edge below
+        // the upper line, the tips of the lower line's ascenders. A hand-drawn box leaves margin
+        // enough for that to look like an empty gap; a detector's tight box does not, and on a real
+        // page that kept every line of a bubble a separate block.
+        for (y in 130..133) for (x in 80 until 300 step 4) image.set(x, y, Colors.opaque(60, 60, 60))
+        for (y in 141..144) for (x in 60 until 320 step 4) image.set(x, y, Colors.opaque(60, 60, 60))
+        val upper = block(RectI(80, 100, 300, 130), "WITH THIS SORT")
+        val lower = block(RectI(60, 145, 320, 175), "OF EXPRESSION ON")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(1, grouped.size, "two lines of one bubble were left as separate blocks")
+        assertEquals("WITH THIS SORT OF EXPRESSION ON", grouped.first().text)
+    }
+
+    @Test
+    fun `a bubble edge between two tight boxes still keeps them apart`() {
+        val image = whitePage()
+        for (y in 130..133) for (x in 80 until 300 step 4) image.set(x, y, Colors.opaque(60, 60, 60))
+        for (y in 137..140) for (x in 60 until 320) image.set(x, y, Colors.opaque(20, 20, 20))
+        for (y in 141..144) for (x in 60 until 320 step 4) image.set(x, y, Colors.opaque(60, 60, 60))
+        val upper = block(RectI(80, 100, 300, 130), "WITH THIS SORT")
+        val lower = block(RectI(60, 145, 320, 175), "OF EXPRESSION ON")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(2, grouped.size, "a bubble wall in the gap was ignored")
+    }
+
+    @Test
+    fun `slanted and level bubbles next to each other stay apart`() {
+        val image = whitePage()
+        val slanted = block(RectI(60, 100, 220, 150), "THEN FASTER...").copy(rotationDegrees = -20f)
+        val level = block(RectI(100, 165, 320, 220), "I HAVE TO CLOSE THE DISTANCE")
+        val grouped = RegionGrouper.group(image, listOf(slanted, level))
+        assertEquals(2, grouped.size, "slanted bubble must not merge with level bubble")
+    }
 }

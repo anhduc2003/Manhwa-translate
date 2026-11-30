@@ -7,10 +7,13 @@ import androidx.lifecycle.viewModelScope
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
+import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
@@ -37,6 +40,8 @@ data class EditorUiState(
     val busy: Boolean = false,
     val busyLabel: String = "",
     val message: String? = null,
+    /** The face the current settings put on the page, named in the header. */
+    val faceLabel: String = "",
 )
 
 sealed interface EditorEvent {
@@ -81,12 +86,13 @@ class EditorViewModel(
             loaded.onSuccess { cleanedImage ->
                 cleaned = cleanedImage
                 val result = composeResult(page, cleanedImage)
-                composed = result
+                composed = result.image
                 _state.value = _state.value.copy(
                     loading = false,
                     page = page,
+                    faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
                     groupPages = container.projectStore.groupOf(page.groupId),
-                    image = result.toImageBitmap(),
+                    image = result.image.toImageBitmap(),
                     imageVersion = _state.value.imageVersion + 1,
                     showOriginal = false,
                 )
@@ -99,8 +105,8 @@ class EditorViewModel(
         }
     }
 
-    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): ArgbImage =
-        container.engine.recompose(
+    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): TranslationPipeline.PageRender =
+        container.engine.render(
             cleaned = cleanedImage,
             regions = page.regions,
             translations = page.translations,
@@ -201,13 +207,64 @@ class EditorViewModel(
         }
     }
 
+    fun readArea(area: RectI) {
+        val page = _state.value.page ?: return
+        val cleanedImage = cleaned ?: return
+        viewModelScope.launch {
+            val original = sourceImage(page)
+            if (original == null) {
+                _state.value = _state.value.copy(message = "Không mở được ảnh gốc")
+                return@launch
+            }
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc vùng")
+            val reading = try {
+                withContext(Dispatchers.Default) { container.engine.readArea(original, area, settings) }
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(busy = false, message = error.message ?: "Đọc vùng thất bại")
+                return@launch
+            }
+            val fresh = reading.regions.filterNot { region ->
+                page.regions.any { existing -> overlapShare(region.box, existing.box) > 0.5f }
+            }
+            if (fresh.isEmpty()) {
+                _state.value = _state.value.copy(busy = false, message = "Không thấy chữ mới trong vùng này")
+                return@launch
+            }
+            val firstId = (page.regions.maxOfOrNull { it.id } ?: -1) + 1
+            val idMap = fresh.mapIndexed { index, region -> region.id to firstId + index }.toMap()
+            val merged = cleanedImage.copy()
+            for (y in 0 until reading.cleaned.height) {
+                for (x in 0 until reading.cleaned.width) {
+                    merged.set(reading.rect.left + x, reading.rect.top + y, reading.cleaned.get(x, y))
+                }
+            }
+            cleaned = merged
+            renderAndPersist(
+                page.copy(
+                    regions = page.regions + fresh.map { it.copy(id = idMap.getValue(it.id)) },
+                    translations = page.translations + reading.translations
+                        .filter { it.regionId in idMap }
+                        .map { it.copy(regionId = idMap.getValue(it.regionId)) },
+                    edited = true,
+                ),
+                label = "Đang vẽ lại",
+            )
+        }
+    }
+
+    private fun overlapShare(region: RectI, existing: RectI): Float {
+        val shared = region.intersection(existing)?.area ?: 0L
+        return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
+    }
+
     private fun renderAndPersist(page: SavedPage, label: String) {
         val cleanedImage = cleaned ?: return
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = label)
-            val composedImage = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.Default) {
                 composeResult(page, cleanedImage)
             }
+            val composedImage = result.image
             composed = composedImage
             withContext(Dispatchers.IO) {
                 container.projectStore.updatePage(page, composedImage)
@@ -220,6 +277,7 @@ class EditorViewModel(
             _state.value = _state.value.copy(
                 busy = false,
                 page = page,
+                faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
                 image = display,
                 imageVersion = _state.value.imageVersion + 1,
                 message = null,

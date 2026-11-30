@@ -1,0 +1,222 @@
+package com.manhwatranslate.core.translate
+
+import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.TranslationLanguage
+import com.manhwatranslate.core.model.TranslationTuning
+
+/**
+ * Post-localization & glossary layer designed primarily to upgrade on-device Seq2Seq outputs
+ * (`NLLB-200`, `VinAI`, `EnViT5`, `OPUS-MT`) from stiff formal prose into natural Vietnamese
+ * manhwa/manga/webtoon scanlation dialogue while preserving original meaning and structure.
+ */
+object ComicStyleLocalizer {
+
+    private val MULTI_SPACE = Regex("""\s{2,}""")
+    private val SPACE_BEFORE_PUNCT = Regex("""\s+([!?.,:;]+)""")
+
+    private val CALQUE_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
+        viPhrase("bạn có ổn không", suffix = """\?""") to "ổn chứ?",
+        viPhrase("bạn ổn chứ", suffix = """\?""") to "ổn không đấy?",
+        viPhrase("có chuyện gì vậy", suffix = """\?""") to "chuyện gì thế?",
+        viPhrase("bạn đang làm gì vậy", suffix = """\?""") to "đang làm gì đấy?",
+        viPhrase("đang làm cái quái gì vậy") to "đang làm cái quái gì thế",
+        viPhrase("cái quái gì vậy") to "cái quái gì thế",
+        viPhrase("thật vậy sao", suffix = """\?""") to "thật hả?",
+        viPhrase("thật không vậy", suffix = """\?""") to "thật hả?",
+        viPhrase("tôi xin lỗi") to "xin lỗi nhé",
+        viPhrase("cảm ơn bạn rất nhiều") to "cảm ơn nhiều nhé",
+        viPhrase("cảm ơn bạn") to "cảm ơn nhé",
+        viPhrase("tôi hiểu rồi") to "hiểu rồi",
+        viPhrase("tôi không biết nữa") to "chịu thôi",
+        viPhrase("ừ, tôi sẽ") to "ừ, biết rồi",
+        viPhrase("vâng, tôi sẽ") to "vâng, tôi hiểu rồi",
+        viPhrase("hãy cẩn thận") to "cẩn thận đấy",
+        viPhrase("hãy đi thôi") to "đi thôi",
+        viPhrase("hãy để tôi") to "để tôi",
+        viPhrase("đừng lo lắng") to "đừng lo",
+        viPhrase("bạn của tôi") to "bạn tôi",
+        viPhrase("mẹ của tôi") to "mẹ tôi",
+        viPhrase("bố của tôi") to "bố tôi",
+        viPhrase("anh trai của tôi") to "anh tôi",
+        viPhrase("em gái của tôi") to "em gái tôi",
+        viPhrase("tay của tôi") to "tay tôi",
+        viPhrase("mắt của tôi") to "mắt tôi",
+        viPhrase("nhà của tôi") to "nhà tôi",
+        viPhrase("một cách nhanh chóng") to "nhanh lên",
+        viPhrase("một cách cẩn thận") to "cẩn thận",
+        viPhrase("một cách nghiêm túc") to "nghiêm túc đấy",
+        viPhrase("một cách dễ dàng") to "dễ dàng",
+        viPhrase("những điều này") to "mấy chuyện này",
+        viPhrase("những thứ này") to "mấy thứ này",
+        viPhrase("những người này") to "bọn họ",
+    )
+
+    // Avoid turning noun compounds ("bạn bè", "bạn thân", "bạn học", "bạn gái") into pronouns.
+    private val SECOND_PERSON_BAN = Regex(
+        """(?<![\p{L}\p{N}])bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ))(?![\p{L}\p{N}])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SECOND_PERSON_CAU_OR_BAN = Regex(
+        """(?<![\p{L}\p{N}])(?:cậu|bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ)))(?![\p{L}\p{N}])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FIRST_PERSON_TOI = Regex(
+        """(?<![\p{L}\p{N}])tôi(?!\s+luyện)(?![\p{L}\p{N}])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FIRST_PERSON_CHUNG_TOI = Regex(
+        """(?<![\p{L}\p{N}])chúng\s+tôi(?![\p{L}\p{N}])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val SOURCE_PROFANITY_STRONG = Regex(
+        """(?i)\b(fuck(?:ing|ed|er|ers)?|motherfucker|shit+|bullshit|asshole|bitch(?:es)?|bastard|son of a bitch|stfu|wtf|dickhead|dumbass|cunt)\b|씨발|시발|개새끼|병신|씹""",
+    )
+    private val SOURCE_PROFANITY_MILD = Regex(
+        """(?i)\b(damn(?:it)?|goddamn|hell|crap|screw you|idiot|moron|shut up)\b|젠장|미친|くそ|クソ|てめえ""",
+    )
+
+    private val SOFTENED_SWEARS: List<Pair<Regex, String>> = listOf(
+        viPhrase("ôi trời ơi") to "mẹ kiếp",
+        viPhrase("chúa ơi") to "đệt",
+        viPhrase("khốn nạn thật") to "đệt mợ",
+        viPhrase("khốn nạn") to "khốn kiếp",
+        viPhrase("kẻ khốn") to "thằng khốn",
+        viPhrase("cái quái gì") to "cái đéo gì",
+        viPhrase("im mồm") to "câm mẹ mồm vào",
+        viPhrase("câm miệng") to "câm mẹ mồm vào",
+        viPhrase("đồ ngốc") to "đồ ngu",
+        viPhrase("đi chết đi") to "cút mẹ mày đi",
+    )
+
+    private fun viPhrase(phrase: String, suffix: String = ""): Regex {
+        val boundaryEnd = if (suffix.isEmpty()) """(?![\p{L}\p{N}])""" else suffix
+        return Regex("""(?<![\p{L}\p{N}])$phrase$boundaryEnd""", RegexOption.IGNORE_CASE)
+    }
+
+    fun localize(
+        translated: String,
+        source: String,
+        target: TranslationLanguage,
+        tuning: TranslationTuning,
+    ): String {
+        var out = applyGlossary(translated, tuning.glossaryRules).trim()
+        if (out.isEmpty()) return out
+        if (target != TranslationLanguage.VIETNAMESE) return out
+
+        if (tuning.comicStyle != ComicTranslationStyle.LITERAL) {
+            out = applyCalqueFixes(out)
+            out = applyPronouns(out, tuning.comicStyle)
+            out = polishVietnameseSpacing(out, source)
+        }
+
+        if (tuning.uncensored) {
+            out = applyUncensoredSharpness(out, source)
+        }
+
+        return out.replace(MULTI_SPACE, " ").trim()
+    }
+
+    /** Parses user glossary lines (`source = target`, `source -> target`, `source => target`) and applies exact replacements. */
+    fun applyGlossary(text: String, rulesText: String): String {
+        if (rulesText.isBlank() || text.isBlank()) return text
+        var result = text
+        for (rawLine in rulesText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val sepIndex = when {
+                "=>" in line -> line.indexOf("=>") to 2
+                "->" in line -> line.indexOf("->") to 2
+                "=" in line -> line.indexOf("=") to 1
+                else -> null
+            } ?: continue
+            val key = line.substring(0, sepIndex.first).trim()
+            val replacement = line.substring(sepIndex.first + sepIndex.second).trim()
+            if (key.isEmpty()) continue
+            val escaped = Regex.escape(key)
+            val pattern = Regex("""(?<![\p{L}\p{N}])$escaped(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
+            result = pattern.replace(result, Regex.escapeReplacement(replacement))
+        }
+        return result
+    }
+
+    private fun applyCalqueFixes(text: String): String {
+        var out = text
+        for ((pattern, replacement) in CALQUE_REPLACEMENTS) {
+            out = pattern.replace(out) { match -> preserveCase(match.value, replacement) }
+        }
+        return out
+    }
+
+    private fun applyPronouns(text: String, style: ComicTranslationStyle): String = when (style) {
+        ComicTranslationStyle.NATURAL_CASUAL -> {
+            SECOND_PERSON_BAN.replace(text) { match -> preserveCase(match.value, "cậu") }
+        }
+        ComicTranslationStyle.ACTION_RAW -> {
+            var out = FIRST_PERSON_CHUNG_TOI.replace(text) { match -> preserveCase(match.value, "bọn tao") }
+            out = FIRST_PERSON_TOI.replace(out) { match -> preserveCase(match.value, "tao") }
+            out = SECOND_PERSON_CAU_OR_BAN.replace(out) { match -> preserveCase(match.value, "mày") }
+            out.replace(Regex("""\bxin lỗi nhé\b""", RegexOption.IGNORE_CASE)) { m -> preserveCase(m.value, "xin lỗi") }
+        }
+        ComicTranslationStyle.FANTASY_XIANXIA -> {
+            var out = FIRST_PERSON_CHUNG_TOI.replace(text) { match -> preserveCase(match.value, "chúng ta") }
+            out = FIRST_PERSON_TOI.replace(out) { match -> preserveCase(match.value, "ta") }
+            out = SECOND_PERSON_CAU_OR_BAN.replace(out) { match -> preserveCase(match.value, "ngươi") }
+            out.replace(Regex("""\banh ta\b""", RegexOption.IGNORE_CASE)) { m -> preserveCase(m.value, "hắn") }
+        }
+        ComicTranslationStyle.ROMANCE -> {
+            var out = FIRST_PERSON_CHUNG_TOI.replace(text) { match -> preserveCase(match.value, "chúng ta") }
+            out = FIRST_PERSON_TOI.replace(out) { match -> preserveCase(match.value, "em") }
+            SECOND_PERSON_CAU_OR_BAN.replace(out) { match -> preserveCase(match.value, "anh") }
+        }
+        ComicTranslationStyle.LITERAL -> text
+    }
+
+    private fun polishVietnameseSpacing(text: String, source: String): String {
+        var out = text.replace(SPACE_BEFORE_PUNCT, "$1")
+        val trimmedSource = source.trim()
+        if (!trimmedSource.endsWith(",") && out.endsWith(",")) {
+            out = out.dropLast(1).trimEnd()
+        }
+        // Preserve comic emphasis "?!" if the source ended with "?!" or "!?" and translator flattened it to "?"
+        if ((trimmedSource.endsWith("?!") || trimmedSource.endsWith("!?")) &&
+            out.endsWith("?") && !out.endsWith("?!")
+        ) {
+            out = out.dropLast(1) + "?!"
+        }
+        return capitalizeSentenceStart(out)
+    }
+
+    private fun applyUncensoredSharpness(text: String, source: String): String {
+        val strong = SOURCE_PROFANITY_STRONG.containsMatchIn(source)
+        val mild = strong || SOURCE_PROFANITY_MILD.containsMatchIn(source)
+        if (!mild) return text
+        var out = text
+        for ((pattern, rawReplacement) in SOFTENED_SWEARS) {
+            if (!strong && rawReplacement == "cái đéo gì") continue
+            out = pattern.replace(out) { match -> preserveCase(match.value, rawReplacement) }
+        }
+        return out
+    }
+
+    private fun preserveCase(matched: String, replacement: String): String {
+        if (matched.isEmpty() || replacement.isEmpty()) return replacement
+        return when {
+            matched.all { !it.isLetter() || it.isUpperCase() } && matched.count { it.isLetter() } >= 2 ->
+                replacement.uppercase()
+            matched.firstOrNull { it.isLetter() }?.isUpperCase() == true ->
+                replacement.replaceFirstChar { it.uppercaseChar() }
+            else -> replacement
+        }
+    }
+
+    private fun capitalizeSentenceStart(text: String): String {
+        val chars = text.toCharArray()
+        val idx = chars.indexOfFirst { it.isLetter() }
+        if (idx in 0..2 && chars[idx].isLowerCase()) {
+            chars[idx] = chars[idx].uppercaseChar()
+            return String(chars)
+        }
+        return text
+    }
+}

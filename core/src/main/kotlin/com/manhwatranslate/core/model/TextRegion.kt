@@ -2,6 +2,7 @@ package com.manhwatranslate.core.model
 
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.layout.FontSpec
+import com.manhwatranslate.core.layout.LetteringStyle
 import kotlinx.serialization.Serializable
 
 /** A single recognized text line inside a region. */
@@ -9,6 +10,7 @@ import kotlinx.serialization.Serializable
 data class TextLine(
     val box: RectI,
     val text: String,
+    val originalTextColorArgb: Int = 0,
 )
 
 /** A detected block of text (a speech bubble, a caption box, a sound effect). */
@@ -21,10 +23,52 @@ data class TextRegion(
     val script: SourceScript = SourceScript.AUTO,
     val confidence: Float? = null,
     val font: FontSpec = FontSpec.Default,
+    /**
+     * Size the original lettering was measured at, in pixels. The translation aims for this size
+     * instead of filling the bubble, so a whispered line stays small and a shout stays large.
+     */
+    val originalTextSizePx: Float = 0f,
+    /**
+     * How far the lettering is turned on the page, in degrees clockwise. Lettering drawn at an
+     * angle is invisible to an OCR pass that expects a level line, so the page is read again at a
+     * few angles and the ones that come back carry the angle they were found at.
+     */
+    val rotationDegrees: Float = 0f,
+    /**
+     * Width and height of the lettering before it was levelled. A turned line needs a box sized
+     * for the line itself rather than its inflated axis-aligned bounding box. Zero means level.
+     */
+    val uprightWidthPx: Int = 0,
+    val uprightHeightPx: Int = 0,
+    /** Measured ink colour of the original lettering (0 when unknown). */
+    val originalTextColorArgb: Int = 0,
+    /**
+     * Outline weight, as a share of the drawn text size, measured from how thick the original
+     * strokes were. Zero means the caller keeps its own setting.
+     */
+    val strokeWidthFactor: Float = 0f,
+    /**
+     * How the original lettering was drawn — fill colour, gradient, outline ring and drop shadow —
+     * measured from the artwork. Null when the page did not say.
+     */
+    val lettering: LetteringStyle? = null,
+    /**
+     * Rotation each line adds to the block, in degrees, measured from that line's own ink. A
+     * curved shout or a slanted caption keeps the shape of its source lines this way.
+     */
+    val lineAnglesDegrees: List<Float> = emptyList(),
 ) {
     val lineBoxes: List<RectI> get() = lines.map { it.box }
     val isBlank: Boolean get() = text.isBlank()
     val letterCount: Int get() = text.count { it.isLetterOrDigit() }
+
+    /** The box the translation is laid out in, with the page tilt undone. */
+    fun uprightBox(): RectI {
+        if (rotationDegrees == 0f || uprightWidthPx <= 0 || uprightHeightPx <= 0) return box
+        val left = box.centerX - uprightWidthPx / 2
+        val top = box.centerY - uprightHeightPx / 2
+        return RectI(left, top, left + uprightWidthPx, top + uprightHeightPx)
+    }
 
     fun withId(newId: Int): TextRegion = copy(id = newId)
 
@@ -32,6 +76,9 @@ data class TextRegion(
         box = box.translated(dx, dy),
         lines = lines.map { it.copy(box = it.box.translated(dx, dy)) },
     )
+
+    /** Rotation for one line of the block: its own measured angle, or none when it is level. */
+    fun lineRotation(lineIndex: Int): Float = lineAnglesDegrees.getOrNull(lineIndex) ?: 0f
 }
 
 @Serializable
@@ -57,6 +104,11 @@ data class PageProcessingResult(
     val skipped: List<TextRegion> = emptyList(),
     val warnings: List<String> = emptyList(),
     val elapsedMillis: Long = 0L,
+    /**
+     * Page paper each region's mask still covers, by region id: page the fill is about to paint with
+     * the region's paper. Empty means every region's mask was free of page.
+     */
+    val pagePixelsInMask: Map<Int, Int> = emptyMap(),
 )
 
 enum class PipelineStage {

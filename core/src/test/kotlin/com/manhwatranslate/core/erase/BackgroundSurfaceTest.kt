@@ -66,6 +66,23 @@ class BackgroundSurfaceTest {
         val surface = requireNotNull(BackgroundSurface.fit(image.pixels, width, height, used, sampleStep = 1))
         assertEquals(250f, surface.redAt(30, 20), 2f)
     }
+
+    @Test
+    fun `two-pass fit resists contrasting border outliers`() {
+        val width = 100
+        val height = 80
+        val image = ArgbImage.filled(width, height, Colors.opaque(252, 252, 252))
+        // Simulate an unmasked dark border strip along the left edge of the crop.
+        for (y in 0 until height) {
+            for (x in 0 until 8) image.set(x, y, Colors.opaque(18, 18, 20))
+        }
+        val used = ByteArray(width * height)
+        val surface = requireNotNull(BackgroundSurface.fit(image.pixels, width, height, used))
+        assertTrue(
+            surface.redAt(50, 40) > 246f,
+            "border outlier pulled surface down to ${surface.redAt(50, 40)}",
+        )
+    }
 }
 
 class InkAnalyzerTest {

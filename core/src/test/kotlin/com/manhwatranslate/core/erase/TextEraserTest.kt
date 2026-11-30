@@ -44,6 +44,24 @@ class TextEraserTest {
     }
 
     @Test
+    fun `solid mode leaves no faint silhouette of the letters on flat paper`() {
+        val image = ArgbImage.filled(200, 120, Colors.opaque(255, 255, 255))
+        for (y in 34 until 82) {
+            for (x in 24 until 176) image.set(x, y, Colors.opaque(253, 253, 253))
+        }
+        for (y in 40 until 76) {
+            for (x in 30 until 170) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        val mask = requireNotNull(builder.build(image, region()))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
+        for (y in 38 until 78) {
+            for (x in 28 until 172) {
+                assertEquals(Colors.opaque(255, 255, 255), image.get(x, y), "pixel ($x,$y) is off paper")
+            }
+        }
+    }
+
+    @Test
     fun `auto mode chooses solid for flat bubbles`() {
         val image = bubblePage()
         val mask = requireNotNull(builder.build(image, region()))
@@ -88,6 +106,43 @@ class TextEraserTest {
         assertTrue(kotlin.math.abs(right - expectedRight) < 20, "right fill $right vs $expectedRight")
     }
 
+    private fun gradientPage(): ArgbImage {
+        val image = ArgbImage(240, 120, IntArray(240 * 120) { index ->
+            val x = index % 240
+            val shade = 100 + x * 60 / 240
+            Colors.opaque(shade, shade, shade)
+        })
+        for (y in 40 until 76) {
+            for (x in 60 until 180) {
+                image.set(x, y, Colors.opaque(20, 20, 20))
+            }
+        }
+        return image
+    }
+
+    @Test
+    fun `matching the background carries the bubble's gradient through the fill`() {
+        val image = gradientPage()
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 39, 182, 77))))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID, matchBackground = true)).erase(image, mask)
+
+        val left = Colors.red(image.get(80, 58))
+        val right = Colors.red(image.get(160, 58))
+        assertTrue(right > left + 12, "the fill flattened the bubble's own gradient: $left -> $right")
+    }
+
+    @Test
+    fun `without background matching the fill is the region's one flat colour`() {
+        val image = gradientPage()
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 39, 182, 77))))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID, matchBackground = false)).erase(image, mask)
+
+        val left = image.get(80, 58)
+        val right = image.get(160, 58)
+        assertEquals(left, right, "a fill that does not match the bubble paints one colour")
+        assertEquals(mask.backgroundArgb, left, "and that colour is the paper measured for the region")
+    }
+
     @Test
     fun `erasing outside the mask never happens`() {
         val image = bubblePage()
@@ -96,5 +151,94 @@ class TextEraserTest {
         image.set(2, 2, untouched)
         TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
         assertEquals(untouched, image.get(2, 2))
+    }
+
+    @Test
+    fun `solid mode leaves no ghost silhouette even when crop crosses contrasting margin`() {
+        val image = ArgbImage.filled(240, 140, Colors.opaque(220, 220, 226))
+        // Pure white bubble in the centre; text inside sits close to the border.
+        for (y in 20 until 120) {
+            for (x in 30 until 210) image.set(x, y, Colors.opaque(255, 255, 255))
+        }
+        for (y in 52 until 84) {
+            for (x in 50 until 190) image.set(x, y, Colors.opaque(16, 16, 16))
+        }
+        val box = RectI(48, 50, 192, 86)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
+        val center = image.get(120, 68)
+        assertTrue(
+            Colors.distance(center, Colors.opaque(255, 255, 255)) <= 3f,
+            "ghost silhouette remained at center: r=${Colors.red(center)} g=${Colors.green(center)} b=${Colors.blue(center)}",
+        )
+    }
+
+    @Test
+    fun `auto mode switches to diffusion on a sharp split background`() {
+        val image = ArgbImage(240, 140, IntArray(240 * 140) { index ->
+            val x = index % 240
+            if (x < 120) Colors.opaque(248, 248, 248) else Colors.opaque(70, 75, 85)
+        })
+        for (y in 52 until 84) {
+            for (x in 70 until 170) image.set(x, y, Colors.opaque(180, 40, 40))
+        }
+        val box = RectI(68, 50, 172, 86)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+        assertEquals(EraseMode.DIFFUSION, stats.mode)
+        assertTrue(Colors.luminance(image.get(90, 68)) > 200f, "light half became dark")
+        assertTrue(Colors.luminance(image.get(150, 68)) < 120f, "dark half became light")
+    }
+
+    @Test
+    fun `fuzzy dark rim around a tight white thought bubble is preserved`() {
+        val image = ArgbImage.filled(240, 140, Colors.opaque(255, 255, 255))
+        // Thick fuzzy dark rim surrounding a white oval interior.
+        for (y in 20 until 120) {
+            for (x in 30 until 210) {
+                val dx = (x - 120) / 86f
+                val dy = (y - 70) / 46f
+                val r = dx * dx + dy * dy
+                if (r in 0.78f..1.05f) image.set(x, y, Colors.opaque(18, 18, 20))
+            }
+        }
+        // Black lettering inside the tight white interior.
+        val textBox = RectI(75, 55, 165, 85)
+        for (y in 60 until 80) {
+            for (x in 80 until 160) image.set(x, y, Colors.opaque(14, 14, 14))
+        }
+        val mask = requireNotNull(builder.build(image, region(textBox)))
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+        assertTrue(Colors.luminance(image.get(120, 70)) > 230f, "lettering inside oval was not erased")
+        assertTrue(Colors.luminance(image.get(36, 70)) < 50f, "fuzzy left rim was eaten away")
+        assertTrue(Colors.luminance(image.get(204, 70)) < 50f, "fuzzy right rim was eaten away")
+    }
+
+    @Test
+    fun `model mode applies neural filler when output agrees with paper colour`() {
+        val image = ArgbImage.filled(200, 120, Colors.opaque(220, 210, 200))
+        for (y in 45 until 75) {
+            for (x in 60 until 140) image.set(x, y, Colors.opaque(15, 15, 15))
+        }
+        val mask = requireNotNull(builder.build(image, region(RectI(58, 44, 142, 76))))
+        val filler = object : BackgroundFiller {
+            override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage =
+                ArgbImage.filled(crop.width, crop.height, Colors.opaque(221, 211, 201))
+        }
+        val stats = TextEraser(EraseOptions(mode = EraseMode.MODEL), filler = filler).erase(image, mask)
+        assertEquals(EraseMode.MODEL, stats.mode)
+        assertTrue(Colors.distance(image.get(100, 60), Colors.opaque(221, 211, 201)) < 8f)
+    }
+
+    @Test
+    fun `model mode falls back cleanly when neural filler returns null`() {
+        val image = bubblePage()
+        val mask = requireNotNull(builder.build(image, region()))
+        val failingFiller = object : BackgroundFiller {
+            override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage? = null
+        }
+        val stats = TextEraser(EraseOptions(mode = EraseMode.MODEL), filler = failingFiller).erase(image, mask)
+        assertEquals(EraseMode.SOLID, stats.mode)
+        assertTrue(Colors.luminance(image.get(100, 58)) > 220f)
     }
 }

@@ -46,17 +46,23 @@ object SfxFilter {
             reasons += "chữ lớn"
         }
 
-        val surround = surroundVariance(image, region)
+        val surround = surroundStats(image, region)
         when {
-            surround > 52f -> {
+            surround.dominantShare >= 0.58f -> {
+                // Mostly uniform bubble paper or UI panel around the text even if spiky outlines
+                // or glowing borders cross part of the band.
+                score -= 2
+                reasons += "nền quanh chữ đồng nhất (bong bóng/khung)"
+            }
+            surround.stdDev > 52f -> {
                 score += 2
                 reasons += "vùng quanh là hình vẽ, không phải bong bóng"
             }
-            surround > 26f -> {
+            surround.stdDev > 26f -> {
                 score += 1
                 reasons += "nền quanh chữ có hình"
             }
-            surround < 8f -> {
+            surround.stdDev < 8f -> {
                 score -= 2
                 reasons += "nền quanh chữ trơn đều (bong bóng)"
             }
@@ -77,7 +83,14 @@ object SfxFilter {
             reasons += "một từ đơn"
         }
 
+        // A sound effect is one shout: "BAM", "CRASH". Two words with a sentence shape are
+        // dialogue even when the letters are large and the bubble is drawn on the artwork, which
+        // is exactly what a spiky speech balloon looks like from the outside.
         val words = region.text.split(' ').count { word -> word.any { it.isLetter() } }
+        if (words >= 2 && letters >= 8) {
+            reasons += "câu thoại, không phải hiệu ứng"
+            return SfxAnalysis(false, 0, reasons)
+        }
         if (words >= 3 && letters >= 12) {
             reasons += "câu thoại, không phải hiệu ứng"
             return SfxAnalysis(false, 0, reasons)
@@ -85,27 +98,40 @@ object SfxFilter {
         return SfxAnalysis(score >= sensitivity.threshold, score, reasons)
     }
 
-    /** Standard deviation of luminance in a band just outside the text box. */
-    private fun surroundVariance(image: ArgbImage, region: TextRegion): Float {
-        val band = (region.box.width / 20).coerceIn(6, 28)
-        val outer = region.box.expanded(band).clamped(image.width, image.height) ?: return 0f
+    private data class SurroundStats(val stdDev: Float, val dominantShare: Float)
+
+    /** Standard deviation and dominant-paper coverage in a band just outside the text box. */
+    private fun surroundStats(image: ArgbImage, region: TextRegion): SurroundStats {
+        val band = (region.box.width / 40).coerceIn(4, 10)
+        val outer = region.box.expanded(band).clamped(image.width, image.height) ?: return SurroundStats(0f, 1f)
         val inner = region.box.expanded(-1)
         var sum = 0.0
         var sumSquares = 0.0
         var count = 0
+        val counts = HashMap<Int, Int>()
         val step = 2
         for (y in outer.top until outer.bottom step step) {
             for (x in outer.left until outer.right step step) {
                 if (inner.width > 0 && inner.height > 0 && inner.contains(x, y)) continue
-                val luminance = Colors.luminance(image.get(x, y)).toDouble()
+                val pixel = image.get(x, y)
+                val luminance = Colors.luminance(pixel).toDouble()
                 sum += luminance
                 sumSquares += luminance * luminance
+                // Coarse 4-bit quantization (16 levels per channel) groups clean paper/panel tones
+                // while separating spikes and busy artwork.
+                val key = ((Colors.red(pixel) shr 4) shl 8) or
+                    ((Colors.green(pixel) shr 4) shl 4) or
+                    (Colors.blue(pixel) shr 4)
+                counts[key] = (counts[key] ?: 0) + 1
                 count++
             }
         }
-        if (count < 24) return 0f
+        if (count < 24) return SurroundStats(0f, 1f)
         val mean = sum / count
         val variance = sumSquares / count - mean * mean
-        return if (variance <= 0.0) 0f else kotlin.math.sqrt(variance).toFloat()
+        val stdDev = if (variance <= 0.0) 0f else kotlin.math.sqrt(variance).toFloat()
+        val maxBucket = counts.values.maxOrNull() ?: 0
+        val dominantShare = maxBucket.toFloat() / count.toFloat()
+        return SurroundStats(stdDev, dominantShare)
     }
 }

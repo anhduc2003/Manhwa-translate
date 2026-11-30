@@ -5,11 +5,16 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.manhwatranslate.core.layout.FontMode
+import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.DownloadProgress
 import com.manhwatranslate.translate.FreeProviders
+import com.manhwatranslate.translate.ModelDownloadState
+import com.manhwatranslate.translate.ModelDownloader
+import com.manhwatranslate.translate.OnnxNmtModelStore
+import com.manhwatranslate.vision.OnnxOcrModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +28,17 @@ data class SettingsUiState(
     val downloadProgress: DownloadProgress = DownloadProgress(),
     /** Bytes of the model URL already on disk from an earlier, interrupted attempt. */
     val partialModelBytes: Long = 0L,
+    /** Why the saved link cannot be downloaded, or null when it looks like a .gguf file. */
+    val modelUrlProblem: String? = null,
+    val installedOnnxPacks: Set<String> = emptySet(),
+    val downloadingOnnxPackId: String? = null,
+    val onnxDownloadStage: String = "",
+    val onnxDownloadProgress: DownloadProgress = DownloadProgress(),
+    val installedOnnxNmtPacks: Set<String> = emptySet(),
+    val downloadingOnnxNmtPackId: String? = null,
+    val onnxNmtDownloadStage: String = "",
+    val onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
+    val hardwareStatus: String = "",
 )
 
 class SettingsViewModel(
@@ -36,12 +52,58 @@ class SettingsViewModel(
     init {
         viewModelScope.launch {
             container.settingsRepository.settings.collect { settings ->
+                val urlProblem = settings.localLlmModelUrl
+                    .takeIf { it.isNotBlank() }
+                    ?.let(ModelDownloader::urlProblem)
                 _state.value = _state.value.copy(
                     settings = settings,
                     configuredKeys = readKeys(),
-                    partialModelBytes = container.modelDownloader.partialBytes(settings.localLlmModelUrl),
+                    // A part file for a link that is not a model is not something to resume, so
+                    // the card never offers it as one.
+                    partialModelBytes = if (urlProblem == null) {
+                        container.modelDownloader.partialBytes(settings.localLlmModelUrl)
+                    } else {
+                        0L
+                    },
+                    modelUrlProblem = urlProblem,
+                    installedOnnxPacks = readInstalledOnnxPacks(),
+                    installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
+                    hardwareStatus = container.onnxAccelerator.statusSummary(),
                 )
             }
+        }
+        viewModelScope.launch {
+            container.modelDownloadManager.state.collect { download -> applyDownloadState(download) }
+        }
+    }
+
+    /**
+     * Mirrors the app-wide download into this screen's state, so the card shows the transfer
+     * that is really happening even when the user left the screen and came back.
+     */
+    private fun applyDownloadState(download: ModelDownloadState) {
+        _state.value = _state.value.copy(
+            downloadingModel = download is ModelDownloadState.Running,
+            downloadProgress = (download as? ModelDownloadState.Running)?.progress ?: DownloadProgress(),
+        )
+        when (download) {
+            is ModelDownloadState.Finished -> {
+                _state.value = _state.value.copy(
+                    partialModelBytes = 0L,
+                    message = "Đã tải mô hình: ${download.model.name} (${formatMegabytes(download.model.bytes)})",
+                )
+                container.modelDownloadManager.consume()
+            }
+            is ModelDownloadState.Failed -> {
+                // The part file left behind is what the next attempt resumes from, so the card
+                // has to see how much of it there is.
+                _state.value = _state.value.copy(
+                    partialModelBytes = container.modelDownloader.partialBytes(download.url),
+                    message = download.message,
+                )
+                container.modelDownloadManager.consume()
+            }
+            else -> Unit
         }
     }
 
@@ -172,11 +234,18 @@ class SettingsViewModel(
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 } ?: "model.gguf"
                 val safeName = name.substringAfterLast('/').ifBlank { "model.gguf" }
+                if (!safeName.endsWith(".gguf", ignoreCase = true)) {
+                    error("Tệp này không phải mô hình .gguf")
+                }
                 val file = java.io.File(getApplication<Application>().filesDir, "models/$safeName")
                 file.parentFile?.mkdirs()
                 resolver.openInputStream(uri)?.use { input ->
                     file.outputStream().use { output -> input.copyTo(output) }
                 } ?: error("Không mở được tệp mô hình")
+                if (!ModelDownloader.hasGgufMagic(file)) {
+                    file.delete()
+                    error("Tệp không đúng chuẩn GGUF (thiếu header GGUF)")
+                }
                 file.absolutePath to safeName
             }.onSuccess { (path, name) ->
                 container.settingsRepository.update {
@@ -192,45 +261,197 @@ class SettingsViewModel(
     }
 
     /**
-     * Downloads a .gguf model straight from [SettingsUiState.settings]'s URL and remembers it as
-     * the active offline model. Progress is published on the main state flow so the settings
-     * screen can show the bar; an error is surfaced as a message instead of crashing a page.
+     * Hands [url] to the app-wide [ModelDownloadManager], which downloads it, remembers the
+     * result as the active offline model, and keeps reporting progress after this screen is gone.
      */
-    fun downloadLlmModel() {
-        val url = _state.value.settings.localLlmModelUrl.trim()
-        if (url.isBlank()) {
-            _state.value = _state.value.copy(message = "Nhập URL của mô hình .gguf trước")
+    fun downloadLlmModel(url: String = _state.value.settings.localLlmModelUrl) {
+        container.modelDownloadManager.start(url)
+    }
+
+    fun testLocalLlm() {
+        val settings = _state.value.settings
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Đang nạp và thử mô hình GGUF…")
+            val started = android.os.SystemClock.elapsedRealtime()
+            val outcome = runCatching {
+                container.providerFor(settings).translate(
+                    texts = listOf("Good morning"),
+                    sourceLanguage = com.manhwatranslate.core.model.SourceScript.LATIN,
+                    target = settings.target,
+                )
+            }
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - started
+            val sizeNote = java.io.File(settings.localLlmModelPath)
+                .takeIf { it.isFile && it.length() > 3_200_000_000L }
+                ?.let { " · Lưu ý: file >3 GB chạy CPU sẽ chậm, nên dùng 1.5B–3B Q4_K_M." }
+                .orEmpty()
+            _state.value = _state.value.copy(
+                message = outcome.fold(
+                    onSuccess = { lines ->
+                        "GGUF OK (${elapsedMs}ms): \"Good morning\" → \"${lines.firstOrNull().orEmpty()}\"$sizeNote"
+                    },
+                    onFailure = { error -> error.message ?: error.javaClass.simpleName },
+                ),
+            )
+        }
+    }
+
+    fun downloadOnnxOcrPack(packId: String) {
+        if (_state.value.downloadingOnnxPackId != null) return
+        val pack = container.onnxOcrModelStore.packForId(packId)
+        if (pack.isBuiltIn) {
+            update { it.copy(ocrProvider = OcrProviderType.PADDLE_ONNX, onnxOcrPackId = pack.id) }
+            _state.value = _state.value.copy(message = "Đã chọn gói tích hợp sẵn: ${pack.label}")
             return
         }
-        if (_state.value.downloadingModel) return
-        container.appScope.launch {
-            _state.value = _state.value.copy(downloadingModel = true, downloadProgress = DownloadProgress())
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                downloadingOnnxPackId = pack.id,
+                onnxDownloadStage = "Đang kết nối…",
+                onnxDownloadProgress = DownloadProgress(),
+            )
             runCatching {
-                container.modelDownloader.download(url) { progress ->
-                    _state.value = _state.value.copy(downloadProgress = progress)
+                container.onnxOcrModelStore.downloadPack(pack.id) { stage, progress ->
+                    _state.value = _state.value.copy(
+                        onnxDownloadStage = stage,
+                        onnxDownloadProgress = progress,
+                    )
                 }
-            }.onSuccess { model ->
+            }.onSuccess {
                 container.settingsRepository.update {
                     it.copy(
-                        localLlmModelPath = model.path,
-                        localLlmModelName = model.name,
+                        ocrProvider = OcrProviderType.PADDLE_ONNX,
+                        onnxOcrPackId = pack.id,
+                        onnxOcrDetPath = "",
+                        onnxOcrRecPath = "",
+                        onnxOcrDictPath = "",
                     )
                 }
                 _state.value = _state.value.copy(
-                    downloadingModel = false,
-                    partialModelBytes = 0L,
-                    message = "Đã tải mô hình: ${model.name} (${formatMegabytes(model.bytes)})",
+                    downloadingOnnxPackId = null,
+                    onnxDownloadStage = "",
+                    onnxDownloadProgress = DownloadProgress(),
+                    installedOnnxPacks = readInstalledOnnxPacks(),
+                    message = "Đã cài PaddleOCR ONNX: ${pack.label}",
                 )
             }.onFailure { error ->
                 _state.value = _state.value.copy(
-                    downloadingModel = false,
-                    partialModelBytes = container.modelDownloader
-                        .partialBytes(_state.value.settings.localLlmModelUrl),
-                    message = error.message ?: "Tải mô hình thất bại",
+                    downloadingOnnxPackId = null,
+                    onnxDownloadStage = "",
+                    onnxDownloadProgress = DownloadProgress(),
+                    message = error.message ?: "Không tải được gói PaddleOCR ONNX",
                 )
             }
         }
     }
+
+    fun importOnnxOcrFile(uri: Uri, kind: OnnxOcrModelStore.FileKind) {
+        viewModelScope.launch {
+            runCatching { container.onnxOcrModelStore.importCustomFile(uri, kind) }
+                .onSuccess { imported ->
+                    container.settingsRepository.update { s ->
+                        val updated = when (imported.kind) {
+                            OnnxOcrModelStore.FileKind.DET -> s.copy(onnxOcrDetPath = imported.path)
+                            OnnxOcrModelStore.FileKind.REC -> s.copy(onnxOcrRecPath = imported.path)
+                            OnnxOcrModelStore.FileKind.DICT -> s.copy(onnxOcrDictPath = imported.path)
+                        }
+                        updated.copy(ocrProvider = OcrProviderType.PADDLE_ONNX)
+                    }
+                    _state.value = _state.value.copy(
+                        message = "Đã nạp ${imported.displayName} (${formatMegabytes(imported.bytes)})",
+                    )
+                }
+                .onFailure { error ->
+                    _state.value = _state.value.copy(
+                        message = error.message ?: "Không đọc được file ONNX/Dict",
+                    )
+                }
+        }
+    }
+
+    fun clearCustomOnnxOcr() {
+        update {
+            it.copy(onnxOcrDetPath = "", onnxOcrRecPath = "", onnxOcrDictPath = "")
+        }
+        _state.value = _state.value.copy(message = "Đã chuyển về gói mô hình cài sẵn")
+    }
+
+    fun downloadOnnxNmtPack(packId: String) {
+        if (_state.value.downloadingOnnxNmtPackId != null) return
+        val pack = container.onnxNmtModelStore.packForId(packId)
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                downloadingOnnxNmtPackId = pack.id,
+                onnxNmtDownloadStage = "Đang kết nối…",
+                onnxNmtDownloadProgress = DownloadProgress(),
+            )
+            runCatching {
+                container.onnxNmtModelStore.downloadPack(pack.id) { stage, progress ->
+                    _state.value = _state.value.copy(
+                        onnxNmtDownloadStage = stage,
+                        onnxNmtDownloadProgress = progress,
+                    )
+                }
+            }.onSuccess {
+                container.settingsRepository.update {
+                    it.copy(
+                        provider = TranslationProviderType.ONNX_NMT,
+                        onnxNmtPackId = pack.id,
+                    )
+                }
+                _state.value = _state.value.copy(
+                    downloadingOnnxNmtPackId = null,
+                    onnxNmtDownloadStage = "",
+                    onnxNmtDownloadProgress = DownloadProgress(),
+                    installedOnnxNmtPacks = readInstalledOnnxNmtPacks(),
+                    message = "Đã cài model ONNX: ${pack.label}",
+                )
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    downloadingOnnxNmtPackId = null,
+                    onnxNmtDownloadStage = "",
+                    onnxNmtDownloadProgress = DownloadProgress(),
+                    message = error.message ?: "Không tải được gói AI Dịch ONNX",
+                )
+            }
+        }
+    }
+
+    fun testOnnxNmt() {
+        val settings = _state.value.settings
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Đang nạp và thử AI Dịch ONNX…")
+            val started = android.os.SystemClock.elapsedRealtime()
+            val outcome = runCatching {
+                container.providerFor(settings.copy(provider = TranslationProviderType.ONNX_NMT)).translate(
+                    texts = listOf("What? I can revive her for you!"),
+                    sourceLanguage = com.manhwatranslate.core.model.SourceScript.LATIN,
+                    target = settings.target,
+                )
+            }
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - started
+            _state.value = _state.value.copy(
+                message = outcome.fold(
+                    onSuccess = { lines ->
+                        "ONNX OK (${elapsedMs}ms): \"${lines.firstOrNull().orEmpty()}\""
+                    },
+                    onFailure = { error -> error.message ?: error.javaClass.simpleName },
+                ),
+            )
+        }
+    }
+
+    private fun readInstalledOnnxNmtPacks(): Set<String> =
+        OnnxNmtModelStore.PRESETS
+            .filter { container.onnxNmtModelStore.isPackInstalled(it.id) }
+            .map { it.id }
+            .toSet()
+
+    private fun readInstalledOnnxPacks(): Set<String> =
+        OnnxOcrModelStore.PRESETS
+            .filter { container.onnxOcrModelStore.isPackInstalled(it.id) }
+            .map { it.id }
+            .toSet()
 
     private fun formatMegabytes(bytes: Long): String =
         String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))

@@ -8,13 +8,41 @@ import com.manhwatranslate.core.model.TextRegion
 /**
  * Turns a detected text region into a pixel-accurate erase mask.
  *
- * Three colours are estimated before anything is erased: the paper colour (the dominant colour
- * of the area around the letters), the letter colour (the pixels furthest from that paper), and
- * a quadratic surface through the paper pixels so gradients and shading are modelled. A pixel is
- * lettering when it is far from the surface *and* closer to the letter colour than to the paper,
- * which keeps artwork of a different colour inside the box from being erased.
+ * Three colours are estimated before anything is erased: the paper colour (from the bubble collar
+ * around the lines), the primary and optional secondary/outline ink colours inside the line boxes,
+ * and a robust quadratic surface through clean background samples so gradients and shading are
+ * modelled without contamination from anti-aliased halos or bubble borders.
  */
 private const val QUIET_PAPER_TEXTURE = 6f
+private const val MAX_QUIET_SURFACE_ERROR = 12f
+
+/** Collar residual under which a fitted surface cannot improve on the flat paper colour. */
+private const val MAX_FLAT_PAPER_RESIDUAL = 0.5f
+
+/**
+ * Colour distance the page flood may step through. Large enough to walk a grainy or tinted page,
+ * small enough that the container's edge stops it.
+ */
+private const val PAGE_REACH_TOLERANCE = 24f
+
+/**
+ * How solid a flooded component has to be to be page rather than a glyph the crop clipped: page paper
+ * fills its bounding box, while a glyph body fills about half of one. Measured on the demo page: the
+ * page beside the caption fills 1.00 of its box; the densest letter fills 0.86.
+ */
+private const val PAGE_PLATE_FILL = 0.9f
+
+/**
+ * Share of the crop a page plate has to run across. Page paper runs out of the crop, so it spans the
+ * side it enters by; a glyph the crop clipped reaches the margin as a stroke of one line's height.
+ */
+private const val PAGE_PLATE_SPAN = 0.8f
+
+/** Colour distance within which a pixel is the region's own paper rather than something on it. */
+private const val PAPER_TOLERANCE = 24f
+
+/** Share of a page plate that may sit inside the text box and still count as page. */
+private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
 class TextMaskBuilder(
     val options: Options = Options(),
@@ -22,110 +50,183 @@ class TextMaskBuilder(
     data class Options(
         val padding: Int = 2,
         val contextPadding: Int = 16,
-        val linePadding: Int = 3,
+        val linePadding: Int = 1,
         val globalTolerance: Float = 36f,
         val inkAffinity: Float = 0.8f,
         val strongDistanceFactor: Float = 2.5f,
         val localTolerance: Float = 26f,
         val closingRadius: Int = 2,
-        val dilation: Int = 4,
+        val dilation: Int = 3,
         val minCoverage: Float = 0.003f,
         val fitSurface: Boolean = true,
+        /**
+         * How far past the detected box a stroke may reach and still be erased, as a share of the
+         * box height. Lettering is often drawn wider than the box OCR reported, and a stray Y or P
+         * left standing next to the translation is more obvious than the whole original sentence.
+         */
+        val eraseMarginFactor: Float = 0.35f,
+        val eraseMarginLines: Float = 0.6f,
+        val eraseMarginMaxPx: Int = 48,
+        /**
+         * How far off the paper-to-ink colour segment a pixel may sit and still count as lettering
+         * or anti-aliased edge.
+         */
+        val inkResidualLimit: Float = 64f,
     )
+
+    private data class InkEstimate(val primary: Int, val secondary: Int)
+
+    private val segmenter = GlyphSegmenter()
+
+    /**
+     * How far a glyph may reach outside its detected line. Generous, because a box that was
+     * reported short is exactly the case this stage has to survive; what keeps the mask off the
+     * artwork out here is the segmenter's judgement, not this corridor.
+     */
+    private val glyphReachPx: Int = 12
+
+    /**
+     * Where a glyph may legitimately reach: around each detected line, generously enough for a
+     * descender or an ascender that ran past the line box, but not so far that it can run along a
+     * bubble border or into the drawing beside the text.
+     */
+    private fun buildCorridor(
+        region: TextRegion,
+        bounds: RectI,
+        width: Int,
+        height: Int,
+        lineHeight: Int,
+    ): BooleanArray {
+        val corridor = BooleanArray(width * height)
+        val reach = maxOf(glyphReachPx, lineHeight * 2)
+        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        for (line in lines) {
+            val rect = line.expanded(reach).intersection(bounds)?.translated(-bounds.left, -bounds.top) ?: continue
+            for (y in rect.top until rect.bottom) {
+                val offset = y * width
+                for (x in rect.left until rect.right) corridor[offset + x] = true
+            }
+        }
+        return corridor
+    }
 
     fun build(
         image: ArgbImage,
         region: TextRegion,
         options: Options = this.options,
     ): TextMask? {
-        val bounds = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        val core = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        val margin = maxOf(
+            (region.box.height * options.eraseMarginFactor).toInt(),
+            (medianLineHeight(region) * options.eraseMarginLines).toInt(),
+        ).coerceIn(0, options.eraseMarginMaxPx)
+        val bounds = core.expanded(margin).clamped(image.width, image.height) ?: core
         val context = region.box.expanded(options.contextPadding).clamped(image.width, image.height) ?: bounds
         val crop = image.crop(bounds)
         val width = crop.width
         val height = crop.height
         val pixels = crop.pixels
 
-        val roi = buildRoi(region, bounds, width, height)
-        val paper = dominantRingColor(image, context)
-        val ink = estimateInkColor(pixels, roi, paper, options.globalTolerance)
-        val samples = buildSampleMask(pixels, paper, ink)
-        val surface = if (options.fitSurface) BackgroundSurface.fit(pixels, width, height, samples) else null
+        val roi = buildRoi(region, bounds, width, height, options.linePadding)
+        val paper = estimatePaperColor(image, pixels, roi, width, height, context, medianLineHeight(region))
+        val inks = estimateInkColors(pixels, roi, width, height, paper, options.globalTolerance)
+        val primaryInk = inks.primary
+        val secondaryInk = inks.secondary
+        val samples = buildSampleMask(pixels, roi, width, height, paper, primaryInk, secondaryInk)
+        // The surface exists to follow a gradient or a tint the flat paper colour cannot. Where the
+        // flat colour already explains the collar to within a level, fitting one costs a least
+        // squares solve per region and reproduces the colour that is there anyway, so it is skipped
+        // on a measurement of the collar rather than on an assumption about the page.
+        val flatResidual = flatPaperResidual(pixels, samples, paper)
+        val surface = if (options.fitSurface && flatResidual > MAX_FLAT_PAPER_RESIDUAL) {
+            BackgroundSurface.fit(pixels, width, height, samples)
+        } else {
+            null
+        }
+        if (System.getProperty("mask.prof") != null) println("STATS flatResidual=$flatResidual fitted=${surface != null}")
         val backgroundAt = { x: Int, y: Int ->
-            if (surface != null) {
-                Colors.pack(
-                    0xFF,
-                    surface.redAt(x, y).toInt().coerceIn(0, 255),
-                    surface.greenAt(x, y).toInt().coerceIn(0, 255),
-                    surface.blueAt(x, y).toInt().coerceIn(0, 255),
-                )
-            } else {
-                paper
-            }
+            surface?.argbAt(x, y) ?: paper
         }
 
-        val localMeans = localMeanLuminance(pixels, width, height)
-        val quietPaper = paperTexture(pixels, samples, width, height) < QUIET_PAPER_TEXTURE
-        val mask = ByteArray(width * height)
-        var marked = 0
+        val texture = paperTexture(pixels, samples, width, height)
+        val splitError = if (hasSecondaryBackgroundInCollar(pixels, roi, paper)) 40f else 0f
+        val surfaceError = maxOf(surface?.fitError ?: 0f, splitError)
+        val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region))
+        val segmented = segmenter.segment(
+            pixels = pixels,
+            width = width,
+            height = height,
+            roi = roi,
+            corridor = corridor,
+            paper = paper,
+            surface = surface,
+            texture = texture,
+            lineHeight = medianLineHeight(region).toFloat(),
+            primaryInk = primaryInk,
+            secondaryInk = secondaryInk,
+            // One ink measured on the page and a collar the flat colour explains: clustering the
+            // strong pixels cannot turn up a second ink, so the pass is skipped.
+            assumeSingleInk = secondaryInk == 0 && surface == null,
+        ) ?: return null
+        val mask = segmented.mask
+        var marked = segmented.marked
 
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                val index = rowOffset + x
-                if (roi[index].toInt() == 0) continue
-                val pixel = pixels[index]
-                val background = backgroundAt(x, y)
-                val backgroundDistance = Colors.distance(pixel, background)
-                if (quietPaper && backgroundDistance > options.globalTolerance * 1.5f) {
-                    mask[index] = 1
-                    marked++
-                    continue
-                }
-                if (backgroundDistance <= options.globalTolerance) {
-                    val localContrast = kotlin.math.abs(Colors.luminance(pixel) - localMeans[index])
-                    if (localContrast > options.localTolerance * 1.6f && backgroundDistance > 14f) {
-                        mask[index] = 1
-                        marked++
-                    }
-                    continue
-                }
-                val inkDistance = Colors.distance(pixel, ink)
-                val closerToInk = inkDistance < backgroundDistance * options.inkAffinity
-                val stronglyDifferent = backgroundDistance > options.globalTolerance * options.strongDistanceFactor
-                if (closerToInk || stronglyDifferent) {
-                    mask[index] = 1
-                    marked++
-                }
-            }
-        }
-
-        val coverage = marked.toFloat() / mask.size.toFloat()
-        if (coverage < options.minCoverage) {
-            if (!roiHasArea(roi) || region.letterCount <= 0) return null
-            if (marked == 0) {
-                // The mask found nothing at all. Painting the whole box would leave a rectangle of
-                // estimated paper over a bubble that is not that colour, which is more visible than
-                // the lettering it removed, so only pixels that still look like ink are taken.
-                var rescued = 0
-                for (y in 0 until height) {
-                    for (x in 0 until width) {
-                        val index = y * width + x
-                        if (roi[index].toInt() == 0) continue
-                        val pixel = pixels[index]
-                        if (Colors.distance(pixel, backgroundAt(x, y)) <= options.globalTolerance * 0.5f) continue
-                        if (Colors.distance(pixel, ink) >= Colors.distance(pixel, paper)) continue
-                        mask[index] = 1
-                        rescued++
-                    }
-                }
-                if (rescued == 0) return null
-            }
-        }
-
+        val glyphCore = mask.copyOf()
         val metrics = InkAnalyzer.analyze(mask, width, height)
-        Morphology.close(mask, width, height, options.closingRadius)
-        Morphology.dilate(mask, width, height, options.dilation)
+        Morphology.close(mask, width, height, minOf(options.closingRadius, 2))
+        val lineHeight = medianLineHeight(region)
+        val baseDilate = if (lineHeight < 40) minOf(options.dilation, 1) else minOf(options.dilation, 2)
+        Morphology.dilateOctagonal(mask, width, height, baseDilate)
+        val extraHalo = (options.dilation - baseDilate).coerceIn(0, 1)
+        if (extraHalo > 0) {
+            expandHalo(
+                mask = mask,
+                roi = roi,
+                pixels = pixels,
+                width = width,
+                height = height,
+                primaryInk = primaryInk,
+                secondaryInk = secondaryInk,
+                paper = paper,
+                backgroundAt = backgroundAt,
+                steps = extraHalo,
+            )
+        }
+        segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
+        clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
+        protectArtwork(mask, segmented.notLettering, width, height)
+        val pagePlate = pagePlate(
+            pixels = pixels,
+            width = width,
+            height = height,
+            box = RectI(
+                region.box.left - bounds.left,
+                region.box.top - bounds.top,
+                region.box.right - bounds.left,
+                region.box.bottom - bounds.top,
+            ),
+        )
+        var pagePixelsInMask = 0
+        if (pagePlate != null) {
+            val removable = pagePlate.removable
+            if (removable != null) {
+                for (index in mask.indices) if (removable[index].toInt() != 0) mask[index] = 0
+            }
+            // What survives is page the fill is about to paint. Zero is the healthy answer; anything
+            // above it means the plate test declined page it should have taken, and that region is
+            // where the dark band comes from.
+            for (index in mask.indices) {
+                if (mask[index].toInt() != 0 && pagePlate.detected[index].toInt() != 0) pagePixelsInMask++
+            }
+        }
         if (Morphology.countSet(mask) == 0) return null
+        // Only where the wall search came back empty: a container the segmenter did find is its
+        // decision to make, and this never replaces it.
+        val panelFrame = if (segmented.frame == null) {
+            panelFrame(pixels, paper, mask, region, bounds, width, height)
+        } else {
+            null
+        }
 
         return TextMask(
             left = bounds.left,
@@ -134,11 +235,424 @@ class TextMaskBuilder(
             height = height,
             data = mask,
             backgroundArgb = surface?.argbAt(width / 2, height / 2) ?: paper,
-            backgroundContrast = paperTexture(pixels, samples, width, height),
-            inkArgb = ink,
+            backgroundContrast = texture,
+            inkArgb = primaryInk,
             surface = surface,
             metrics = metrics,
+            secondaryInkArgb = secondaryInk,
+            surfaceError = surfaceError,
+            roiMask = roi,
+            pagePixelsInMask = pagePixelsInMask,
+            inkColours = segmented.inks,
+            frame = segmented.frame ?: panelFrame,
         )
+    }
+
+    /**
+     * Takes page paper out of the mask, by asking where the page reaches.
+     *
+     * A colour test cannot do this. On a caption that is white on a dark panel, a box wide enough to
+     * reach past the panel marks the white page beside it as ink, because the page and the lettering
+     * are the same white; the fill then paints the page with the panel's dark paper and a band runs
+     * through the art. Five attempts at a colour gate failed on exactly that, so the question here is
+     * not what colour a pixel is but whether the page reaches it: flood from the crop's own margin
+     * through pixels that resemble the margin, and everything reached is page. Lettering inside a
+     * container is unreachable, because the flood stops at the container's edge, which is a different
+     * colour from the page — that edge is what makes the lettering visible in the first place.
+     *
+     * Painting a page pixel can only do harm: it already carries the colour the fill would have to
+     * reproduce. Lettering, its antialiased edge and artwork all survive, because none of them is the
+     * page's colour where the flood can walk.
+     */
+    /**
+     * The container a wall search cannot see.
+     *
+     * When the lettering is white on a dark panel the region's paper *is* the panel, and the page
+     * beside it is the bright thing: there is no thin dark stroke on light paper for the wall search
+     * to find, so the region comes back without a container. What there is, is a closed region of the
+     * region's own paper with the text sitting in it, which is the same fact a wall states.
+     *
+     * So: flood from the text through the region's paper colour, and take what is enclosed as the
+     * container — the outline is the paper's own edge, the interior is that region minus the outline
+     * and minus the lettering. A paper region that runs out of the crop is not enclosed, so it is not
+     * a container and this answers null rather than inventing bounds it cannot see.
+     */
+    private fun panelFrame(
+        pixels: IntArray,
+        paper: Int,
+        mask: ByteArray,
+        region: com.manhwatranslate.core.model.TextRegion,
+        bounds: com.manhwatranslate.core.geometry.RectI,
+        width: Int,
+        height: Int,
+    ): GlyphSegmenter.Frame? {
+        val boxLeft = (region.box.left - bounds.left).coerceIn(0, width - 1)
+        val boxTop = (region.box.top - bounds.top).coerceIn(0, height - 1)
+        val boxRight = (region.box.right - bounds.left).coerceIn(boxLeft + 1, width)
+        val boxBottom = (region.box.bottom - bounds.top).coerceIn(boxTop + 1, height)
+        var seed = -1
+        for (y in boxTop until boxBottom) {
+            for (x in boxLeft until boxRight) {
+                val index = y * width + x
+                if (mask[index].toInt() != 0) continue
+                if (Colors.distance(pixels[index], paper) > PAPER_TOLERANCE) continue
+                seed = index
+                break
+            }
+            if (seed >= 0) break
+        }
+        if (seed < 0) return null
+
+        val enclosed = ByteArray(width * height)
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        var leftEdge = false
+        var topEdge = false
+        var rightEdge = false
+        var bottomEdge = false
+        enclosed[seed] = 1
+        queue[tail++] = seed
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            if (x == 0) leftEdge = true
+            if (y == 0) topEdge = true
+            if (x == width - 1) rightEdge = true
+            if (y == height - 1) bottomEdge = true
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny < 0 || ny >= height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx < 0 || nx >= width) continue
+                    val neighbour = ny * width + nx
+                    if (enclosed[neighbour].toInt() != 0) continue
+                    if (Colors.distance(pixels[neighbour], paper) > PAPER_TOLERANCE) continue
+                    enclosed[neighbour] = 1
+                    queue[tail++] = neighbour
+                }
+            }
+        }
+
+        val ring = ByteArray(width * height)
+        var ringLeft = width
+        var ringTop = height
+        var ringRight = -1
+        var ringBottom = -1
+        val interior = ByteArray(width * height)
+        var left = width
+        var top = height
+        var right = -1
+        var bottom = -1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (enclosed[index].toInt() == 0) continue
+                val onEdge = (x > 0 && enclosed[index - 1].toInt() == 0) ||
+                    (x + 1 < width && enclosed[index + 1].toInt() == 0) ||
+                    (y > 0 && enclosed[index - width].toInt() == 0) ||
+                    (y + 1 < height && enclosed[index + width].toInt() == 0)
+                if (onEdge) {
+                    ring[index] = 1
+                    if (x < ringLeft) ringLeft = x
+                    if (x > ringRight) ringRight = x
+                    if (y < ringTop) ringTop = y
+                    if (y > ringBottom) ringBottom = y
+                    continue
+                }
+                if (mask[index].toInt() != 0) continue
+                interior[index] = 1
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+            }
+        }
+        if (ringRight < 0 || right < 0) return null
+        // Paper that fills the crop on every side is the page under the text, not a container around
+        // it. A panel that only spills out of the crop in one direction still has an edge here, and
+        // says the rest of its interior is a local bound rather than a measured one.
+        val everywhere = leftEdge && topEdge && rightEdge && bottomEdge
+        if (everywhere) return null
+        val openToEdge = leftEdge || topEdge || rightEdge || bottomEdge
+        return GlyphSegmenter.Frame(
+            ring = ring,
+            interior = interior,
+            ringBounds = com.manhwatranslate.core.geometry.RectI(ringLeft, ringTop, ringRight + 1, ringBottom + 1),
+            interiorBounds = com.manhwatranslate.core.geometry.RectI(left, top, right + 1, bottom + 1),
+            openToEdge = openToEdge,
+        )
+    }
+
+    private class PagePlates(val detected: ByteArray, val removable: ByteArray?)
+
+    private fun pagePlate(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        box: RectI,
+    ): PagePlates? {
+        var plate: ByteArray? = null
+        var removable: ByteArray? = null
+        val page = ByteArray(width * height)
+        val queue = IntArray(width * height)
+        val margin = ArrayList<Int>(2 * (width + height))
+        for (x in 0 until width) {
+            margin.add(x)
+            margin.add((height - 1) * width + x)
+        }
+        for (y in 1 until height - 1) {
+            margin.add(y * width)
+            margin.add(y * width + width - 1)
+        }
+        val component = ArrayList<Int>()
+        for (start in margin) {
+            if (page[start].toInt() != 0) continue
+            // Each component of the page is walked against the colour it started from, not against
+            // its previous pixel: chaining pixel to pixel walks down an antialiased edge and floods
+            // the lettering it was meant to stay out of.
+            val reference = pixels[start]
+            var head = 0
+            var tail = 0
+            page[start] = 1
+            queue[tail++] = start
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                for (dy in -1..1) {
+                    val ny = y + dy
+                    if (ny < 0 || ny >= height) continue
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        if (nx < 0 || nx >= width) continue
+                        val neighbour = ny * width + nx
+                        if (page[neighbour].toInt() != 0) continue
+                        if (Colors.distance(pixels[neighbour], reference) > PAGE_REACH_TOLERANCE) continue
+                        page[neighbour] = 1
+                        queue[tail++] = neighbour
+                    }
+                }
+            }
+            // The page is a plate: a run of it is solid and at least a text line long, while a glyph
+            // clipped by the crop reaches the margin as a stroke and floods only its own body.
+            component.clear()
+            var minX = width
+            var maxX = -1
+            var minY = height
+            var maxY = -1
+            for (k in 0 until tail) {
+                val index = queue[k]
+                component.add(index)
+                val x = index % width
+                val y = index / width
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+            val boxWidth = maxX - minX + 1
+            val boxHeight = maxY - minY + 1
+            val solid = tail.toFloat() / (boxWidth * boxHeight) >= PAGE_PLATE_FILL
+            val spans = boxWidth >= width * PAGE_PLATE_SPAN || boxHeight >= height * PAGE_PLATE_SPAN
+            if (!solid || !spans) continue
+            var inside = 0
+            for (index in component) {
+                val x = index % width - box.left
+                val y = index / width - box.top
+                if (x >= 0 && y >= 0 && x < box.width && y < box.height) inside++
+            }
+            val detected = plate ?: ByteArray(width * height).also { plate = it }
+            for (index in component) detected[index] = 1
+            // Inside the box the ink test is describing real lettering, so page that a box wider than
+            // the container pulled in is only reported there, never removed.
+            if (inside > tail * PAGE_PLATE_INSIDE_SHARE) continue
+            val target = removable ?: ByteArray(width * height).also { removable = it }
+            for (index in component) target[index] = 1
+        }
+        val found = plate ?: return null
+        return PagePlates(found, removable)
+    }
+
+    /**
+     * Keeps the grown mask within a stroke of the lettering that was actually found. Dilation and
+     * halo growth are unconditional, and a wide box makes them creep onto a bubble border, a panel
+     * edge or the page beyond it; nothing that far from a glyph is the glyph's own edge.
+     */
+    /**
+     * How far the flat paper colour sits from the collar pixels it is meant to describe: the mean
+     * colour distance from every background sample to that one colour. [samples] marks the pixels
+     * the surface must *not* use, so zero is the set to measure. Under a couple of levels there is
+     * nothing for a fitted surface to follow.
+     */
+    private fun flatPaperResidual(pixels: IntArray, samples: ByteArray, paper: Int): Float {
+        var sum = 0f
+        var count = 0
+        for (index in samples.indices) {
+            if (samples[index].toInt() != 0) continue
+            sum += Colors.distance(pixels[index], paper)
+            count++
+        }
+        return if (count == 0) 0f else sum / count
+    }
+
+    /**
+     * Keeps whatever the segmenter judged to be artwork out of the mask, one pixel of its edge
+     * included. A bubble wall that a wide box put next to a letter, or a drawing the letters touch,
+     * is painted over by nothing after this: a gap in a container's outline reads as a broken page.
+     */
+    private fun protectArtwork(mask: ByteArray, notLettering: ByteArray, width: Int, height: Int) {
+        val protectedPixels = notLettering.copyOf()
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (notLettering[index].toInt() != 0) continue
+                if (x > 0 && notLettering[index - 1].toInt() != 0) {
+                    protectedPixels[index] = 1
+                    continue
+                }
+                if (x + 1 < width && notLettering[index + 1].toInt() != 0) {
+                    protectedPixels[index] = 1
+                    continue
+                }
+                if (y > 0 && notLettering[index - width].toInt() != 0) {
+                    protectedPixels[index] = 1
+                    continue
+                }
+                if (y + 1 < height && notLettering[index + width].toInt() != 0) protectedPixels[index] = 1
+            }
+        }
+        for (index in mask.indices) if (protectedPixels[index].toInt() != 0) mask[index] = 0
+    }
+
+    private fun clipToGlyphExtent(mask: ByteArray, core: ByteArray, width: Int, height: Int, lineHeight: Int) {
+        var left = width
+        var top = height
+        var right = -1
+        var bottom = -1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (core[y * width + x].toInt() == 0) continue
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+            }
+        }
+        if (right < 0) return
+        val reach = maxOf(3, lineHeight / 6)
+        val clipLeft = left - reach
+        val clipTop = top - reach
+        val clipRight = right + reach
+        val clipBottom = bottom + reach
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (x in clipLeft..clipRight && y in clipTop..clipBottom) continue
+                mask[y * width + x] = 0
+            }
+        }
+    }
+
+    private fun matchesInk(
+        pixel: Int,
+        paper: Int,
+        primaryInk: Int,
+        secondaryInk: Int,
+        residualLimit: Float,
+        affinity: Float,
+        backgroundDistance: Float,
+    ): Boolean {
+        if (Colors.distance(pixel, primaryInk) < backgroundDistance * affinity) return true
+        if (Colors.isOnColorAxis(pixel, paper, primaryInk, residualLimit, minBlend = 0.22f)) return true
+        if (secondaryInk != 0) {
+            if (Colors.distance(pixel, secondaryInk) < backgroundDistance * affinity) return true
+            if (Colors.isOnColorAxis(pixel, paper, secondaryInk, residualLimit, minBlend = 0.22f)) return true
+            if (Colors.isOnColorAxis(pixel, primaryInk, secondaryInk, residualLimit = 46f, minBlend = 0.05f, maxBlend = 1.05f)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * When both paper and primary ink are near-neutral (black/grey/white), faint or compressed
+     * lettering stays near-neutral even if shifted by JPEG compression, whereas coloured artwork
+     * (e.g. a red sparkle or blush inside the box) has high chroma and stays untouched.
+     */
+    private fun isNeutralStrokeMatchingInkPolarity(pixel: Int, paper: Int, primaryInk: Int): Boolean {
+        if (Colors.saturation(primaryInk) > 45 || Colors.saturation(pixel) > 48) return false
+        val paperLum = Colors.luminance(paper)
+        val inkLum = Colors.luminance(primaryInk)
+        val pixelLum = Colors.luminance(pixel)
+        return if (inkLum < paperLum) {
+            pixelLum < paperLum - 22f
+        } else {
+            pixelLum > paperLum + 22f
+        }
+    }
+
+    /**
+     * Reclaims lettering drawn outside the detected box without spilling into bubble outlines or
+     * contrasting outer page margins:
+     * - Grown pixels must match the ink-to-paper colour axis (so coloured artwork is untouched,
+     *   while anti-aliased stroke tips are still followed).
+     * - Grown pixels must stay within the vertical band of a text line (so touching a speech
+     *   bubble border does not climb around the ellipse).
+     * - Grown pixels must still have true [paper] nearby (so white text in a dark bubble does
+     *   not flood-fill out onto a white page).
+     */
+
+
+
+    /**
+     * Expands the mask 1-2px into anti-aliased edges and JPEG ringing halos without touching clean
+     * paper or unrelated coloured artwork nearby.
+     */
+    private fun expandHalo(
+        mask: ByteArray,
+        roi: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        primaryInk: Int,
+        secondaryInk: Int,
+        paper: Int,
+        backgroundAt: (Int, Int) -> Int,
+        steps: Int,
+    ) {
+        repeat(steps) {
+            val source = mask.copyOf()
+            for (y in 0 until height) {
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    val index = rowOffset + x
+                    if (source[index].toInt() != 0) continue
+                    if (roi[index].toInt() == 0) continue
+                    if (!hasSetNeighbor4(source, x, y, width, height)) continue
+                    val pixel = pixels[index]
+                    val bg = backgroundAt(x, y)
+                    val bgDist = Colors.distance(pixel, bg)
+                    if (bgDist <= 10f) continue
+                    val isHalo = Colors.isOnColorAxis(pixel, bg, primaryInk, residualLimit = 58f, minBlend = 0.08f) ||
+                        (secondaryInk != 0 && Colors.isOnColorAxis(pixel, bg, secondaryInk, residualLimit = 58f, minBlend = 0.08f)) ||
+                        (Colors.saturation(primaryInk) <= 45 && Colors.saturation(pixel) <= 48 && bgDist > 16f)
+                    if (isHalo) mask[index] = 1
+                }
+            }
+        }
+    }
+
+    private fun hasSetNeighbor4(mask: ByteArray, x: Int, y: Int, width: Int, height: Int): Boolean {
+        val index = y * width + x
+        if (x > 0 && mask[index - 1].toInt() != 0) return true
+        if (x + 1 < width && mask[index + 1].toInt() != 0) return true
+        if (y > 0 && mask[index - width].toInt() != 0) return true
+        if (y + 1 < height && mask[index + width].toInt() != 0) return true
+        return false
     }
 
     private fun roiHasArea(roi: ByteArray): Boolean {
@@ -146,8 +660,38 @@ class TextMaskBuilder(
         return false
     }
 
-    private fun buildRoi(region: TextRegion, bounds: RectI, width: Int, height: Int): ByteArray {
+    private fun buildRoi(
+        region: TextRegion,
+        bounds: RectI,
+        width: Int,
+        height: Int,
+        linePadding: Int,
+    ): ByteArray {
         val roi = ByteArray(width * height)
+        // Rotated regions carry an axis-aligned box whose corners reach onto the bubble outline;
+        // masking against the oriented upright rectangle keeps those corners out of the erase ROI.
+        if (region.rotationDegrees != 0f && region.uprightWidthPx > 0 && region.uprightHeightPx > 0) {
+            val radians = Math.toRadians(region.rotationDegrees.toDouble())
+            val cos = kotlin.math.cos(radians)
+            val sin = kotlin.math.sin(radians)
+            val cx = region.box.centerX.toDouble()
+            val cy = region.box.centerY.toDouble()
+            val halfW = region.uprightWidthPx / 2.0 + linePadding
+            val halfH = region.uprightHeightPx / 2.0 + linePadding
+            for (y in 0 until height) {
+                val py = bounds.top + y - cy
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    val px = bounds.left + x - cx
+                    val localX = cos * px + sin * py
+                    val localY = -sin * px + cos * py
+                    if (kotlin.math.abs(localX) <= halfW && kotlin.math.abs(localY) <= halfH) {
+                        roi[rowOffset + x] = 1
+                    }
+                }
+            }
+            if (roiHasArea(roi)) return roi
+        }
         val lineRects = region.lineBoxes
         if (lineRects.isEmpty()) {
             java.util.Arrays.fill(roi, 1)
@@ -155,7 +699,7 @@ class TextMaskBuilder(
         }
         for (line in lineRects) {
             val rect = line
-                .expanded(options.linePadding)
+                .expanded(linePadding)
                 .intersection(bounds)
                 ?.translated(-bounds.left, -bounds.top)
                 ?: continue
@@ -168,34 +712,192 @@ class TextMaskBuilder(
         return roi
     }
 
+    private fun medianLineHeight(region: TextRegion): Int {
+        if (region.rotationDegrees != 0f && region.uprightHeightPx > 0) {
+            return region.uprightHeightPx / region.lines.size.coerceAtLeast(1)
+        }
+        val lines = region.lineBoxes
+        if (lines.isEmpty()) return region.box.height
+        val heights = lines.map { it.height.coerceAtLeast(1) }.sorted()
+        return heights[heights.size / 2]
+    }
+
     /**
-     * Pixels the background surface may be fitted through: the ones closer to the paper colour
-     * than to the letter colour, so lettering and artwork of another colour are left out.
+     * Pixels the background surface may be fitted through: excludes both primary/secondary ink and
+     * a 2px halo around strong ink inside the ROI so anti-aliased edges and JPEG ringing never pull
+     * the fitted paper darker or muddy.
      */
-    private fun buildSampleMask(pixels: IntArray, paper: Int, ink: Int): ByteArray {
+    private fun buildSampleMask(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        primaryInk: Int,
+        secondaryInk: Int,
+    ): ByteArray {
         val samples = ByteArray(pixels.size)
-        if (Colors.distance(paper, ink) < 30f) {
+        if (Colors.distance(paper, primaryInk) < 28f &&
+            (secondaryInk == 0 || Colors.distance(paper, secondaryInk) < 28f)
+        ) {
             java.util.Arrays.fill(samples, 1)
             return samples
         }
         var kept = 0
         for (index in pixels.indices) {
             val pixel = pixels[index]
-            if (Colors.distance(pixel, paper) <= Colors.distance(pixel, ink)) kept++ else samples[index] = 1
+            val paperDist = Colors.distance(pixel, paper)
+            val nearPrimary = Colors.distance(pixel, primaryInk) <= minOf(64f, paperDist) ||
+                Colors.isOnColorAxis(pixel, paper, primaryInk, residualLimit = 52f, minBlend = 0.25f)
+            val nearSecondary = secondaryInk != 0 && (
+                Colors.distance(pixel, secondaryInk) <= minOf(64f, paperDist) ||
+                    Colors.isOnColorAxis(pixel, paper, secondaryInk, residualLimit = 52f, minBlend = 0.25f)
+                )
+            val strongInRoi = roi[index].toInt() != 0 && paperDist > 38f &&
+                (nearPrimary || nearSecondary || Colors.saturation(pixel) <= 45)
+            if (!nearPrimary && !nearSecondary && !strongInRoi) {
+                kept++
+            } else {
+                samples[index] = 1
+            }
+        }
+        if (kept > pixels.size / 10) {
+            val dilated = samples.copyOf()
+            Morphology.dilateOctagonal(dilated, width, height, 2)
+            var dilatedKept = 0
+            for (value in dilated) if (value.toInt() == 0) dilatedKept++
+            if (dilatedKept >= maxOf(24, pixels.size / 12)) {
+                return dilated
+            }
         }
         if (kept < pixels.size / 20) {
             for (index in pixels.indices) {
-                samples[index] = if (Colors.distance(pixels[index], paper) <= 60f) 0 else 1
+                samples[index] = if (Colors.distance(pixels[index], paper) <= 58f) 0 else 1
             }
         }
         return samples
     }
 
     /**
-     * Colour of the paper around the letters, taken from the rim of the context box. The rim is
-     * almost always bubble, even when the box itself is half lettering, which a plain mode over
-     * the whole area can get wrong.
+     * Estimates the bubble paper colour. Prefers the immediate collar around the line boxes inside
+     * the crop when it forms a coherent background (avoiding sampling outside a small bubble onto
+     * a dark panel border), falling back to the outer context ring when lines fill the crop.
      */
+    private fun estimatePaperColor(
+        image: ArgbImage,
+        cropPixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        contextRect: RectI,
+        lineHeight: Int,
+    ): Int {
+        // The paper the letters sit on is the colour in the collar right around them: a bubble
+        // filled dark has a dark collar and a light page has a light one. The collar is only
+        // rejected when it reads as the lettering's own colour, which happens when the lines fill
+        // the crop and there is no collar at all; then the outer ring is the better sample.
+        val lineColour = dominantColourInside(cropPixels, roi)
+        var radius = maxOf(4, lineHeight / 2)
+        repeat(3) {
+            val collar = dominantCollarColor(cropPixels, nearCollar(roi, width, height, radius))
+            if (collar != null && collar.second >= 48 && collar.third >= 0.30f) {
+                if (lineColour == null || Colors.distance(collar.first, lineColour) > 40f) return collar.first
+                return dominantRingColor(image, contextRect)
+            }
+            radius *= 2
+        }
+        return dominantRingColor(image, contextRect)
+    }
+
+    private fun dominantColourInside(pixels: IntArray, roi: ByteArray): Int? {
+        val counts = HashMap<Int, Int>()
+        for (index in pixels.indices) {
+            if (roi[index].toInt() == 0) continue
+            val key = quantize(pixels[index])
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        val key = bestBucketKey(counts) ?: return null
+        return meanColorForKey(pixels, roi, key)
+    }
+
+    /**
+     * Every pixel *further* than [radius] from the detected lines. Used as a skip mask, so the
+     * paper colour is read from the collar right around the letters instead of across the crop.
+     */
+    private fun nearCollar(roi: ByteArray, width: Int, height: Int, radius: Int): ByteArray {
+        val collar = ByteArray(roi.size) { 1 }
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        for (index in roi.indices) {
+            if (roi[index].toInt() == 0) continue
+            collar[index] = 0
+            queue[tail++] = index
+        }
+        repeat(radius) {
+            val level = tail - head
+            if (level <= 0) return collar
+            repeat(level) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (x > 0 && collar[index - 1].toInt() != 0) {
+                    collar[index - 1] = 0
+                    queue[tail++] = index - 1
+                }
+                if (x + 1 < width && collar[index + 1].toInt() != 0) {
+                    collar[index + 1] = 0
+                    queue[tail++] = index + 1
+                }
+                if (y > 0 && collar[index - width].toInt() != 0) {
+                    collar[index - width] = 0
+                    queue[tail++] = index - width
+                }
+                if (y + 1 < height && collar[index + width].toInt() != 0) {
+                    collar[index + width] = 0
+                    queue[tail++] = index + width
+                }
+            }
+        }
+        // The lines themselves are never paper: only the ring around them is sampled.
+        for (index in roi.indices) if (roi[index].toInt() != 0) collar[index] = 1
+        return collar
+    }
+
+    private fun dominantCollarColor(
+        pixels: IntArray,
+        roi: ByteArray,
+    ): Triple<Int, Int, Float>? {
+        val counts = HashMap<Int, Int>()
+        var total = 0
+        for (index in pixels.indices) {
+            if (roi[index].toInt() != 0) continue
+            val pixel = pixels[index]
+            val key = quantize(pixel)
+            counts[key] = (counts[key] ?: 0) + 1
+            total++
+        }
+        if (total < 24) return null
+        val bestKey = bestBucketKey(counts) ?: return null
+        val bestCount = counts[bestKey] ?: 0
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        var n = 0
+        for (index in pixels.indices) {
+            if (roi[index].toInt() != 0) continue
+            val pixel = pixels[index]
+            if (quantize(pixel) != bestKey) continue
+            r += Colors.red(pixel)
+            g += Colors.green(pixel)
+            b += Colors.blue(pixel)
+            n++
+        }
+        if (n == 0) return null
+        val color = Colors.opaque((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+        return Triple(color, total, bestCount.toFloat() / total.toFloat())
+    }
+
     private fun dominantRingColor(image: ArgbImage, rect: RectI): Int {
         val band = maxOf(2, minOf(rect.width, rect.height) / 5)
         val counts = HashMap<Int, Int>()
@@ -211,14 +913,7 @@ class TextMaskBuilder(
             }
         }
         if (total == 0) return Colors.opaque(255, 255, 255)
-        var bestKey = 0
-        var bestCount = -1
-        for ((key, count) in counts) {
-            if (count > bestCount) {
-                bestCount = count
-                bestKey = key
-            }
-        }
+        val bestKey = bestBucketKey(counts) ?: return Colors.opaque(255, 255, 255)
         var r = 0L
         var g = 0L
         var b = 0L
@@ -240,35 +935,7 @@ class TextMaskBuilder(
         return Colors.opaque((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
     }
 
-    private fun quantize(argb: Int): Int {
-        val r = Colors.red(argb) shr 4
-        val g = Colors.green(argb) shr 4
-        val b = Colors.blue(argb) shr 4
-        return (r shl 8) or (g shl 4) or b
-    }
-
-    /**
-     * Letters are the most common colour among the pixels of the line boxes that sit clearly
-     * away from the paper. A mode outvotes the long tail a background gradient leaves behind,
-     * which a median would drag into the middle of the gradient.
-     */
-    private fun estimateInkColor(
-        pixels: IntArray,
-        roi: ByteArray,
-        paper: Int,
-        tolerance: Float,
-    ): Int {
-        val counts = HashMap<Int, Int>()
-        for (index in pixels.indices) {
-            if (roi[index].toInt() == 0) continue
-            val pixel = pixels[index]
-            if (Colors.distance(pixel, paper) < tolerance * 1.2f) continue
-            val key = quantize(pixel)
-            counts[key] = (counts[key] ?: 0) + 1
-        }
-        if (counts.isEmpty()) {
-            return if (Colors.isDark(paper)) Colors.opaque(255, 255, 255) else Colors.opaque(0, 0, 0)
-        }
+    private fun bestBucketKey(counts: Map<Int, Int>): Int? {
         var bestKey = 0
         var bestCount = -1
         for ((key, count) in counts) {
@@ -277,6 +944,130 @@ class TextMaskBuilder(
                 bestKey = key
             }
         }
+        return if (bestCount < 0) null else bestKey
+    }
+
+    private fun quantize(argb: Int): Int {
+        val r = Colors.red(argb) shr 4
+        val g = Colors.green(argb) shr 4
+        val b = Colors.blue(argb) shr 4
+        return (r shl 8) or (g shl 4) or b
+    }
+
+    /**
+     * Estimates the primary ink colour and an optional secondary colour (e.g. a stroke outline or
+     * drop shadow around light text, or a contrasting second text colour).
+     */
+    private fun estimateInkColors(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        tolerance: Float,
+    ): InkEstimate {
+        val counts = HashMap<Int, Int>()
+        for (index in pixels.indices) {
+            if (roi[index].toInt() == 0) continue
+            val pixel = pixels[index]
+            if (Colors.distance(pixel, paper) < tolerance * 1.15f) continue
+            val key = quantize(pixel)
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        if (counts.isEmpty()) {
+            val fallback = if (Colors.isDark(paper)) Colors.opaque(255, 255, 255) else Colors.opaque(0, 0, 0)
+            return InkEstimate(fallback, 0)
+        }
+        val bestKey = bestBucketKey(counts) ?: return InkEstimate(Colors.opaque(0, 0, 0), 0)
+        val primaryCount = counts[bestKey] ?: 0
+        val primary = meanColorForKey(pixels, roi, bestKey) ?: Colors.opaque(0, 0, 0)
+
+        // Look for a secondary ink cluster (e.g., black outline around white letters).
+        val secCounts = HashMap<Int, Int>()
+        for (index in pixels.indices) {
+            if (roi[index].toInt() == 0) continue
+            val pixel = pixels[index]
+            if (Colors.distance(pixel, paper) < tolerance * 1.15f) continue
+            if (Colors.distance(pixel, primary) < 48f) continue
+            if (Colors.isOnColorAxis(pixel, paper, primary, residualLimit = 36f, minBlend = 0.05f)) continue
+            val key = quantize(pixel)
+            secCounts[key] = (secCounts[key] ?: 0) + 1
+        }
+        val secKey = bestBucketKey(secCounts)
+        if (secKey == null) return InkEstimate(primary, 0)
+        val secCount = secCounts[secKey] ?: 0
+        if (secCount < maxOf(8, primaryCount / 12)) return InkEstimate(primary, 0)
+        val secColor = meanColorForKey(pixels, roi, secKey) ?: return InkEstimate(primary, 0)
+        if (isBackgroundColorInCollar(pixels, roi, secColor)) return InkEstimate(primary, 0)
+
+        // Accept if large enough to be a second text colour, wraps around primary ink (outline),
+        // or sits on the same horizontal text rows (inline highlighted word like pink "SPRINT").
+        if (secCount * 3 >= primaryCount ||
+            isAdjacentToColor(pixels, roi, width, height, secKey, primary) ||
+            (secCount >= maxOf(12, primaryCount / 10) && isAlignedWithPrimaryRows(pixels, roi, width, height, secKey, primary))
+        ) {
+            return InkEstimate(primary, secColor)
+        }
+        return InkEstimate(primary, 0)
+    }
+
+    private fun isAlignedWithPrimaryRows(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        targetKey: Int,
+        primaryInk: Int,
+    ): Boolean {
+        val primaryRows = BooleanArray(height)
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val idx = rowOffset + x
+                if (roi[idx].toInt() != 0 && Colors.distance(pixels[idx], primaryInk) <= 48f) {
+                    primaryRows[y] = true
+                    break
+                }
+            }
+        }
+        var total = 0
+        var aligned = 0
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val idx = rowOffset + x
+                if (roi[idx].toInt() == 0) continue
+                if (quantize(pixels[idx]) != targetKey) continue
+                total++
+                if (primaryRows[y]) aligned++
+            }
+        }
+        return total > 0 && aligned * 10 >= total * 6
+    }
+
+    private fun isBackgroundColorInCollar(pixels: IntArray, roi: ByteArray, color: Int): Boolean {
+        var collarTotal = 0
+        var matches = 0
+        for (index in pixels.indices) {
+            if (roi[index].toInt() != 0) continue
+            collarTotal++
+            if (Colors.distance(pixels[index], color) <= 36f) matches++
+        }
+        return collarTotal >= 24 && matches >= 16 && matches * 100 >= collarTotal * 12
+    }
+
+    private fun hasSecondaryBackgroundInCollar(pixels: IntArray, roi: ByteArray, paper: Int): Boolean {
+        var collarTotal = 0
+        var offPaper = 0
+        for (index in pixels.indices) {
+            if (roi[index].toInt() != 0) continue
+            collarTotal++
+            if (Colors.distance(pixels[index], paper) >= 42f) offPaper++
+        }
+        return collarTotal >= 24 && offPaper * 100 >= collarTotal * 18
+    }
+
+    private fun meanColorForKey(pixels: IntArray, roi: ByteArray, targetKey: Int): Int? {
         var r = 0L
         var g = 0L
         var b = 0L
@@ -284,14 +1075,54 @@ class TextMaskBuilder(
         for (index in pixels.indices) {
             if (roi[index].toInt() == 0) continue
             val pixel = pixels[index]
-            if (quantize(pixel) != bestKey) continue
+            if (quantize(pixel) != targetKey) continue
             r += Colors.red(pixel)
             g += Colors.green(pixel)
             b += Colors.blue(pixel)
             n++
         }
-        if (n == 0) return Colors.opaque(0, 0, 0)
+        if (n == 0) return null
         return Colors.opaque((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+    }
+
+    private fun isAdjacentToColor(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        targetKey: Int,
+        primaryInk: Int,
+    ): Boolean {
+        var total = 0
+        var adjacent = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (roi[index].toInt() == 0) continue
+                if (quantize(pixels[index]) != targetKey) continue
+                total++
+                var found = false
+                val yFrom = maxOf(0, y - 3)
+                val yTo = minOf(height - 1, y + 3)
+                val xFrom = maxOf(0, x - 3)
+                val xTo = minOf(width - 1, x + 3)
+                var ny = yFrom
+                while (ny <= yTo && !found) {
+                    val rowOffset = ny * width
+                    var nx = xFrom
+                    while (nx <= xTo) {
+                        if (Colors.distance(pixels[rowOffset + nx], primaryInk) <= 48f) {
+                            found = true
+                            break
+                        }
+                        nx++
+                    }
+                    ny++
+                }
+                if (found) adjacent++
+            }
+        }
+        return total > 0 && adjacent * 10 >= total * 3
     }
 
     /**

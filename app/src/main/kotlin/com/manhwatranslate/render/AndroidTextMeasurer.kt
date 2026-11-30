@@ -1,21 +1,36 @@
 package com.manhwatranslate.render
 
+import android.content.res.AssetManager
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.FontWeightLevel
+import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.TextMeasurer
 
-class AndroidTextMeasurer : TextMeasurer {
+class AndroidTextMeasurer(
+    private val assets: AssetManager? = null,
+) : TextMeasurer {
 
     private val paints = HashMap<Long, Paint>()
     private val typefaces = HashMap<String, Typeface>()
+    private val assetTypefaces = HashMap<String, Typeface?>()
 
     /** A font the user imported, used when the style asks for [FontFamilyKind.CUSTOM]. */
     var customTypeface: Typeface? = null
         private set
+
+    /** A face the reader picked from the pack that ships with the app. */
+    var bundledTypeface: Typeface? = null
+        private set
+
+    fun setBundledTypeface(typeface: Typeface?) {
+        bundledTypeface = typeface
+        typefaces.clear()
+        paints.clear()
+    }
 
     fun setCustomTypeface(typeface: Typeface?) {
         customTypeface = typeface
@@ -23,18 +38,17 @@ class AndroidTextMeasurer : TextMeasurer {
         paints.clear()
     }
 
+
     fun typefaceFor(font: FontSpec): Typeface {
         val key = "${font.family}-${font.weight}-${font.italic}"
         return typefaces.getOrPut(key) {
-            val family = when (font.family) {
-                FontFamilyKind.SERIF -> "serif"
-                FontFamilyKind.CONDENSED -> "sans-serif-condensed"
-                FontFamilyKind.MONOSPACE -> "monospace"
-                FontFamilyKind.CUSTOM -> return@getOrPut customTypeface ?: Typeface.SANS_SERIF
-                FontFamilyKind.SANS -> "sans-serif"
-            }
             val style = if (font.italic) Typeface.ITALIC else Typeface.NORMAL
-            val base = Typeface.create(family, style)
+            val base = when (font.family) {
+                FontFamilyKind.CUSTOM ->
+                    return@getOrPut bundledTypeface ?: customTypeface ?: manhwa(font) ?: Typeface.SANS_SERIF
+                FontFamilyKind.MONOSPACE -> Typeface.create("monospace", style)
+                else -> manhwa(font) ?: Typeface.create(systemFamily(font.family), style)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 Typeface.create(base, font.weight.androidWeight, font.italic)
             } else {
@@ -44,14 +58,32 @@ class AndroidTextMeasurer : TextMeasurer {
         }
     }
 
+    /** The bundled manhwa face for [font], or null when the family has none. */
+    private fun manhwa(font: FontSpec): Typeface? {
+        val path = ManhwaFonts.assetFor(font.family, font.weight, font.italic) ?: return null
+        val manager = assets ?: return null
+        return assetTypefaces.getOrPut(path) {
+            runCatching { Typeface.createFromAsset(manager, path) }.getOrNull()
+        }
+    }
+
+    private fun systemFamily(family: FontFamilyKind): String = when (family) {
+        FontFamilyKind.SERIF -> "serif"
+        FontFamilyKind.CONDENSED -> "sans-serif-condensed"
+        FontFamilyKind.MONOSPACE -> "monospace"
+        else -> "sans-serif"
+    }
+
     fun newPaint(sizePx: Float, font: FontSpec): Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         textSize = sizePx
         typeface = typefaceFor(font)
+        letterSpacing = font.tracking
         isSubpixelText = true
     }
 
     private fun paint(sizePx: Float, font: FontSpec): Paint {
-        val key = (sizePx.toBits().toLong() shl 12) or
+        val key = (sizePx.toBits().toLong() shl 20) or
+            (font.tracking.toRawBits().toLong() shl 12) or
             (font.family.ordinal.toLong() shl 4) or
             (font.weight.ordinal.toLong() shl 1) or
             (if (font.italic) 1L else 0L)
@@ -64,6 +96,12 @@ class AndroidTextMeasurer : TextMeasurer {
     override fun lineHeight(sizePx: Float, font: FontSpec): Float {
         val metrics = paint(sizePx, font).fontMetrics
         return metrics.descent - metrics.ascent + metrics.leading
+    }
+
+    override fun capHeight(sizePx: Float, font: FontSpec): Float {
+        val bounds = android.graphics.Rect()
+        paint(sizePx, font).getTextBounds("H", 0, 1, bounds)
+        return bounds.height().toFloat()
     }
 
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {

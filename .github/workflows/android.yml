@@ -70,6 +70,14 @@ jobs:
               app/build/outputs/apk/debug/app-arm64-v8a-debug.apk | head -4
           fi
 
+      - name: Prove the colorizer is inside the APK
+        run: |
+          APK=app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          ls -l "$APK"
+          unzip -l "$APK" | grep -E 'assets/onnx/colorizer-fp16.onnx' \
+            || { echo "the bundled colorizer is missing from the APK"; exit 1; }
+          unzip -l "$APK" | awk '/assets\/onnx\/colorizer-fp16.onnx/ {print "colorizer stored bytes:", $1}'
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

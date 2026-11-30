@@ -4,6 +4,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.TextRegion
+import kotlin.math.roundToInt
 
 /**
  * Puts the pieces of one speech bubble back together.
@@ -15,6 +16,11 @@ import com.manhwatranslate.core.model.TextRegion
  * they belong to before anything is erased or translated.
  */
 object RegionGrouper {
+
+    /** Share of a line's height at either end of the gap that belongs to the line, not the gap. */
+    private const val BAND_INSET_RATIO = 0.12f
+    private const val BAND_INSET_MIN = 2
+    private const val BAND_INSET_MAX = 6
 
     data class Options(
         /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
@@ -51,6 +57,7 @@ object RegionGrouper {
     }
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
+        if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
         val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
@@ -70,8 +77,17 @@ object RegionGrouper {
         val left = maxOf(upper.left, lower.left)
         val right = minOf(upper.right, lower.right)
         if (bottom <= top || right <= left) return true
-        val sampleTop = top.coerceIn(0, image.height - 1)
-        val sampleBottom = bottom.coerceIn(sampleTop + 1, image.height)
+        // The rows hugging either block are still that block's own ink: the descenders and shadow
+        // below the upper line, the tips of the lower line's ascenders. They are not what lies
+        // between two bubbles. A hand-drawn box leaves enough margin for that to go unnoticed, but
+        // a detector's tight box makes those rows most of the band, which is how two lines of one
+        // bubble ended up read as two separate blocks on a real page.
+        val inset = (maxOf(upper.height, lower.height) * BAND_INSET_RATIO)
+            .roundToInt()
+            .coerceIn(BAND_INSET_MIN, BAND_INSET_MAX)
+        if (bottom - top <= inset * 2) return true
+        val sampleTop = (top + inset).coerceIn(0, image.height - 1)
+        val sampleBottom = (bottom - inset).coerceIn(sampleTop + 1, image.height)
         var sum = 0.0
         var sumSquares = 0.0
         var count = 0
@@ -95,12 +111,16 @@ object RegionGrouper {
 
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
         val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val dominant = if (first.box.height >= second.box.height) first else second
         return first.copy(
             box = first.box.union(second.box),
             lines = lines,
             text = listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" "),
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
-            font = if (first.box.height >= second.box.height) first.font else second.font,
+            font = dominant.font,
+            rotationDegrees = dominant.rotationDegrees,
+            uprightWidthPx = if (dominant.rotationDegrees != 0f) dominant.uprightWidthPx else 0,
+            uprightHeightPx = if (dominant.rotationDegrees != 0f) dominant.uprightHeightPx else 0,
         )
     }
 }

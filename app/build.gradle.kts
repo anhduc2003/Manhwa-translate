@@ -30,8 +30,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.1"
+        versionCode = 27
+        versionName = "1.4.6"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -94,6 +94,10 @@ android {
         compose = true
     }
 
+    androidResources {
+        noCompress += listOf("onnx")
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -136,7 +140,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.exifinterface)
-    implementation(libs.google.play.services.auth)
 
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.text.recognition.korean)
@@ -145,6 +148,7 @@ dependencies {
     implementation(libs.mlkit.translate)
 
     implementation(libs.llama)
+    implementation(libs.onnxruntime.android)
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)

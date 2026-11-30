@@ -29,7 +29,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | <img src="https://img.shields.io/badge/1-Nh%E1%BA%ADn%20di%E1%BB%87n-6B4E9B?style=flat-square" alt="1"/> | Nhận diện vùng chữ bằng ML Kit (Hàn, Nhật, Trung, Latinh) hoặc PaddleOCR qua server. |
 | <img src="https://img.shields.io/badge/2-Xo%C3%A1%20ch%E1%BB%AF-B4463B?style=flat-square" alt="2"/> | Xoá chữ gốc bằng inpaint riêng, giữ nguyên nền, vân và gradient của bong bóng. |
 | <img src="https://img.shields.io/badge/3-D%E1%BB%8Bch-E0A458?style=flat-square" alt="3"/> | Dịch với bộ nguồn miễn phí tích hợp sẵn hoặc provider nâng cao có API key. |
-| <img src="https://img.shields.io/badge/4-V%E1%BA%BD%20l%E1%BA%A1i-5B8A5B?style=flat-square" alt="4"/> | Vẽ bản dịch khớp cỡ chữ, kiểu chữ và bong bóng gốc, có viền và bóng đổ. |
+| <img src="https://img.shields.io/badge/4-V%E1%BA%BD%20l%E1%BA%A1i-5B8A5B?style=flat-square" alt="4"/> | Vẽ bản dịch khớp cỡ chữ, kiểu chữ, màu chữ, viền và bóng đổ đo từ bản gốc. |
 
 ## Tính năng
 
@@ -57,7 +57,14 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew :app:assembleDebug   # APK: app/build/outputs/apk/debug/
 ./gradlew :core:test           # unit test thuật toán
 ./gradlew :demo:run            # chạy pipeline trên trang mẫu
+./gradlew :demo:realPage -Pargs="page.jpg out/"   # chạy trên một trang thật, máy tự đọc chữ
+./gradlew :demo:realPage -Pargs="page.jpg ocr.json out/"  # hoặc dùng khung chữ có sẵn
 ```
+
+`:demo:realPage` chạy `tiny_det.onnx` + `small_rec.onnx` (bộ dò và bộ đọc chữ đóng gói trong app)
+bằng ONNX Runtime trên desktop, nên một trang thật đi hết pipeline mà không cần khung chữ viết tay;
+`-Ptruth=ocr.json` in ra độ phủ của bộ dò so với khung tay, `-Ptruth` đi kèm `-Ptranslations=pairs.json`
+để layout dùng bản dịch thật, và `-Pfont=condensed` để đặt mọi khối bằng phông tiêu đề.
 
 ## Kiến trúc
 

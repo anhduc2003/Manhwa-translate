@@ -12,6 +12,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTile
+import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.runBlocking
@@ -39,8 +40,9 @@ class TranslationPipelineTest {
         return image
     }
 
-    private fun pipeline(): TranslationPipeline = TranslationPipeline(
-        recognizer = object : TileRecognizer {
+    private fun pipeline(ocr: TileRecognizer? = null, detector: TextDetector? = null): TranslationPipeline = TranslationPipeline(
+        textDetector = detector,
+        recognizer = ocr ?: object : TileRecognizer {
             override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
                 TextRegion(
                     id = 0,
@@ -82,6 +84,133 @@ class TranslationPipelineTest {
             diffusionSpread > solidSpread * 1.5f,
             "diffusion should carry the grain in, spreads were $solidSpread and $diffusionSpread",
         )
+    }
+
+    @Test
+    fun `the drawn size follows the size measured on the page`() {
+        val pipeline = pipeline()
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val loud = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HELLO")),
+            text = "HELLO",
+            originalTextSizePx = 46f,
+        )
+        val whispered = loud.copy(id = 1, originalTextSizePx = 13f)
+
+        val loudLayout = pipeline.layoutFor(loud, "XIN CHAO", options)
+        val whisperedLayout = pipeline.layoutFor(whispered, "XIN CHAO", options)
+
+        assertTrue(
+            loudLayout.textSizePx > whisperedLayout.textSizePx * 1.5f,
+            "a 46px original drew at ${loudLayout.textSizePx} and a 13px one at ${whisperedLayout.textSizePx}",
+        )
+    }
+
+    @Test
+    fun `auto script is decided on the first text tile and reused for the rest of the page`() {
+        val scripts = ArrayList<SourceScript>()
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                scripts += script
+                val at = RectI(tile.rect.left + 10, tile.rect.top + 10, tile.rect.left + 300, tile.rect.top + 60)
+                return listOf(
+                    TextRegion(
+                        id = 0,
+                        box = at,
+                        lines = listOf(TextLine(at, "HELLO THERE FRIEND")),
+                        text = "HELLO THERE FRIEND",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            }
+        }
+        runBlocking {
+            pipeline(ocr).process(
+                grainyBubble(),
+                PipelineOptions(script = SourceScript.AUTO, maxTileHeight = 200),
+            )
+        }
+        assertTrue(scripts.size > 2, "expected several tiles, saw ${scripts.size} reads")
+        assertEquals(SourceScript.AUTO, scripts.first())
+        assertEquals(listOf(SourceScript.LATIN), scripts.drop(1).distinct())
+    }
+
+    @Test
+    fun `a low-confidence region is read again from its own crop`() {
+        val note = RectI(340, 320, 620, 360)
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                val local = RectI(note.left - tile.rect.left, note.top - tile.rect.top, note.right - tile.rect.left, note.bottom - tile.rect.top)
+                val fromCrop = tile.rect.width < 900
+                val text = if (fromCrop) "I SURPRISED YOU" else "OSDINS"
+                val confidence = if (fromCrop) 0.95f else 0.5f
+                return listOf(
+                    TextRegion(
+                        id = 0,
+                        box = local,
+                        lines = listOf(TextLine(local, text)),
+                        text = text,
+                        script = SourceScript.LATIN,
+                        confidence = confidence,
+                    ),
+                )
+            }
+        }
+        val result = runBlocking {
+            pipeline(ocr).process(grainyBubble(), PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 900))
+        }
+        assertEquals(listOf("I SURPRISED YOU"), result.regions.map { it.text })
+    }
+
+    @Test
+    fun `an area read again comes back in page coordinates and as an erased crop of its size`() {
+        val area = RectI(250, 200, 750, 380)
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                val at = RectI(tile.rect.left + 40, tile.rect.top + 40, tile.rect.left + 300, tile.rect.top + 90)
+                return listOf(TextRegion(id = 0, box = at, lines = listOf(TextLine(at, "HELLO THERE FRIEND")), text = "HELLO THERE FRIEND", script = SourceScript.LATIN))
+            }
+        }
+        val reading = runBlocking {
+            pipeline(ocr).readArea(grainyBubble(), area, PipelineOptions(script = SourceScript.LATIN))
+        }
+        assertEquals(area.width, reading.cleaned.width)
+        assertEquals(area.height, reading.cleaned.height)
+        assertEquals(area.left + 40, reading.regions.single().box.left)
+        assertEquals(area.top + 40, reading.regions.single().box.top)
+    }
+
+    @Test
+    fun `tilted passes run only on tiles the detector finds lettering in`() {
+        val widths = ArrayList<Int>()
+        val ocr = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                widths += tile.rect.width
+                val at = RectI(tile.rect.left + 10, tile.rect.top + 10, tile.rect.left + 300, tile.rect.top + 60)
+                return listOf(
+                    TextRegion(
+                        id = 0,
+                        box = at,
+                        lines = listOf(TextLine(at, "HELLO THERE FRIEND")),
+                        text = "HELLO THERE FRIEND",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            }
+        }
+        val options = PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 200, rotationAngles = listOf(20f))
+        val blind = object : TextDetector {
+            override fun detect(image: ArgbImage): List<RectI> = emptyList()
+        }
+
+        runBlocking { pipeline(ocr).process(grainyBubble(), options) }
+        assertTrue(widths.any { it != 900 }, "without a detector the tilted passes should run")
+
+        widths.clear()
+        runBlocking { pipeline(ocr, blind).process(grainyBubble(), options.copy(detectMissedText = true)) }
+        assertEquals(setOf(900), widths.toSet())
     }
 
     private fun interiorSpread(image: ArgbImage): Float {
@@ -135,6 +264,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 image,
                 PipelineOptions(
@@ -145,6 +275,9 @@ class TranslationPipelineTest {
             )
         }
         assertEquals(pageHeight, result.image.height)
+        result.regions.forEach { r ->
+            println("RES region=${r.id} box=${r.box} corner=${Colors.luminance(result.cleanedImage.get(r.box.left + 4, r.box.top + 4))} center=${Colors.luminance(result.cleanedImage.get(r.box.centerX, r.box.centerY))}")
+        }
         assertEquals(boxes.size, result.regions.size, "every block should survive the band seams")
         assertEquals(boxes.size, result.translations.size)
         result.regions.forEachIndexed { index, region ->
@@ -197,6 +330,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 image,
                 PipelineOptions(
@@ -258,6 +392,7 @@ class TranslationPipelineTest {
             backupRecognizer = working,
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(page, PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 1800))
         }
         assertEquals(
@@ -310,6 +445,7 @@ class TranslationPipelineTest {
             },
         )
         val result = runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 page,
                 PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 1800),
@@ -353,6 +489,7 @@ class TranslationPipelineTest {
         )
         val page = ArgbImage.filled(600, 3000, Colors.opaque(250, 250, 250))
         runBlocking {
+            System.setProperty("erase.debug","1")
             pipeline.process(
                 page,
                 PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 700),

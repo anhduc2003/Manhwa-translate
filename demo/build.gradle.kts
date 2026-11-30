@@ -23,19 +23,61 @@ application {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libs.onnxruntime.desktop)
 }
 
 tasks.named<JavaExec>("run") {
     workingDir = rootProject.projectDir
 }
 
+tasks.register<JavaExec>("migan") {
+    group = "application"
+    description = "Scores SOLID, DIFFUSION, MODEL and AUTO erase on the synthetic page with the real MI-GAN graph"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.MiganMainKt")
+    workingDir = rootProject.projectDir
+    (project.findProperty("debug") as String?)?.let { systemProperty("glyph.debug", it) }
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
+tasks.register<JavaExec>("colorize") {
+    group = "application"
+    description = "Colorizes a greyscale page with a manga colorization graph and writes the render"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.ColorizeMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
+tasks.register<JavaExec>("palette") {
+    group = "application"
+    description = "Draws one bubble per kind of paper (white, grey, dark, coloured, shaded) and writes the palette's answer"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.PaletteGalleryMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx2g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
-    description = "Run the pipeline on a real page: -Pargs=\"image.jpg ocr.json outDir\""
+    description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.manhwatranslate.demo.RealPageMainKt")
     workingDir = rootProject.projectDir
     jvmArgs = listOf("-Xmx3g")
+    (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
+    (project.findProperty("truth") as String?)?.let { systemProperty("truth", it) }
+    (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
+    (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }

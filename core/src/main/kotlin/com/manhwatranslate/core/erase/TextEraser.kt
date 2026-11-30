@@ -1,341 +1,841 @@
 package com.manhwatranslate.core.erase
 
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class EraseMode {
-    /** Pick SOLID for flat bubbles, DIFFUSION for textured or gradient backgrounds. */
+    /** Pick SOLID for flat bubbles, MODEL/DIFFUSION for textured or gradient backgrounds. */
     AUTO,
     /** Paint the fitted background surface over the letters, then match the seam colours. */
     SOLID,
-    /** Grow the surrounding colours into the letters (nearest-neighbour diffusion). */
+    /** Grow the surrounding colours into the letters (harmonic + texture-preserving diffusion). */
     DIFFUSION,
+    /** Rebuild the hidden background with the trained on-device fill model (FillNet). */
+    MODEL,
 }
 
 data class EraseOptions(
     val mode: EraseMode = EraseMode.AUTO,
     val solidContrastThreshold: Float = 6f,
+    val maxSurfaceError: Float = 12f,
     val diffusionPasses: Int = 3,
+    /**
+     * Fill the erased letters with the bubble's own colour.
+     *
+     * On, the patch takes the colour the bubble has right under each letter — its tint, the
+     * gradient running across it and the grain of its paper — the seam with the surrounding pixels
+     * is corrected, and on flat paper the compression halo around the letters is painted back to
+     * the paper colour, so no silhouette of the old text survives. Off, the region keeps one flat
+     * colour, the paper measured for it, and nothing else is touched: a deliberately plainer patch
+     * for pages whose bubbles are already one colour, or for a reader who wants the fill kept
+     * simple. DIFFUSION and MODEL rebuild the background from the picture around it and so always
+     * match it; the switch is what the flat fill (SOLID, and AUTO on a flat bubble) obeys.
+     */
     val matchBackground: Boolean = true,
     /** After the fill, keeps going over ink the mask missed right next to it. */
     val removeResidualInk: Boolean = true,
-    /** Applies the seam colour correction on textured fills too, not just flat ones. */
+    /** Retained for option compatibility; harmonic diffusion already matches the seam directly. */
     val seamCorrectDiffusion: Boolean = true,
+    val seamCorrectionLimit: Float = 36f,
+    /**
+     * How far the neural fill must beat the surface fill before AUTO takes it, as a share of the
+     * paper's own pixel-to-pixel variation. That variation is the resolution of the comparison
+     * itself, so a win smaller than it is not a measurement, it is noise; the floor keeps a
+     * perfectly flat page from asking for a win of nothing.
+     */
+    val modelMarginShare: Float = 1f,
+
+    /**
+     * Wall-clock milliseconds of neural fill one page may spend, across all of its regions. The
+     * budget is in time rather than in windows so a slow phone spends it on fewer regions instead
+     * of the whole page overrunning; regions that arrive after it is spent take the geometric fill
+     * and say so in [EraseStats.budgetExhausted].
+     */
+    val modelBudgetMillis: Long = 600,
 )
 
 data class EraseStats(
     val mode: EraseMode,
     val pixelsErased: Int,
     val usedSurface: Boolean = false,
-)
+    /** Neural windows run for this region; 0 when the fill did not use the model. */
+    val modelTiles: Int = 0,
+    /** Why the neural fill was not used although [mode] or AUTO asked for it. */
+    val modelFailure: String? = null,
+    /**
+     * How AUTO reached its decision, in the units it was measured in: the surface fill's tint and
+     * grain error against the paper, and the neural fill's. Null for an explicitly requested mode.
+     */
+    val choice: String? = null,
+    /** True when this region took the geometric fill because the page's model budget was spent. */
+    val budgetExhausted: Boolean = false,
+) {
+    /** True when the fill that ran is not the one requested, because the model could not run. */
+    val fellBack: Boolean get() = modelFailure != null
+}
 
 /**
  * Removes masked letter pixels by reconstructing the background underneath them.
  */
 class TextEraser(
     private val options: EraseOptions = EraseOptions(),
+    /** Optional neural background filler; when absent or rejected, falls back to surface/harmonic fill. */
+    private val filler: BackgroundFiller? = null,
 ) {
+    /** Neural milliseconds spent on the page this eraser was built for. */
+    var modelMillis: Long = 0L
+        private set
+
+    /** Regions that took the geometric fill because the page budget was gone. */
+    var budgetSkips: Int = 0
+        private set
+
 
     fun erase(target: ArgbImage, mask: TextMask): EraseStats {
-        val mode = resolveMode(mask)
-        val pixels = target.pixels
-        val width = mask.width
+        if (options.mode == EraseMode.AUTO) return eraseAuto(target, mask)
+        val requested = options.mode
+        var mode = requested
         var erased = 0
-        val surface = mask.surface
+        var tiles = 0
+        var failure: String? = null
 
-        when (mode) {
-            EraseMode.SOLID -> {
-                for (index in mask.data.indices) {
-                    if (mask.data[index].toInt() == 0) continue
-                    val x = index % width
-                    val y = index / width
-                    val color = surface?.argbAt(x, y) ?: mask.backgroundArgb
-                    pixels[(mask.top + y) * target.width + mask.left + x] = color
-                    erased++
+        if (requested == EraseMode.MODEL) {
+            erased = fillWithModel(target, mask)
+            tiles = filler?.lastTiles ?: 0
+            if (erased > 0) {
+                erased += finishRegion(target, mask)
+            } else {
+                failure = filler?.lastFailure ?: "neural fill produced nothing"
+                mode = if (solidCovers(mask)) EraseMode.SOLID else EraseMode.DIFFUSION
+                erased = if (mode == EraseMode.SOLID) {
+                    eraseSolid(target, mask, mask.surface)
+                } else {
+                    diffuse(target, mask) + finishRegion(target, mask)
                 }
-                if (options.matchBackground && surface != null) applySeamCorrection(target, mask, surface)
-                if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
             }
-            EraseMode.DIFFUSION -> {
-                erased = diffuse(target, mask)
-                smoothInsideMask(target, mask, passes = maxOf(1, options.diffusionPasses))
-                if (options.matchBackground && options.seamCorrectDiffusion && mask.surface != null) {
-                    applySeamCorrection(target, mask, mask.surface)
-                }
-                if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
-            }
-            EraseMode.AUTO -> Unit
-        }
-
-        return EraseStats(mode, erased, usedSurface = surface != null && mode == EraseMode.SOLID)
-    }
-
-    private fun resolveMode(mask: TextMask): EraseMode = when (options.mode) {
-        EraseMode.AUTO -> if (mask.backgroundContrast <= options.solidContrastThreshold) {
-            EraseMode.SOLID
+        } else if (requested == EraseMode.SOLID) {
+            erased = eraseSolid(target, mask, mask.surface)
         } else {
-            EraseMode.DIFFUSION
+            erased = diffuse(target, mask)
+            if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
         }
-        else -> options.mode
+        return EraseStats(
+            mode = mode,
+            pixelsErased = erased,
+            usedSurface = usedSurface(mode, mask),
+            modelTiles = tiles,
+            modelFailure = failure,
+        )
     }
 
     /**
-     * The fitted surface is smooth, real paper is not. The difference between the two along the
-     * rim of the letters is pushed back into the patch with a falloff, so the fill matches the
-     * grain and colour drift around it instead of sitting on top as a flat stain.
+     * AUTO runs both fills over the same region and keeps the one that matches the paper around it
+     * better, so the neural fill can win anywhere it actually helps and loses only where the
+     * surface is measurably exact. Both scores are reported in [EraseStats.choice], which makes the
+     * decision checkable in a page report instead of hidden behind a threshold.
+     *
+     * The two errors are in colour-distance units against the clean paper: [tint] is how far the
+     * fill's mean strays from the fitted paper, [grain] is how far the fill's own pixel-to-pixel
+     * variation is from the paper's. A flat bubble scores the surface near zero on both; grain,
+     * gradient or painted detail under the letters scores it badly on grain, which is where the
+     * neural fill earns its windows.
      */
-    private fun applySeamCorrection(target: ArgbImage, mask: TextMask, surface: BackgroundSurface) {
+    private fun eraseAuto(target: ArgbImage, mask: TextMask): EraseStats {
+        val geometric = if (solidCovers(mask)) EraseMode.SOLID else EraseMode.DIFFUSION
+        if (geometric == EraseMode.SOLID) {
+            eraseSolid(target, mask, mask.surface)
+        } else {
+            diffuse(target, mask)
+        }
+        val coords = maskedPageIndices(target, mask)
+        if (coords.isEmpty()) {
+            return EraseStats(geometric, 0)
+        }
+        val surfaceValues = snapshot(target, coords)
+        val grain = ringGrain(target, mask)
+        val paperMean = surfaceMean(mask)
+        val margin = maxOf(MODEL_MARGIN_FLOOR, grain * options.modelMarginShare)
+        val surfaceScore = scoreFill(surfaceValues, mask, grain, paperMean)
+
+        val model = filler
+        if (model == null) {
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = usedSurface(geometric, mask),
+                choice = "no filler, surface %.2f".format(surfaceScore.total),
+            )
+        }
+
+        // The surface fill is compared with the paper it just replaced. When it already carries the
+        // paper's own colour and grain, there is nothing for a network to improve and the windows are
+        // not paid for; when it does not, the model runs and has to beat it on the same two numbers.
+        if (surfaceScore.total <= SURFACE_EXACT) {
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = usedSurface(geometric, mask),
+                choice = "surface exact %.2f (tint %.2f grain %.2f), model skipped".format(
+                    surfaceScore.total, surfaceScore.tint, surfaceScore.grain,
+                ),
+            )
+        }
+
+        // Every window costs real time on a phone, so the page has a budget and the regions that
+        // arrive after it is spent take the fill that was already measured for them.
+        if (modelMillis >= options.modelBudgetMillis) {
+            budgetSkips++
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = usedSurface(geometric, mask),
+                budgetExhausted = true,
+                choice = "budget spent after ${modelMillis}ms, surface %.2f".format(surfaceScore.total),
+            )
+        }
+
+        // One window, centred on the deepest part of the hole, decides whether the rest is worth
+        // paying for. A region that needs nine windows costs one to find out it does not need any.
+        val probe = probeRegion(mask)
+        var probeWon = false
+        if (probe != null) {
+            val probeCoords = maskedPageIndices(target, probe)
+            val probeSurface = snapshot(target, probeCoords)
+            val began = System.nanoTime()
+            val written = fillWithModel(target, probe)
+            modelMillis += (System.nanoTime() - began) / 1_000_000
+            if (written > 0) {
+                val probeModel = snapshot(target, probeCoords)
+                val probeModelScore = scoreFill(probeModel, probe, grain, paperMean)
+                val probeSurfaceScore = scoreFill(probeSurface, probe, grain, paperMean)
+                probeWon = probeModelScore.total + margin < probeSurfaceScore.total
+                restore(target, probeCoords, probeSurface)
+                if (System.getProperty("erase.debug") != null) {
+                    println("PROBE region=${mask.left},${mask.top} surface=${probeSurfaceScore.total} model=${probeModelScore.total} margin=$margin won=$probeWon")
+                }
+            } else {
+                val erased = coords.size + finishRegion(target, mask)
+                return EraseStats(
+                    mode = geometric,
+                    pixelsErased = erased,
+                    usedSurface = usedSurface(geometric, mask),
+                    modelFailure = model.lastFailure ?: "neural fill produced nothing",
+                    choice = "model failed, surface %.2f".format(surfaceScore.total),
+                )
+            }
+        }
+
+        if (probe != null && !probeWon) {
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = usedSurface(geometric, mask),
+                modelTiles = model.lastTiles,
+                choice = "surface %.2f beat the probe (margin %.2f)".format(surfaceScore.total, margin),
+            )
+        }
+
+        val began = System.nanoTime()
+        val written = fillWithModel(target, mask)
+        modelMillis += (System.nanoTime() - began) / 1_000_000
+        if (written <= 0) {
+            restore(target, coords, surfaceValues)
+            val erased = coords.size + finishRegion(target, mask)
+            return EraseStats(
+                mode = geometric,
+                pixelsErased = erased,
+                usedSurface = usedSurface(geometric, mask),
+                modelFailure = model.lastFailure ?: "neural fill produced nothing",
+                choice = "model failed, surface %.2f".format(surfaceScore.total),
+            )
+        }
+        val neural = snapshot(target, coords)
+        val modelScore = scoreFill(neural, mask, grain, paperMean)
+        val modelWins = modelScore.total + margin < surfaceScore.total
+        if (!modelWins) {
+            restore(target, coords, surfaceValues)
+        }
+        val erased = coords.size + finishRegion(target, mask)
+        return EraseStats(
+            mode = if (modelWins) EraseMode.MODEL else geometric,
+            pixelsErased = erased,
+            usedSurface = !modelWins && usedSurface(geometric, mask),
+            modelTiles = model.lastTiles,
+            choice = "surface %.2f (tint %.2f grain %.2f) vs model %.2f (tint %.2f grain %.2f), margin %.2f".format(
+                surfaceScore.total, surfaceScore.tint, surfaceScore.grain,
+                modelScore.total, modelScore.tint, modelScore.grain, margin,
+            ),
+        )
+    }
+
+    /**
+     * The part of the hole one window can answer for: a centred rectangle at most one model window
+     * wide and tall, trimmed to the mask's own bounds. Null when the hole is smaller than a few
+     * pixels, where a probe would cost more than it explains.
+     */
+    private fun probeRegion(mask: TextMask): TextMask? {
+        val filler = filler ?: return null
+        val edge = filler.probeSize
+        val width = minOf(mask.width, edge)
+        val height = minOf(mask.height, edge)
+        if (width < 16 || height < 16) return null
+        val left = mask.left + (mask.width - width) / 2
+        val top = mask.top + (mask.height - height) / 2
+        return mask.subRegion(RectI(left, top, left + width, top + height))
+    }
+
+    /** Pixels of the page covered by the mask, in row order. */
+    private fun maskedPageIndices(target: ArgbImage, mask: TextMask): IntArray {
+        var count = 0
+        for (value in mask.data) if (value.toInt() != 0) count++
+        val indices = IntArray(count)
+        var at = 0
+        for (y in 0 until mask.height) {
+            val row = (mask.top + y) * target.width + mask.left
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() != 0) indices[at++] = row + x
+            }
+        }
+        return indices
+    }
+
+    private fun snapshot(target: ArgbImage, coords: IntArray): IntArray {
+        val out = IntArray(coords.size)
+        for (i in coords.indices) out[i] = target.pixels[coords[i]]
+        return out
+    }
+
+    private fun restore(target: ArgbImage, coords: IntArray, values: IntArray) {
+        for (i in coords.indices) target.pixels[coords[i]] = values[i]
+    }
+
+    private data class FillScore(val tint: Float, val grain: Float) {
+        val total: Float get() = tint + grain
+    }
+
+    private fun scoreFill(
+        values: IntArray,
+        mask: TextMask,
+        paperGrain: Float,
+        paperMean: Int,
+    ): FillScore {
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (value in values) {
+            r += Colors.red(value)
+            g += Colors.green(value)
+            b += Colors.blue(value)
+        }
+        val count = values.size.coerceAtLeast(1)
+        val mean = Colors.opaque((r / count).toInt(), (g / count).toInt(), (b / count).toInt())
+
+        val position = IntArray(mask.width * mask.height) { -1 }
+        var at = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() != 0) position[y * mask.width + x] = at++
+            }
+        }
+        var sum = 0f
+        var pairs = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val here = position[y * mask.width + x]
+                if (here < 0) continue
+                if (x + 1 < mask.width) {
+                    val next = position[y * mask.width + x + 1]
+                    if (next >= 0) {
+                        sum += Colors.distance(values[here], values[next])
+                        pairs++
+                    }
+                }
+                if (y + 1 < mask.height) {
+                    val next = position[(y + 1) * mask.width + x]
+                    if (next >= 0) {
+                        sum += Colors.distance(values[here], values[next])
+                        pairs++
+                    }
+                }
+            }
+        }
+        val grain = if (pairs > 0) sum / pairs else 0f
+        return FillScore(Colors.distance(mean, paperMean), abs(grain - paperGrain))
+    }
+
+    private fun surfaceMean(mask: TextMask): Int {
+        val surface = mask.surface ?: return mask.backgroundArgb
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var count = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                r += surface.redAt(x, y)
+                g += surface.greenAt(x, y)
+                b += surface.blueAt(x, y)
+                count++
+            }
+        }
+        if (count == 0) return mask.backgroundArgb
+        return Colors.opaque((r / count).roundToInt(), (g / count).roundToInt(), (b / count).roundToInt())
+    }
+
+    /** Pixel-to-pixel variation of the clean paper in the ring just outside the mask. */
+    private fun ringGrain(target: ArgbImage, mask: TextMask): Float {
+        val distance = ringDistance(mask, RING_FAR + 1)
+        var sum = 0f
+        var count = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val d = distance[y * mask.width + x]
+                if (d < RING_NEAR + 1 || d > RING_FAR) continue
+                val here = target.get(mask.left + x, mask.top + y)
+                if (x + 1 < mask.width) {
+                    val next = distance[y * mask.width + x + 1]
+                    if (next >= RING_NEAR + 1 && next <= RING_FAR) {
+                        sum += Colors.distance(here, target.get(mask.left + x + 1, mask.top + y))
+                        count++
+                    }
+                }
+                if (y + 1 < mask.height) {
+                    val next = distance[(y + 1) * mask.width + x]
+                    if (next >= RING_NEAR + 1 && next <= RING_FAR) {
+                        sum += Colors.distance(here, target.get(mask.left + x, mask.top + y + 1))
+                        count++
+                    }
+                }
+            }
+        }
+        return if (count > 0) sum / count else 0f
+    }
+
+    /**
+     * City-block distance from every pixel of the mask's box to the nearest masked pixel, saturated
+     * at [limit]. One separable pass each way, so measuring a ring costs the box rather than the box
+     * times a window.
+     */
+    private fun ringDistance(mask: TextMask, limit: Int): IntArray {
+        val width = mask.width
+        val height = mask.height
+        val distance = IntArray(width * height) { limit }
+        for (index in mask.data.indices) {
+            if (mask.data[index].toInt() != 0) distance[index] = 0
+        }
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 1 until width) {
+                val previous = distance[row + x - 1] + 1
+                if (previous < distance[row + x]) distance[row + x] = previous
+            }
+            for (x in width - 2 downTo 0) {
+                val next = distance[row + x + 1] + 1
+                if (next < distance[row + x]) distance[row + x] = next
+            }
+        }
+        for (x in 0 until width) {
+            for (y in 1 until height) {
+                val previous = distance[(y - 1) * width + x] + 1
+                if (previous < distance[y * width + x]) distance[y * width + x] = previous
+            }
+            for (y in height - 2 downTo 0) {
+                val next = distance[(y + 1) * width + x] + 1
+                if (next < distance[y * width + x]) distance[y * width + x] = next
+            }
+        }
+        return distance
+    }
+
+    /**
+     * Paints the mask over with the bubble's own colour.
+     *
+     * [surface] is the colour the bubble has under each letter — its tint, its gradient and its
+     * grain, fitted from the ring around the letters — and it is used only while
+     * [EraseOptions.matchBackground] is on. With matching off the region keeps one flat colour, the
+     * paper that was measured for it, so the patch is deliberately plainer than the bubble. The seam
+     * work below follows the same switch: with nothing to match, there is no seam to correct and no
+     * halo to flatten.
+     */
+    private fun eraseSolid(target: ArgbImage, mask: TextMask, surface: BackgroundSurface?): Int {
+        val fitted = surface.takeIf { options.matchBackground }
+        val pixels = target.pixels
+        val width = mask.width
+        var erased = 0
+        for (index in mask.data.indices) {
+            if (mask.data[index].toInt() == 0) continue
+            val x = index % width
+            val y = index / width
+            val color = fitted?.argbAt(x, y) ?: mask.backgroundArgb
+            pixels[(mask.top + y) * target.width + mask.left + x] = color
+            erased++
+        }
+        if (fitted != null) applyHarmonicSeamCorrection(target, mask, fitted)
+        if (options.removeResidualInk) {
+            erased += eraseResidualInk(target, mask)
+        }
+        if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
+        return erased
+    }
+
+    /**
+     * On flat paper the fitted fill and the compression halo around the letters are a shade off
+     * the real paper, which leaves a faint silhouette of the old text. Painting both with the
+     * paper colour the rest of the box already has removes it. Only pixels already within
+     * [HALO_TOLERANCE] of that colour move, so artwork and outlines are never repainted.
+     */
+    private fun flattenPaperHalo(target: ArgbImage, mask: TextMask) {
+        val counts = HashMap<Int, Int>()
+        var sampled = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (nearMask(mask, x, y, mask.width, mask.height, HALO_RADIUS)) continue
+                val color = target.get(mask.left + x, mask.top + y)
+                counts[color] = (counts[color] ?: 0) + 1
+                sampled++
+            }
+        }
+        if (sampled == 0) return
+        val paper = counts.maxByOrNull { it.value }?.takeIf { it.value >= sampled * MIN_PAPER_SHARE }?.key ?: return
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!nearMask(mask, x, y, mask.width, mask.height, HALO_RADIUS)) continue
+                val pageX = mask.left + x
+                val pageY = mask.top + y
+                if (Colors.distance(target.get(pageX, pageY), paper) <= HALO_TOLERANCE) {
+                    target.set(pageX, pageY, paper)
+                }
+            }
+        }
+    }
+
+    /** Paper flat and noise-free enough that the fitted surface reproduces it exactly. */
+    private fun isFlatPaper(mask: TextMask): Boolean =
+        mask.backgroundContrast <= FLAT_PAPER_CONTRAST && mask.surfaceError <= FLAT_PAPER_ERROR
+
+    /** True when this run painted the bubble's fitted colour rather than one flat paper colour. */
+    private fun usedSurface(mode: EraseMode, mask: TextMask): Boolean =
+        options.matchBackground && mode == EraseMode.SOLID && mask.surface != null
+
+    /** Loose form of [isFlatPaper]: the surface still explains the paper, grain included. */
+    private fun solidCovers(mask: TextMask): Boolean =
+        mask.backgroundContrast <= options.solidContrastThreshold &&
+            mask.surfaceError <= options.maxSurfaceError
+
+    /**
+     * Runs the neural fill over the mask plus a ring of real context. Returns the number of pixels
+     * written, and leaves [BackgroundFiller.lastFailure] set when nothing was written, so the
+     * caller can report why instead of falling back unnoticed.
+     */
+    private fun fillWithModel(target: ArgbImage, mask: TextMask): Int {
+        val model = filler ?: return 0
+        val rect = RectI(
+            mask.left - MODEL_CONTEXT,
+            mask.top - MODEL_CONTEXT,
+            mask.right + MODEL_CONTEXT,
+            mask.bottom + MODEL_CONTEXT,
+        ).clamped(target.width, target.height) ?: return 0
+        val crop = target.crop(rect)
+        val local = mask.translated(-rect.left, -rect.top)
+        val rebuilt = try {
+            model.fill(crop, local)
+        } catch (_: Throwable) {
+            null
+        } ?: return 0
+        if (rebuilt.width != crop.width || rebuilt.height != crop.height) return 0
+        var erased = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                target.set(mask.left + x, mask.top + y, rebuilt.get(local.left + x, local.top + y))
+                erased++
+            }
+        }
+        return erased
+    }
+
+    /** Cleanup that is the same whichever fill won: leftover ink and the compression halo. */
+    private fun finishRegion(target: ArgbImage, mask: TextMask): Int {
+        var erased = 0
+        if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
+        if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
+        return erased
+    }
+
+    private companion object {
+        const val MODEL_CONTEXT = 64
+        const val RING_NEAR = 2
+        const val RING_FAR = 7
+        /** A tint or grain difference below this is invisible, so the surface fill is already exact. */
+        const val SURFACE_EXACT = 1.5f
+        const val MODEL_MARGIN_FLOOR = 2f
+        const val FLAT_PAPER_CONTRAST = 3.5f
+        const val FLAT_PAPER_ERROR = 6f
+        const val HALO_RADIUS = 4
+        const val HALO_TOLERANCE = 10f
+        const val MIN_PAPER_SHARE = 0.4f
+    }
+
+    /**
+     * Solves Laplace's equation inside the mask from clean rim colour offsets (real_rim - surface),
+     * excluding anti-aliased ink fringes and outlier borders. Because harmonic interpolation has
+     * no premature decay, even wide letter strokes match the surrounding paper seamlessly with no
+     * ghost silhouette left behind.
+     */
+    private fun applyHarmonicSeamCorrection(
+        target: ArgbImage,
+        mask: TextMask,
+        surface: BackgroundSurface,
+    ) {
         val width = mask.width
         val height = mask.height
         val pageWidth = target.width
         val pixels = target.pixels
         val size = width * height
-        val deltaR = FloatArray(size)
-        val deltaG = FloatArray(size)
-        val deltaB = FloatArray(size)
-        val scratchR = FloatArray(size)
-        val scratchG = FloatArray(size)
-        val scratchB = FloatArray(size)
 
-        var seeded = false
+        val candidateErr = FloatArray(size)
+        val candidateFlag = BooleanArray(size)
+        val errors = FloatArray(size)
+        var errCount = 0
+
         for (y in 0 until height) {
             for (x in 0 until width) {
                 val index = y * width + x
                 if (mask.data[index].toInt() != 0) continue
-                if (!nearMask(mask, x, y, width, height)) continue
+                if (!nearMask(mask, x, y, width, height, radius = 2)) continue
+                val pixel = pixels[(mask.top + y) * pageWidth + mask.left + x]
+                val bg = surface.argbAt(x, y)
+                if (HarmonicFill.isInkLikePixel(pixel, bg, mask, residualLimit = 44f)) continue
+                val dist = Colors.distance(pixel, bg)
+                candidateErr[index] = dist
+                candidateFlag[index] = true
+                errors[errCount++] = dist
+            }
+        }
+        if (errCount == 0) return
+
+        val sortedErrors = errors.copyOf(errCount).apply { sort() }
+        val medianErr = sortedErrors[errCount / 2]
+        val outlierCutoff = maxOf(28f, medianErr * 2.5f)
+
+        val deltaR = FloatArray(size)
+        val deltaG = FloatArray(size)
+        val deltaB = FloatArray(size)
+        val seeded = BooleanArray(size)
+        var anySeed = false
+
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (!candidateFlag[index] || candidateErr[index] > outlierCutoff) continue
                 val pixel = pixels[(mask.top + y) * pageWidth + mask.left + x]
                 deltaR[index] = Colors.red(pixel) - surface.redAt(x, y)
                 deltaG[index] = Colors.green(pixel) - surface.greenAt(x, y)
                 deltaB[index] = Colors.blue(pixel) - surface.blueAt(x, y)
-                seeded = true
+                seeded[index] = true
+                anySeed = true
             }
         }
-        if (!seeded) return
+        if (!anySeed) return
 
-        val decay = 0.92f
-        repeat(10) {
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-                    val index = y * width + x
-                    if (mask.data[index].toInt() == 0) continue
-                    var sumR = deltaR[index]
-                    var sumG = deltaG[index]
-                    var sumB = deltaB[index]
-                    var count = 1
-                    if (x > 0) {
-                        sumR += deltaR[index - 1]; sumG += deltaG[index - 1]; sumB += deltaB[index - 1]; count++
-                    }
-                    if (x + 1 < width) {
-                        sumR += deltaR[index + 1]; sumG += deltaG[index + 1]; sumB += deltaB[index + 1]; count++
-                    }
-                    if (y > 0) {
-                        sumR += deltaR[index - width]; sumG += deltaG[index - width]; sumB += deltaB[index - width]; count++
-                    }
-                    if (y + 1 < height) {
-                        sumR += deltaR[index + width]; sumG += deltaG[index + width]; sumB += deltaB[index + width]; count++
-                    }
-                    val divisor = count.toFloat()
-                    scratchR[index] = (sumR / divisor) * decay
-                    scratchG[index] = (sumG / divisor) * decay
-                    scratchB[index] = (sumB / divisor) * decay
+        // Collect masked indices for fast relaxation without scanning unmasked pixels each pass.
+        val masked = IntArray(size)
+        var maskedCount = 0
+        for (index in 0 until size) {
+            if (mask.data[index].toInt() != 0) masked[maskedCount++] = index
+        }
+        if (maskedCount == 0) return
+
+        // Seed initial delta inside the mask with the median rim offset for fast SOR convergence.
+        var meanR = 0.0
+        var meanG = 0.0
+        var meanB = 0.0
+        var seedCount = 0
+        for (index in 0 until size) {
+            if (seeded[index]) {
+                meanR += deltaR[index]
+                meanG += deltaG[index]
+                meanB += deltaB[index]
+                seedCount++
+            }
+        }
+        val initR = (meanR / seedCount).toFloat()
+        val initG = (meanG / seedCount).toFloat()
+        val initB = (meanB / seedCount).toFloat()
+        for (k in 0 until maskedCount) {
+            val idx = masked[k]
+            deltaR[idx] = initR
+            deltaG[idx] = initG
+            deltaB[idx] = initB
+        }
+
+        val omega = 1.55f
+        repeat(24) {
+            for (k in 0 until maskedCount) {
+                val index = masked[k]
+                val x = index % width
+                val y = index / width
+                var sumR = 0f
+                var sumG = 0f
+                var sumB = 0f
+                var count = 0
+                if (x > 0 && (mask.data[index - 1].toInt() != 0 || seeded[index - 1])) {
+                    sumR += deltaR[index - 1]; sumG += deltaG[index - 1]; sumB += deltaB[index - 1]; count++
+                }
+                if (x + 1 < width && (mask.data[index + 1].toInt() != 0 || seeded[index + 1])) {
+                    sumR += deltaR[index + 1]; sumG += deltaG[index + 1]; sumB += deltaB[index + 1]; count++
+                }
+                if (y > 0 && (mask.data[index - width].toInt() != 0 || seeded[index - width])) {
+                    sumR += deltaR[index - width]; sumG += deltaG[index - width]; sumB += deltaB[index - width]; count++
+                }
+                if (y + 1 < height && (mask.data[index + width].toInt() != 0 || seeded[index + width])) {
+                    sumR += deltaR[index + width]; sumG += deltaG[index + width]; sumB += deltaB[index + width]; count++
+                }
+                if (count > 0) {
+                    val avgR = sumR / count
+                    val avgG = sumG / count
+                    val avgB = sumB / count
+                    deltaR[index] = deltaR[index] + omega * (avgR - deltaR[index])
+                    deltaG[index] = deltaG[index] + omega * (avgG - deltaG[index])
+                    deltaB[index] = deltaB[index] + omega * (avgB - deltaB[index])
                 }
             }
-            for (index in 0 until size) {
-                if (mask.data[index].toInt() == 0) continue
-                deltaR[index] = scratchR[index]
-                deltaG[index] = scratchG[index]
-                deltaB[index] = scratchB[index]
-            }
         }
 
-        for (index in 0 until size) {
-            if (mask.data[index].toInt() == 0) continue
+        val limit = options.seamCorrectionLimit
+        for (k in 0 until maskedCount) {
+            val index = masked[k]
             val x = index % width
             val y = index / width
             val pageIndex = (mask.top + y) * pageWidth + mask.left + x
             val pixel = pixels[pageIndex]
-            val red = (Colors.red(pixel) + deltaR[index]).toInt().coerceIn(0, 255)
-            val green = (Colors.green(pixel) + deltaG[index]).toInt().coerceIn(0, 255)
-            val blue = (Colors.blue(pixel) + deltaB[index]).toInt().coerceIn(0, 255)
+            val red = (Colors.red(pixel) + deltaR[index].coerceIn(-limit, limit)).toInt().coerceIn(0, 255)
+            val green = (Colors.green(pixel) + deltaG[index].coerceIn(-limit, limit)).toInt().coerceIn(0, 255)
+            val blue = (Colors.blue(pixel) + deltaB[index].coerceIn(-limit, limit)).toInt().coerceIn(0, 255)
             pixels[pageIndex] = Colors.pack(Colors.alpha(pixel), red, green, blue)
         }
     }
 
     /**
-     * Anti-aliased rims and letters whose box was drawn a little short leave a grey ghost behind.
-     * Anything still much closer to the letter colour than to the reconstructed paper, and close
-     * to what was just erased, gets the paper colour too; artwork of another colour is untouched.
+     * Cleans anti-aliased rims and thin leftover ink strokes immediately adjacent to the mask.
+     * Restricted to [nearMask] so distant speech bubble borders or unrelated artwork in the margin
+     * are never erased.
      */
     private fun eraseResidualInk(target: ArgbImage, mask: TextMask): Int {
-        val surface = mask.surface ?: return 0
+        val surface = mask.surface
         val width = mask.width
         val height = mask.height
         val pageWidth = target.width
         val pixels = target.pixels
-        val quietPaper = mask.backgroundContrast < 6f
         var painted = 0
+
+        val roi = mask.roiMask
         repeat(2) { pass ->
-            var changed = 0
+            val replacements = ArrayList<Pair<Int, Int>>()
             for (y in 0 until height) {
                 for (x in 0 until width) {
-                    if (mask.data[y * width + x].toInt() != 0) continue
-                    if (!quietPaper && !nearMask(mask, x, y, width, height)) continue
+                    val idx = y * width + x
+                    if (mask.data[idx].toInt() != 0) continue
+                    if (roi != null && !nearRoi(roi, x, y, width, height)) continue
+                    if (!nearMask(mask, x, y, width, height, radius = 2)) continue
                     val pageIndex = (mask.top + y) * pageWidth + mask.left + x
                     val pixel = pixels[pageIndex]
-                    val paper = surface.argbAt(x, y)
+                    val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
                     val paperDistance = Colors.distance(pixel, paper)
-                    if (paperDistance <= 20f) continue
-                    if (Colors.distance(pixel, mask.inkArgb) >= paperDistance) continue
-                    pixels[pageIndex] = paper
-                    changed++
+                    if (paperDistance <= 22f) continue
+                    if (!HarmonicFill.isInkLikePixel(pixel, paper, mask, residualLimit = 56f)) continue
+                    val replacement = cleanNeighborOrPaper(pixels, mask, x, y, pageWidth, paper)
+                    replacements += pageIndex to replacement
                 }
             }
-            painted += changed
-            if (changed == 0 || pass == 1) return painted
+            for ((pageIndex, color) in replacements) {
+                pixels[pageIndex] = color
+            }
+            painted += replacements.size
+            if (replacements.isEmpty() || pass == 1) return painted
         }
         return painted
     }
 
-    private fun nearMask(mask: TextMask, x: Int, y: Int, width: Int, height: Int): Boolean {
-        for (dy in -2..2) {
-            val ny = y + dy
-            if (ny < 0 || ny >= height) continue
-            for (dx in -2..2) {
-                val nx = x + dx
-                if (nx < 0 || nx >= width) continue
-                if (mask.data[ny * width + nx].toInt() != 0) return true
-            }
-        }
-        return false
-    }
-
-    /** Multi-source BFS that grows the nearest unmasked colour into every masked pixel. */
-    private fun diffuse(target: ArgbImage, mask: TextMask): Int {
-        val width = mask.width
-        val height = mask.height
-        val pageWidth = target.width
-        val pixels = target.pixels
-        val visited = BooleanArray(width * height)
-        val queue = IntArray(width * height)
-        var head = 0
-        var tail = 0
-
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (mask.data[index].toInt() != 0) continue
-                visited[index] = true
-                if (hasMaskedNeighbour(mask, x, y, width, height)) {
-                    queue[tail++] = index
-                }
-            }
-        }
-
-        var filled = 0
-        while (head < tail) {
-            val index = queue[head++]
-            val x = index % width
-            val y = index / width
-            val sourceColor = pixels[(mask.top + y) * pageWidth + mask.left + x]
-            for (dy in -1..1) {
-                val ny = y + dy
-                if (ny < 0 || ny >= height) continue
-                for (dx in -1..1) {
-                    if (dx == 0 && dy == 0) continue
-                    val nx = x + dx
-                    if (nx < 0 || nx >= width) continue
-                    val nIndex = ny * width + nx
-                    if (visited[nIndex]) continue
-                    if (mask.data[nIndex].toInt() == 0) {
-                        visited[nIndex] = true
-                        continue
-                    }
-                    visited[nIndex] = true
-                    pixels[(mask.top + ny) * pageWidth + mask.left + nx] = sourceColor
-                    queue[tail++] = nIndex
-                    filled++
-                }
-            }
-        }
-
-        if (filled == 0) {
-            for (index in mask.data.indices) {
-                if (mask.data[index].toInt() == 0) continue
-                val x = index % width
-                val y = index / width
-                pixels[(mask.top + y) * pageWidth + mask.left + x] =
-                    mask.surface?.argbAt(x, y) ?: mask.backgroundArgb
-                filled++
-            }
-        }
-        return filled
-    }
-
-    private fun hasMaskedNeighbour(mask: TextMask, x: Int, y: Int, width: Int, height: Int): Boolean {
+    private fun nearRoi(roi: ByteArray, x: Int, y: Int, width: Int, height: Int): Boolean {
+        if (roi[y * width + x].toInt() != 0) return true
         for (dy in -1..1) {
             val ny = y + dy
             if (ny < 0 || ny >= height) continue
             for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
                 val nx = x + dx
                 if (nx < 0 || nx >= width) continue
-                if (mask.data[ny * width + nx].toInt() != 0) return true
+                if (roi[ny * width + nx].toInt() != 0) return true
             }
         }
         return false
     }
 
-    /**
-     * Averages only the ring of masked pixels next to real background, so the fill fuses with
-     * the bubble edge while interior colours keep the surrounding gradients intact.
-     */
-    private fun smoothInsideMask(target: ArgbImage, mask: TextMask, passes: Int) {
-        val width = mask.width
-        val height = mask.height
-        val pageWidth = target.width
-        val pixels = target.pixels
-        val interior = mask.data.copyOf()
-        Morphology.erode(interior, width, height, 2)
-        val band = BooleanArray(width * height) { index ->
-            mask.data[index].toInt() != 0 && interior[index].toInt() == 0
-        }
-        if (band.none { it }) return
-        val scratch = IntArray(width * height)
-        // Also smooth the deep interior on textured fills so a patch does not carry a flat
-        // colour in the middle of a shaded or grainy bubble; the extra passes blend it with the
-        // surrounding texture instead of leaving a visible stain.
-        val core = BooleanArray(width * height) { index ->
-            mask.data[index].toInt() != 0 && interior[index].toInt() != 0
-        }
-        repeat(passes) {
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-                    val index = y * width + x
-                    if (!band[index] && !core[index]) continue
-                    var a = 0
-                    var r = 0
-                    var g = 0
-                    var b = 0
-                    var count = 0
-                    for (dy in -1..1) {
-                        val ny = (y + dy).coerceIn(0, height - 1)
-                        for (dx in -1..1) {
-                            val nx = (x + dx).coerceIn(0, width - 1)
-                            val pixel = pixels[(mask.top + ny) * pageWidth + mask.left + nx]
-                            a += Colors.alpha(pixel)
-                            r += Colors.red(pixel)
-                            g += Colors.green(pixel)
-                            b += Colors.blue(pixel)
-                            count++
-                        }
-                    }
-                    scratch[index] = Colors.pack(a / count, r / count, g / count, b / count)
-                }
-            }
-            for (index in band.indices) {
-                if (!band[index] && !core[index]) continue
-                pixels[(mask.top + index / width) * pageWidth + mask.left + index % width] = scratch[index]
+    private fun cleanNeighborOrPaper(
+        pixels: IntArray,
+        mask: TextMask,
+        cx: Int,
+        cy: Int,
+        pageWidth: Int,
+        fallback: Int,
+    ): Int {
+        var r = 0
+        var g = 0
+        var b = 0
+        var count = 0
+        for (dy in -1..1) {
+            val ny = cy + dy
+            if (ny < 0 || ny >= mask.height) continue
+            for (dx in -1..1) {
+                if (dx == 0 && dy == 0) continue
+                val nx = cx + dx
+                if (nx < 0 || nx >= mask.width) continue
+                val nIdx = ny * mask.width + nx
+                if (mask.data[nIdx].toInt() == 0) continue
+                val pixel = pixels[(mask.top + ny) * pageWidth + mask.left + nx]
+                r += Colors.red(pixel)
+                g += Colors.green(pixel)
+                b += Colors.blue(pixel)
+                count++
             }
         }
+        return if (count > 0) Colors.opaque(r / count, g / count, b / count) else fallback
     }
+
+    private fun nearMask(mask: TextMask, x: Int, y: Int, width: Int, height: Int, radius: Int = 2): Boolean {
+        val yFrom = maxOf(0, y - radius)
+        val yTo = minOf(height - 1, y + radius)
+        val xFrom = maxOf(0, x - radius)
+        val xTo = minOf(width - 1, x + radius)
+        for (ny in yFrom..yTo) {
+            val rowOffset = ny * width
+            for (nx in xFrom..xTo) {
+                if (mask.data[rowOffset + nx].toInt() != 0) return true
+            }
+        }
+        return false
+    }
+
+    /** Paints the harmonic reconstruction of the background, one masked pixel at a time. */
+    private fun diffuse(target: ArgbImage, mask: TextMask): Int {
+        val filled = HarmonicFill.reconstruct(target, mask, options.diffusionPasses)
+        var erased = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val index = y * mask.width + x
+                if (mask.data[index].toInt() == 0) continue
+                target.set(mask.left + x, mask.top + y, filled[index])
+                erased++
+            }
+        }
+        return erased
+    }
+
 }

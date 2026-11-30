@@ -1,0 +1,803 @@
+package com.manhwatranslate.core.layout
+
+import com.manhwatranslate.core.erase.InkMetrics
+import com.manhwatranslate.core.erase.TextMask
+import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.image.Colors
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** One colour of a measured gradient, at [position] from 0 to 1 along the gradient axis. */
+@Serializable
+data class InkStop(val position: Float, val argb: Int)
+
+/**
+ * Ink that changes colour across the lettering, measured from the source.
+ *
+ * [dx] and [dy] are a unit vector pointing along the change. A block is filled with this by
+ * projecting its own box onto that vector, so the same measurement draws the same gradient in every
+ * compositor instead of each one guessing at geometry.
+ */
+@Serializable
+data class InkGradient(val dx: Float, val dy: Float, val stops: List<InkStop>) {
+    val isVertical: Boolean get() = abs(dy) >= abs(dx)
+
+    /** The two ends of the gradient for a box, in draw coordinates. */
+    fun axisFor(left: Float, top: Float, right: Float, bottom: Float): GradientAxis {
+        val corners = floatArrayOf(left, right)
+        val rows = floatArrayOf(top, bottom)
+        var lowest = Float.MAX_VALUE
+        var highest = -Float.MAX_VALUE
+        for (x in corners) {
+            for (y in rows) {
+                val projection = x * dx + y * dy
+                if (projection < lowest) lowest = projection
+                if (projection > highest) highest = projection
+            }
+        }
+        val centerX = (left + right) / 2f
+        val centerY = (top + bottom) / 2f
+        val half = (highest - lowest) / 2f
+        return GradientAxis(
+            x0 = centerX - dx * half,
+            y0 = centerY - dy * half,
+            x1 = centerX + dx * half,
+            y1 = centerY + dy * half,
+        )
+    }
+
+    /** Colour at [t] along the gradient, interpolated between the measured stops. */
+    fun colorAt(t: Float): Int {
+        if (stops.isEmpty()) return 0
+        val position = t.coerceIn(0f, 1f)
+        var previous = stops.first()
+        if (position <= previous.position) return previous.argb
+        for (stop in stops.drop(1)) {
+            if (position <= stop.position) {
+                val span = (stop.position - previous.position).coerceAtLeast(1e-4f)
+                val share = (position - previous.position) / span
+                return Colors.pack(
+                    0xFF,
+                    (Colors.red(previous.argb) + (Colors.red(stop.argb) - Colors.red(previous.argb)) * share).toInt(),
+                    (Colors.green(previous.argb) + (Colors.green(stop.argb) - Colors.green(previous.argb)) * share).toInt(),
+                    (Colors.blue(previous.argb) + (Colors.blue(stop.argb) - Colors.blue(previous.argb)) * share).toInt(),
+                )
+            }
+            previous = stop
+        }
+        return previous.argb
+    }
+
+    /** Mean colour of the gradient, for contrast checks and reports. */
+    val meanArgb: Int
+        get() {
+            if (stops.isEmpty()) return 0
+            var r = 0
+            var g = 0
+            var b = 0
+            for (stop in stops) {
+                r += Colors.red(stop.argb)
+                g += Colors.green(stop.argb)
+                b += Colors.blue(stop.argb)
+            }
+            return Colors.opaque(r / stops.size, g / stops.size, b / stops.size)
+        }
+
+    /** True when two lines of lettering of the same block look the same. */
+    fun sameAs(other: InkGradient?): Boolean {
+        if (other == null || stops.size != other.stops.size) return false
+        return stops.indices.all { Colors.distance(stops[it].argb, other.stops[it].argb) < 40f }
+    }
+}
+
+/** Where a gradient starts and ends in draw coordinates. */
+@Serializable
+data class GradientAxis(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
+    val lengthSquared: Float get() = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
+}
+
+/**
+ * A drop shadow measured from the second ink of the source lettering.
+ *
+ * [argb] is the colour the shadow has on the artwork, so drawing it over the same paper
+ * reproduces it; there is no separate opacity to guess at.
+ */
+@Serializable
+data class ShadowStyle(
+    val offsetX: Float,
+    val offsetY: Float,
+    /** How far the shadow reaches past the glyph, which is what a blur looks like at drawing size. */
+    val spreadPx: Float,
+    val argb: Int,
+) {
+    /**
+     * The same shadow drawn for lettering set at [drawnSizePx] when it was measured on lettering
+     * [sourceSizePx] tall. A block that shrinks keeps the shadow proportional to its own letters
+     * instead of inheriting one sized for the source.
+     */
+    fun scaledTo(sourceSizePx: Float, drawnSizePx: Float): ShadowStyle {
+        if (sourceSizePx <= 0f || drawnSizePx <= 0f) return this
+        val factor = drawnSizePx / sourceSizePx
+        if (abs(factor - 1f) < 0.01f) return this
+        return copy(offsetX = offsetX * factor, offsetY = offsetY * factor, spreadPx = spreadPx * factor)
+    }
+}
+
+/**
+ * How the source lettering was drawn: its ink, its outline, its shadow and whether the ink ran
+ * through a gradient. Everything here is measured from the artwork; nothing is a default.
+ */
+@Serializable
+data class LetteringStyle(
+    val ink: Int = 0,
+    val outline: Int = 0,
+    /** The other ring of a two-outline source (dark inner over light outer, or the reverse). */
+    val secondOutline: Int = 0,
+    /** Share of the lettering that wears [outline] rather than [secondOutline], for the report. */
+    val outlineShare: Float = 0f,
+    val gradient: InkGradient? = null,
+    val shadow: ShadowStyle? = null,
+) {
+    val hasGradient: Boolean get() = gradient != null
+
+    companion object {
+        val Empty = LetteringStyle()
+        val None: LetteringStyle? = null
+    }
+}
+
+/**
+ * Measures the source lettering's style from the original page and its ink mask.
+ *
+ * The mask says which pixels are lettering; the page says what colour they are. Three things are
+ * read from that: the fill colour at the *inside* of the strokes, the ring of colour at their
+ * *edge* (the outline, which is often not the same colour as the fill and is nothing like the
+ * white or black this app used to guess), and whether the fill changes colour across the letters.
+ * A second ink that is offset from the fill is a drop shadow, with its own offset, spread and
+ * opacity.
+ */
+object LetteringStyler {
+
+    /** Below this a colour difference is JPEG noise rather than a different ink. */
+    private const val DISTINCT_INK = 52f
+
+    /**
+     * Least luminance ratio between lettering and its paper before the ink reads on its own.
+     *
+     * These three are contrast ratios, not colour distances: the eye compares brightness, and a
+     * ratio of 1.35 is roughly where a colour stops looking like a shade of the one behind it.
+     * Pale gold on white paper sits at 1.47 and is kept; a washed-out grey at 1.26 is not.
+     */
+    private const val LEGIBLE_INK_RATIO = 1.35f
+
+    /** Least luminance ratio between an outline and its ink before the outline is a border. */
+    private const val OUTLINE_TO_INK_RATIO = 1.35f
+
+    /** Least luminance ratio between an outline and the paper before the outline can be seen. */
+    private const val OUTLINE_TO_PAPER_RATIO = 1.35f
+
+    /** Least luminance ratio between an ink an outline is carrying and the paper it sits on. */
+    private const val CARRIED_INK_RATIO = 1.15f
+
+    /** A pixel this close to the paper's colour is paper, whatever the mask says. */
+    private const val INK_FROM_PAPER = 40f
+
+    /** Contrast between two stops under which the ink only looks flat. */
+    private const val GRADIENT_SPREAD = 64f
+
+    /** How far apart a gradient's two ends have to be before it is a gradient at all. */
+    private const val GRADIENT_ENDS = 56f
+
+    /** A gradient needs its change to be bigger than the noise along the same axis. */
+    private const val GRADIENT_NOISE_RATIO = 2.6f
+
+    /**
+     * The same three thresholds for lettering drawn in a colour rather than in black.
+     *
+     * A colour's own tonal shift is design: dyed lettering is commonly run from a lighter top to a
+     * darker bottom by a few dozen levels, which is far too little for the thresholds above (they
+     * are sized to tell a black block apart from JPEG noise) and plainly visible on the page. A
+     * neutral ink keeps the strict numbers, because for black lettering that size really is noise.
+     */
+    private const val COLOURED_GRADIENT_SPREAD = 26f
+    private const val COLOURED_GRADIENT_ENDS = 22f
+    private const val COLOURED_GRADIENT_NOISE_RATIO = 2.2f
+
+    /** Chroma the fill needs before its own tonal shifts are read as design rather than noise. */
+    private const val COLOURED_FILL_CHROMA = 18f
+
+    private const val AXIS_BINS = 8
+
+    /** Share of the lettering an ink must cover before it can be part of the fill's gradient. */
+    private const val FAMILY_MIN_SHARE = 0.01f
+
+    /** Share of the lettering an ink must cover before it can be the outline. */
+    private const val RING_MIN_SHARE = 0.05f
+
+    /** Share of the lettering a second ink must cover before it counts as a second outline. */
+    private const val SECOND_RING_MIN_SHARE = 0.06f
+
+    /** Share of the lettering a second ink must cover before it can be a shadow. */
+    private const val SHADOW_MIN_SHARE = 0.06f
+
+    /** A shadow covers a good part of what the letters cover, not a fringe of anti-aliasing. */
+    private const val SHADOW_MIN_COVER = 0.1f
+
+    /** Share of a shadow's pixels that have to sit on the lettering once it is moved back. */
+    /** Least depth inside the strokes an ink needs before it can be a shape rather than a skin. */
+    private const val SHADOW_MIN_DEPTH = 2
+
+    /** Most of a shadow's pixels are a different ink from the fill, not a shade of the gradient. */
+    private const val SHADOW_MAX_ON_FILL = 0.5f
+
+    /** Shades this close to the shadow's core are the same shadow, spread out by its blur. */
+    private const val SHADOW_SHADE_SPAN = 96f
+
+    /** How far past the text box the style is measured, to catch a shadow thrown to one side. */
+    private const val STYLE_AREA_MARGIN = 8
+
+    /** A shadow this far from the fill is a shadow rather than an even outline. */
+    private const val SHADOW_MIN_OFFSET = 1.2f
+
+    /**
+     * How far a shadow may sit from the ink it belongs to, in stroke widths. A drop shadow is drawn
+     * to match the weight of the letters, so it stays within a few strokes of them; anything
+     * further away is another line of lettering that the mask covered, not a shadow of this one.
+     * On a real page a three-line bubble measured its next line 46 px down as a shadow, which the
+     * renderer then painted as a smear behind the translation.
+     */
+    private const val SHADOW_MAX_OFFSET_STROKES = 4f
+
+    /** Letter pixels examined per region; a page's lettering is smaller than this and the
+     * estimator is statistical, so sampling keeps the cost flat on a big caption block. */
+    private const val MAX_INK_SAMPLES = 24000
+
+    fun measure(
+        page: ArgbImage,
+        mask: TextMask,
+        area: RectI? = null,
+        metrics: InkMetrics = mask.metrics,
+    ): LetteringStyle {
+        if (mask.width <= 0 || mask.height <= 0) return LetteringStyle.Empty
+        val paper = mask.backgroundArgb
+        val samples = collect(page, mask, area)
+        if (samples.isEmpty()) return LetteringStyle.Empty
+
+        // The lettering is split into the inks it is made of, and geometry says which is which:
+        // the fill reaches furthest into the strokes, an outline wraps it, and a shadow is another
+        // ink of comparable size sitting off to one side.
+        val clusters = cluster(samples)
+        val total = samples.size
+        val deepest = clusters.maxOf { it.depth }
+        val fillIndex = clusters.indices
+            .filter { clusters[it].depth == deepest }
+            .maxByOrNull { clusters[it].count } ?: 0
+        val fill = clusters[fillIndex]
+        val beside = hugging(clusters, samples, page, paper, fill.argb)
+        val ringIndex = clusters.indices
+            .filter { it != fillIndex }
+            .filter { clusters[it].count >= total * RING_MIN_SHARE && wraps(clusters[it], fill) }
+            .filter { !Colors.isOnColorAxis(clusters[it].argb, paper, fill.argb, residualLimit = 46f, minBlend = -0.2f) }
+            .maxByOrNull { beside[it].toFloat() / clusters[it].count } ?: -1
+        val ring = clusters.getOrNull(ringIndex)
+        val secondIndex = if (ring == null) {
+            -1
+        } else {
+            clusters.indices
+                .filter { it != fillIndex && it != ringIndex && clusters[it].count >= total * SECOND_RING_MIN_SHARE }
+                .filter { wraps(clusters[it], ring) }
+                .filter { !Colors.isOnColorAxis(clusters[it].argb, paper, fill.argb, 46f, -0.2f) }
+                .maxByOrNull { clusters[it].count } ?: -1
+        }
+        // A shadow sits right beside the letters it belongs to, in another ink, and covers a good
+        // part of what they cover. A fringe of anti-aliasing is a one-pixel skin and the artwork
+        // behind the bubble is not beside the letters at all.
+        if (ring != null) {
+            val againstRing = hugging(clusters, samples, page, paper, ring.argb)
+            for (index in beside.indices) beside[index] += againstRing[index]
+        }
+        val shadowIndex = clusters.indices
+            .filter { it != fillIndex && it != ringIndex }
+            .filter { clusters[it].count >= total * SHADOW_MIN_SHARE && clusters[it].depth >= SHADOW_MIN_DEPTH }
+            .filter { beside[it] > 0 }
+            .filter { clusters[it].count >= fill.count * SHADOW_MIN_COVER }
+            .filter { overlaps(clusters[it], fill) && !wraps(fill, clusters[it]) }
+            .filter { shareNearFill(samples, clusters[it], fill.argb) < SHADOW_MAX_ON_FILL }
+            .map { it to shadowShift(clusters[it], fill) }
+            .filter { (_, shift) -> abs(shift.first) >= SHADOW_MIN_OFFSET || abs(shift.second) >= SHADOW_MIN_OFFSET }
+            .filter { (_, shift) -> withinShadowReach(shift, metrics) }
+            .maxByOrNull { clusters[it.first].count }
+        val shadowShift = shadowIndex?.second
+        val shadowCore = shadowIndex?.let { clusters[it.first] }
+        // The shadow's blur spreads over several shades of the same ink, so its colour and its
+        // reach come from all the shades together rather than from the core alone.
+        val shadowShades = if (shadowCore == null) {
+            emptySet()
+        } else {
+            clusters.indices
+                .filter { Colors.distance(clusters[it].argb, shadowCore.argb) <= SHADOW_SHADE_SPAN }
+                .filter { overlaps(clusters[it], fill) }
+                .toSet()
+        }
+        val shadow = if (shadowCore == null || shadowShades.isEmpty()) {
+            null
+        } else {
+            var sumR = 0L
+            var sumG = 0L
+            var sumB = 0L
+            var count = 0
+            var left = Int.MAX_VALUE
+            var top = Int.MAX_VALUE
+            var right = Int.MIN_VALUE
+            var bottom = Int.MIN_VALUE
+            for (index in shadowShades) {
+                val ink = clusters[index]
+                sumR += Colors.red(ink.argb).toLong() * ink.count
+                sumG += Colors.green(ink.argb).toLong() * ink.count
+                sumB += Colors.blue(ink.argb).toLong() * ink.count
+                count += ink.count
+                if (ink.left < left) left = ink.left
+                if (ink.top < top) top = ink.top
+                if (ink.right > right) right = ink.right
+                if (ink.bottom > bottom) bottom = ink.bottom
+            }
+            val offsetX = shadowShift?.first ?: 0f
+            val offsetY = shadowShift?.second ?: 0f
+            val growthX = ((right - left) - (fill.right - fill.left)).toFloat()
+            val growthY = ((bottom - top) - (fill.bottom - fill.top)).toFloat()
+            val spread = (max(growthX, growthY) / 2f)
+                .coerceIn(0f, max(1f, metrics.strokeWidthPx * 2.5f))
+            ShadowStyle(
+                offsetX = offsetX,
+                offsetY = offsetY,
+                spreadPx = spread,
+                argb = Colors.opaque((sumR / count).toInt(), (sumG / count).toInt(), (sumB / count).toInt()),
+            )
+        }
+        // A gradient splits the ink into bands, one per shade, and every band lies inside the
+        // letters; the inks that wrap them or that are a shadow are not the fill and would read as
+        // a gradient that is not there. An anti-aliased edge is a blend of the ink and the paper
+        // and says nothing about either.
+        val family = clusters.indices.filter { index ->
+            index != ringIndex && index != secondIndex && index !in shadowShades &&
+                (index == fillIndex || (clusters[index].count >= total * FAMILY_MIN_SHARE && !wraps(clusters[index], fill)))
+        }
+        val gradient = measureGradient(
+            samples.filter { sample ->
+                !sample.edge && family.any { Colors.distance(sample.argb, clusters[it].argb) < DISTINCT_INK }
+            },
+            fill.argb,
+        )
+        return LetteringStyle(
+            ink = fill.argb,
+            outline = ring?.argb ?: 0,
+            secondOutline = clusters.getOrNull(secondIndex)?.argb ?: 0,
+            outlineShare = if (ring == null) 0f else ring.count.toFloat() / total,
+            gradient = gradient,
+            shadow = shadow,
+        )
+    }
+
+    /**
+     * Share of an ink's pixels that are close to the fill's own colour. A shade of a gradient is
+     * the same ink a little lighter or darker; the ink a shadow is drawn in is a different one.
+     */
+    private fun shareNearFill(samples: List<Sample>, cast: InkCluster, fill: Int): Float {
+        var checked = 0
+        var near = 0
+        for (sample in samples) {
+            if (Colors.distance(sample.argb, cast.argb) >= DISTINCT_INK) continue
+            checked++
+            if (Colors.distance(sample.argb, fill) < SHADOW_SHADE_SPAN) near++
+        }
+        return if (checked == 0) 1f else near.toFloat() / checked
+    }
+
+    /**
+     * How many pixels of each ink sit directly against pixels of [fill]. An outline hugs the
+     * strokes along their whole length; a shadow only reaches past them.
+     */
+    private fun hugging(
+        clusters: List<InkCluster>,
+        samples: List<Sample>,
+        page: ArgbImage,
+        paper: Int,
+        fill: Int,
+    ): IntArray {
+        val hugging = IntArray(clusters.size)
+        for (sample in samples) {
+            if (Colors.distance(sample.argb, fill) < DISTINCT_INK) continue
+            val own = clusterOf(sample.argb, clusters)
+            if (own < 0) continue
+            val touches = (sample.x > 0 && nearFillAt(page, paper, fill, sample.x - 1, sample.y)) ||
+                (sample.x + 1 < page.width && nearFillAt(page, paper, fill, sample.x + 1, sample.y)) ||
+                (sample.y > 0 && nearFillAt(page, paper, fill, sample.x, sample.y - 1)) ||
+                (sample.y + 1 < page.height && nearFillAt(page, paper, fill, sample.x, sample.y + 1))
+            if (touches) hugging[own]++
+        }
+        return hugging
+    }
+
+    private fun clusterOf(argb: Int, clusters: List<InkCluster>): Int {
+        var best = -1
+        var bestDistance = DISTINCT_INK
+        for (index in clusters.indices) {
+            val distance = Colors.distance(argb, clusters[index].argb)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = index
+            }
+        }
+        return best
+    }
+
+    private fun nearFillAt(page: ArgbImage, paper: Int, fill: Int, x: Int, y: Int): Boolean {
+        val colour = page.get(x, y)
+        if (Colors.distance(colour, paper) < INK_FROM_PAPER) return false
+        return Colors.distance(colour, fill) < DISTINCT_INK
+    }
+
+    /** True when an ink sits close enough to the letters to be their shadow rather than a neighbour. */
+    private fun withinShadowReach(shift: Pair<Float, Float>, metrics: InkMetrics): Boolean {
+        if (metrics.strokeWidthPx <= 0f) return true
+        val reach = hypot(shift.first.toDouble(), shift.second.toDouble()).toFloat()
+        return reach <= metrics.strokeWidthPx * SHADOW_MAX_OFFSET_STROKES
+    }
+
+    /**
+     * How far an ink reaches past the fill on each side, which is where a shadow shows: the part
+     * of it the letters cover cannot be seen, so the visible overhang is what places it.
+     */
+    private fun shadowShift(cast: InkCluster, fill: InkCluster): Pair<Float, Float> {
+        val right = max(0, cast.right - fill.right)
+        val left = max(0, fill.left - cast.left)
+        val bottom = max(0, cast.bottom - fill.bottom)
+        val top = max(0, fill.top - cast.top)
+        return (right - left).toFloat() to (bottom - top).toFloat()
+    }
+
+    /** True when two inks sit over roughly the same area, which is what a shadow does. */
+    private fun overlaps(a: InkCluster, b: InkCluster): Boolean {
+        val left = max(a.left, b.left)
+        val top = max(a.top, b.top)
+        val right = min(a.right, b.right)
+        val bottom = min(a.bottom, b.bottom)
+        if (right <= left || bottom <= top) return false
+        val shared = (right - left).toLong() * (bottom - top)
+        val area = (b.right - b.left).toLong() * (b.bottom - b.top)
+        return shared * 2 >= area
+    }
+
+    /** True when [outer] reaches past [inner] on every side, which is what an outline does. */
+    private fun wraps(outer: InkCluster, inner: InkCluster): Boolean =
+        outer.left <= inner.left && outer.top <= inner.top &&
+            outer.right >= inner.right && outer.bottom >= inner.bottom
+
+    /**
+     * One coloured ink of the lettering: how much of it there is, where it sits, and how much of
+     * it is exposed at the edge of the strokes.
+     */
+    private class InkCluster(
+        val argb: Int,
+        val count: Int,
+        val centroidX: Float,
+        val centroidY: Float,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        /** How far inside the strokes this ink reaches, which tells a fill from what wraps it. */
+        val depth: Int,
+    )
+
+    private data class Sample(val x: Int, val y: Int, val argb: Int, val edge: Boolean, val depth: Int)
+
+    /**
+     * Lettering pixels with their colour. The mask can be generous — it is built to cover
+     * everything the eraser has to remove, paper included — so a mask pixel that still has the
+     * paper's colour is not lettering. Interiors are taken from what is left: an anti-aliased
+     * edge is only ever a blend of the ink and the paper, and reading a blend as ink would turn
+     * a flat, thin stroke into a gradient.
+     */
+    private fun collect(page: ArgbImage, mask: TextMask, area: RectI?): List<Sample> {
+        val paper = mask.backgroundArgb
+        val width = mask.width
+        val height = mask.height
+        if (width == 0 || height == 0) return emptyList()
+        // The mask is built to cover everything the eraser has to remove and reaches well past the
+        // letters, where the artwork behind the bubble is not lettering at all.
+        val reach = if (area == null) null else area.expanded(STYLE_AREA_MARGIN)
+        val lettering = BooleanArray(width * height)
+        var count = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (!mask.at(x, y)) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                if (px !in 0 until page.width || py !in 0 until page.height) continue
+                if (reach != null && !reach.contains(px, py)) continue
+                if (Colors.distance(page.get(px, py), paper) < INK_FROM_PAPER) continue
+                lettering[y * width + x] = true
+                count++
+            }
+        }
+        if (count == 0) return emptyList()
+        // How deep inside the strokes each pixel sits. The ink a shape is filled with reaches
+        // further from its outside than any outline or shadow drawn around it.
+        val depth = IntArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (!lettering[index]) continue
+                val up = if (y == 0 || !lettering[index - width]) 0 else depth[index - width]
+                val left = if (x == 0 || !lettering[index - 1]) 0 else depth[index - 1]
+                depth[index] = 1 + min(up, left)
+            }
+        }
+        for (y in height - 1 downTo 0) {
+            for (x in width - 1 downTo 0) {
+                val index = y * width + x
+                if (!lettering[index]) continue
+                val down = if (y == height - 1 || !lettering[index + width]) 0 else depth[index + width]
+                val right = if (x == width - 1 || !lettering[index + 1]) 0 else depth[index + 1]
+                depth[index] = min(depth[index], 1 + min(down, right))
+            }
+        }
+        val stride = max(1, count / MAX_INK_SAMPLES)
+        val samples = ArrayList<Sample>(min(count, MAX_INK_SAMPLES))
+        var seen = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (!lettering[y * width + x]) continue
+                if (seen++ % stride != 0) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                val edge = depth[y * width + x] <= 1 ||
+                    !lettering[y * width + x - 1] || !lettering[y * width + x + 1] ||
+                    !lettering[(y - 1) * width + x] || !lettering[(y + 1) * width + x]
+                samples += Sample(px, py, page.get(px, py), edge, depth[y * width + x])
+            }
+        }
+        return samples
+    }
+
+    /**
+     * Splits the lettering into its inks, largest first. Pixels are bucketed by quantised colour
+     * and buckets within [DISTINCT_INK] of each other are the same ink, so compression noise
+     * inside one ink does not read as several.
+     */
+    private fun cluster(samples: List<Sample>): List<InkCluster> {
+        val merged = ArrayList<Pair<Int, MutableList<Sample>>>(8)
+        val buckets = HashMap<Int, MutableList<Sample>>()
+        for (sample in samples) {
+            buckets.getOrPut(quantize(sample.argb)) { ArrayList() } += sample
+        }
+        for (group in buckets.values) {
+            val mean = meanOf(group)
+            val index = merged.indexOfFirst { Colors.distance(it.first, mean) < DISTINCT_INK }
+            if (index < 0) {
+                merged += mean to group
+            } else {
+                val grown = merged[index].second.apply { addAll(group) }
+                merged[index] = meanOf(grown) to grown
+            }
+        }
+        return merged
+            .sortedByDescending { it.second.size }
+            .map { (argb, group) ->
+                var sumX = 0L
+                var sumY = 0L
+                var left = Int.MAX_VALUE
+                var top = Int.MAX_VALUE
+                var right = Int.MIN_VALUE
+                var bottom = Int.MIN_VALUE
+                var deepest = 0
+                for (sample in group) {
+                    sumX += sample.x
+                    sumY += sample.y
+                    if (sample.x < left) left = sample.x
+                    if (sample.y < top) top = sample.y
+                    if (sample.x > right) right = sample.x
+                    if (sample.y > bottom) bottom = sample.y
+                    if (sample.depth > deepest) deepest = sample.depth
+                }
+                InkCluster(
+                    argb = argb,
+                    count = group.size,
+                    centroidX = sumX.toFloat() / group.size,
+                    centroidY = sumY.toFloat() / group.size,
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    depth = deepest,
+                )
+            }
+    }
+
+    private fun meanOf(group: List<Sample>): Int {
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (sample in group) {
+            r += Colors.red(sample.argb)
+            g += Colors.green(sample.argb)
+            b += Colors.blue(sample.argb)
+        }
+        return Colors.opaque((r / group.size).toInt(), (g / group.size).toInt(), (b / group.size).toInt())
+    }
+
+    /** Coarse buckets, so one ink is a handful of entries rather than a million colours. */
+    private fun quantize(argb: Int): Int {
+        val r = Colors.red(argb) shr 4
+        val g = Colors.green(argb) shr 4
+        val b = Colors.blue(argb) shr 4
+        return (r shl 8) or (g shl 4) or b
+    }
+
+    /**
+     * A gradient across the lettering, or null when the ink is one colour.
+     *
+     * Two axes are tried — down the block, and across it — because webtoon lettering runs its
+     * gradients both ways. The winner has to change more along its axis than off it, otherwise
+     * what looks like a gradient is just two inks on one line.
+     */
+    private fun measureGradient(samples: List<Sample>, fill: Int): InkGradient? {
+        if (samples.size < 120) return null
+        val minX = samples.minOf { it.x }
+        val maxX = samples.maxOf { it.x }
+        val minY = samples.minOf { it.y }
+        val maxY = samples.maxOf { it.y }
+        val spanX = (maxX - minX).coerceAtLeast(1)
+        val spanY = (maxY - minY).coerceAtLeast(1)
+        if (spanX < 12 && spanY < 12) return null
+
+        data class Fit(val dx: Float, val dy: Float, val profile: List<Int?>, val noise: Float)
+
+        fun fit(dx: Float, dy: Float): Fit {
+            val count = IntArray(AXIS_BINS)
+            val sumR = LongArray(AXIS_BINS)
+            val sumG = LongArray(AXIS_BINS)
+            val sumB = LongArray(AXIS_BINS)
+            for (sample in samples) {
+                val nx = (sample.x - minX).toFloat() / spanX
+                val ny = (sample.y - minY).toFloat() / spanY
+                val t = (nx * dx + ny * dy).coerceIn(0f, 0.999f)
+                val bin = (t * AXIS_BINS).toInt()
+                count[bin]++
+                sumR[bin] += Colors.red(sample.argb)
+                sumG[bin] += Colors.green(sample.argb)
+                sumB[bin] += Colors.blue(sample.argb)
+            }
+            val profile = ArrayList<Int?>(AXIS_BINS)
+            for (bin in 0 until AXIS_BINS) {
+                profile += if (count[bin] == 0) {
+                    null
+                } else {
+                    Colors.opaque(
+                        (sumR[bin] / count[bin]).toInt(),
+                        (sumG[bin] / count[bin]).toInt(),
+                        (sumB[bin] / count[bin]).toInt(),
+                    )
+                }
+            }
+            var noise = 0.0
+            var measured = 0
+            for (sample in samples) {
+                val nx = (sample.x - minX).toFloat() / spanX
+                val ny = (sample.y - minY).toFloat() / spanY
+                val t = (nx * dx + ny * dy).coerceIn(0f, 0.999f)
+                val bin = (t * AXIS_BINS).toInt()
+                val mean = profile[bin] ?: continue
+                noise += Colors.distance(sample.argb, mean)
+                measured++
+            }
+            return Fit(dx, dy, profile, if (measured == 0) 0f else (noise / measured).toFloat())
+        }
+
+        val candidates = listOf(
+            fit(1f, 0f),
+            fit(0f, 1f),
+            fit(0.7071f, 0.7071f),
+            fit(0.7071f, -0.7071f),
+        )
+        var best: Fit? = null
+        var bestSpread = 0f
+        for (candidate in candidates) {
+            val present = candidate.profile.filterNotNull()
+            if (present.size < 3) continue
+            val spread = present.zipWithNext { a, b -> Colors.distance(a, b) }.sum()
+            if (spread > bestSpread) {
+                bestSpread = spread
+                best = candidate
+            }
+        }
+        val winner = best ?: return null
+        val coloured = Colors.chroma(fill) >= COLOURED_FILL_CHROMA
+        val minSpread = if (coloured) COLOURED_GRADIENT_SPREAD else GRADIENT_SPREAD
+        val noiseRatio = if (coloured) COLOURED_GRADIENT_NOISE_RATIO else GRADIENT_NOISE_RATIO
+        if (bestSpread < minSpread || bestSpread < winner.noise * noiseRatio) return null
+        val profile = winner.profile.filterNotNull()
+        if (profile.size < 3) return null
+        val start = profile.first()
+        val end = profile.last()
+        val middle = profile[profile.size / 2]
+        val linR = (Colors.red(start) + Colors.red(end)) / 2
+        val linG = (Colors.green(start) + Colors.green(end)) / 2
+        val linB = (Colors.blue(start) + Colors.blue(end)) / 2
+        val curve = Colors.distance(middle, Colors.opaque(linR, linG, linB))
+        val stops = if (curve >= 25f) {
+            listOf(InkStop(0f, start), InkStop(0.5f, middle), InkStop(1f, end))
+        } else {
+            listOf(InkStop(0f, start), InkStop(1f, end))
+        }
+        // The ends have to differ from each other, not just wander: binned noise can sum to a
+        // spread while both ends of the axis stay the same colour.
+        val minEnds = if (coloured) COLOURED_GRADIENT_ENDS else GRADIENT_ENDS
+        if (Colors.distance(start, end) < minEnds) return null
+        if (Colors.distance(start, fill) < 8f && Colors.distance(end, fill) < 8f) return null
+        return InkGradient(winner.dx, winner.dy, stops)
+    }
+
+    /** The box a gradient should span for one block: the block's own cap band. */
+    fun gradientAxis(gradient: InkGradient, layout: TextLayout, lineLeft: Float, lineWidth: Float, lineBaseline: Float): GradientAxis {
+        val lineTop = lineBaseline - layout.capHeightPx
+        return if (gradient.isVertical) {
+            val lastIndex = (layout.lines.size - 1).coerceAtLeast(0)
+            val top = layout.baselineFor(0) - layout.capHeightPx
+            val bottom = layout.baselineFor(lastIndex)
+            gradient.axisFor(layout.box.left.toFloat(), top, layout.box.right.toFloat(), bottom)
+        } else {
+            gradient.axisFor(lineLeft, lineTop, lineLeft + lineWidth, lineBaseline)
+        }
+    }
+
+    /** Mean colour of a measured style, for contrast checks and the report. */
+    fun meanArgb(style: LetteringStyle?, fallback: Int): Int {
+        val gradient = style?.gradient
+        if (gradient != null) return gradient.meanArgb
+        val ink = style?.ink ?: 0
+        return if (ink != 0) ink else fallback
+    }
+
+    /**
+     * The outline of [style] worth drawing on [background]: the source's own, when it is a border
+     * the eye can follow — a different colour from the ink and visible on the paper.
+     *
+     * Zero means "draw no ring". A source outline the same colour as its ink is not a design, it is
+     * the artist's own thickening; drawn again around a cleaner typeface it only fattens the
+     * letters, which is exactly the block the reader calls too heavy. An outline the colour of the
+     * paper is invisible, and drawing one there steals the counters of small letters for nothing.
+     */
+    fun usableOutline(style: LetteringStyle?, background: Int): Int {
+        val outline = style?.outline ?: return 0
+        if (outline == 0) return 0
+        val ink = style.gradient?.meanArgb ?: style.ink
+        if (ink != 0 && Colors.contrastRatio(outline, ink) < OUTLINE_TO_INK_RATIO) return 0
+        if (Colors.contrastRatio(outline, background) < OUTLINE_TO_PAPER_RATIO) return 0
+        return outline
+    }
+
+    /**
+     * True when a measured style can be read on [background]: the ink stands out from the paper on
+     * its own, or the source's own outline still separates it from the paper. The second answer is
+     * why gold lettering on pale paper survives — it reads because of the line around it.
+     */
+    fun isLegible(style: LetteringStyle, background: Int): Boolean {
+        val gradient = style.gradient
+        val inks = gradient?.stops?.map { it.argb } ?: listOfNotNull(style.ink.takeIf { it != 0 })
+        if (inks.isEmpty()) return false
+        if (inks.all { Colors.contrastRatio(it, background) >= LEGIBLE_INK_RATIO }) return true
+        val mean = gradient?.meanArgb ?: inks.first()
+        if (Colors.contrastRatio(mean, background) < CARRIED_INK_RATIO) return false
+        return usableOutline(style, background) != 0
+    }
+
+    /** Region area the style was measured over, for reports. */
+    fun measuredArea(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
+}

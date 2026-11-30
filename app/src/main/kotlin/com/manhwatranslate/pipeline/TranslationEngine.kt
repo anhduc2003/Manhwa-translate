@@ -1,15 +1,20 @@
 package com.manhwatranslate.pipeline
 
+import com.manhwatranslate.core.erase.BackgroundFiller
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
+import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
+import com.manhwatranslate.core.pipeline.AreaReading
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
+import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
@@ -17,8 +22,8 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.render.AndroidTextMeasurer
 
 /**
- * Wires the platform pieces (ML Kit OCR, a translation backend, Android text drawing) into the
- * core pipeline.
+ * Wires the platform pieces (on-device ONNX / ML Kit OCR, translation backend, Android text drawing)
+ * into the core pipeline.
  */
 class TranslationEngine(
     private val recognizerResolver: (AppSettings) -> TileRecognizer,
@@ -27,27 +32,48 @@ class TranslationEngine(
     private val providerResolver: (AppSettings) -> TranslationProvider,
     private val backupsResolver: (AppSettings) -> List<TranslationProvider> = { emptyList() },
     private val backupRecognizer: TileRecognizer? = null,
+    private val textDetector: TextDetector? = null,
+    private val backgroundFiller: BackgroundFiller? = null,
+    /**
+     * What each lettering face can draw. The bundled faces are known to `:core`; this adds the font
+     * library and a face the reader imported, so a translation is never drawn as a blank box.
+     */
+    private val faceCoverage: FaceCoverage = FaceCoverage.Bundled,
+    /**
+     * Colors a greyscale page after cleaning. Asked per page rather than captured once, because the
+     * graph is unpacked from the APK's assets in the background: the first page after a cold start
+     * may arrive before it is ready and is rendered as cleaned, and every page after that is
+     * coloured with no prompt and no setting. Null keeps every page as cleaned.
+     */
+    private val colorizeModel: () -> com.manhwatranslate.core.colorize.ColorFieldModel? = { null },
 ) {
+
+    private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
+        recognizer = recognizerResolver(settings),
+        translationService = TranslationService(
+            providerResolver(settings),
+            backups = backupsResolver(settings),
+        ),
+        measurer = measurer,
+        compositor = compositor,
+        backupRecognizer = backupRecognizer,
+        textDetector = textDetector,
+        backgroundFiller = backgroundFiller,
+        colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
+        faceCoverage = faceCoverage,
+    )
 
     suspend fun processPage(
         page: ArgbImage,
         settings: AppSettings,
+        onTranslating: suspend () -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
-        val pipeline = TranslationPipeline(
-            recognizer = recognizerResolver(settings),
-            translationService = TranslationService(
-                providerResolver(settings),
-                backups = backupsResolver(settings),
-            ),
-            measurer = measurer,
-            compositor = compositor,
-            backupRecognizer = backupRecognizer,
-        )
+        val pipeline = createPipeline(settings)
         val options = settings.toPipelineOptions().copy(
-            maxTileHeight = tileHeightFor(page),
+            maxTileHeight = tileHeightFor(page.height),
         )
-        return pipeline.process(page, options, onProgress)
+        return pipeline.process(page, options, onTranslating, onProgress)
     }
 
     /**
@@ -80,26 +106,37 @@ class TranslationEngine(
         )
     }
 
+    suspend fun readArea(
+        page: ArgbImage,
+        area: RectI,
+        settings: AppSettings,
+    ): AreaReading {
+        val rect = requireNotNull(area.clamped(page.width, page.height)) { "area lies outside the page" }
+        val options = settings.toPipelineOptions().copy(maxTileHeight = tileHeightFor(rect.height))
+        return createPipeline(settings).readArea(page, rect, options)
+    }
+
     fun recompose(
         cleaned: ArgbImage,
         regions: List<TextRegion>,
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-    ): ArgbImage {
-        val pipeline = TranslationPipeline(
-            recognizer = recognizerResolver(settings),
-            translationService = TranslationService(
-                providerResolver(settings),
-                backups = backupsResolver(settings),
-            ),
-            measurer = measurer,
-            compositor = compositor,
-            backupRecognizer = backupRecognizer,
-        )
-        return pipeline.recompose(cleaned, regions, translations, options)
-    }
+    ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
 
-    private fun tileHeightFor(page: ArgbImage): Int =
-        minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, page.height / 2))
+    /**
+     * The page image and the face each block on it was set in, from one layout pass. The editor
+     * reads this to name the faces in its header without laying the page out a second time.
+     */
+    fun render(
+        cleaned: ArgbImage,
+        regions: List<TextRegion>,
+        translations: List<RegionTranslation>,
+        settings: AppSettings,
+        options: PipelineOptions = settings.toPipelineOptions(),
+    ): TranslationPipeline.PageRender =
+        createPipeline(settings).render(cleaned, regions, translations, options)
+
+    private fun tileHeightFor(height: Int): Int =
+        minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))
 }

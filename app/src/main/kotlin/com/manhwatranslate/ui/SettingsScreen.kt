@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +77,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +88,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -93,12 +99,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
+import com.manhwatranslate.core.layout.FaceCoverage
+import com.manhwatranslate.core.layout.FontLibrary
+import com.manhwatranslate.core.layout.LetteringCoverage
+import com.manhwatranslate.core.layout.ManhwaFonts
+import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationProviderType
+import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
@@ -200,6 +213,8 @@ private enum class SettingsSheet {
     API_KEY,
     LIBRE_SERVER,
     TYPOGRAPHY,
+    FONT_LIBRARY,
+    TRANSLATION_TUNING,
     ADVANCED,
     ABOUT,
 }
@@ -210,6 +225,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onPickFont: () -> Unit,
     onPickLlmModel: () -> Unit,
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -238,8 +254,24 @@ fun SettingsScreen(
         onPickLlmModel = onPickLlmModel,
         downloadingModel = state.downloadingModel,
         partialModelBytes = state.partialModelBytes,
+        modelUrlProblem = state.modelUrlProblem,
         downloadProgress = state.downloadProgress,
-        onDownloadLlmModel = { viewModel.downloadLlmModel() },
+        onDownloadLlmModel = { url -> viewModel.downloadLlmModel(url) },
+        onTestLocalLlm = { viewModel.testLocalLlm() },
+        installedOnnxNmtPacks = state.installedOnnxNmtPacks,
+        downloadingOnnxNmtPackId = state.downloadingOnnxNmtPackId,
+        onnxNmtDownloadStage = state.onnxNmtDownloadStage,
+        onnxNmtDownloadProgress = state.onnxNmtDownloadProgress,
+        onDownloadOnnxNmtPack = { packId -> viewModel.downloadOnnxNmtPack(packId) },
+        onTestOnnxNmt = { viewModel.testOnnxNmt() },
+        installedOnnxPacks = state.installedOnnxPacks,
+        downloadingOnnxPackId = state.downloadingOnnxPackId,
+        onnxDownloadStage = state.onnxDownloadStage,
+        onnxDownloadProgress = state.onnxDownloadProgress,
+        hardwareStatus = state.hardwareStatus,
+        onDownloadOnnxPack = { packId -> viewModel.downloadOnnxOcrPack(packId) },
+        onPickOnnxFile = onPickOnnxFile,
+        onClearCustomOnnx = { viewModel.clearCustomOnnxOcr() },
         onClearFont = { viewModel.clearFont() },
         onBack = onBack,
     )
@@ -261,8 +293,24 @@ internal fun SettingsContent(
     onPickLlmModel: () -> Unit,
     downloadingModel: Boolean,
     partialModelBytes: Long,
+    modelUrlProblem: String?,
     downloadProgress: DownloadProgress,
-    onDownloadLlmModel: () -> Unit,
+    onDownloadLlmModel: (String) -> Unit,
+    onTestLocalLlm: () -> Unit = {},
+    installedOnnxNmtPacks: Set<String> = emptySet(),
+    downloadingOnnxNmtPackId: String? = null,
+    onnxNmtDownloadStage: String = "",
+    onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
+    onDownloadOnnxNmtPack: (String) -> Unit = {},
+    onTestOnnxNmt: () -> Unit = {},
+    installedOnnxPacks: Set<String>,
+    downloadingOnnxPackId: String?,
+    onnxDownloadStage: String,
+    onnxDownloadProgress: DownloadProgress,
+    hardwareStatus: String,
+    onDownloadOnnxPack: (String) -> Unit,
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
+    onClearCustomOnnx: () -> Unit,
     onClearFont: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -324,16 +372,25 @@ internal fun SettingsContent(
                         hasApiKey = settings.provider in configuredKeys,
                         downloadingModel = downloadingModel,
                         partialModelBytes = partialModelBytes,
+                        modelUrlProblem = modelUrlProblem,
                         downloadProgress = downloadProgress,
                         onDownloadLlm = {
                             if (settings.localLlmModelUrl.isBlank()) {
                                 activeSheet = SettingsSheet.LLM_URL
                             } else {
-                                onDownloadLlmModel()
+                                onDownloadLlmModel(settings.localLlmModelUrl)
                             }
                         },
                         onEditLlmUrl = { activeSheet = SettingsSheet.LLM_URL },
                         onPickLlmModel = onPickLlmModel,
+                        onTestLocalLlm = onTestLocalLlm,
+                        installedOnnxNmtPacks = installedOnnxNmtPacks,
+                        downloadingOnnxNmtPackId = downloadingOnnxNmtPackId,
+                        onnxNmtDownloadStage = onnxNmtDownloadStage,
+                        onnxNmtDownloadProgress = onnxNmtDownloadProgress,
+                        onSelectOnnxNmtPack = { packId -> onUpdate { it.copy(onnxNmtPackId = packId) } },
+                        onDownloadOnnxNmtPack = onDownloadOnnxNmtPack,
+                        onTestOnnxNmt = onTestOnnxNmt,
                         onConfigureApiKey = { activeSheet = SettingsSheet.API_KEY },
                         onTestApiKey = {
                             val key = apiKeyFor(settings.provider)
@@ -345,6 +402,7 @@ internal fun SettingsContent(
                         },
                         onTestFreeSources = onTestFree,
                         onConfigureLibre = { activeSheet = SettingsSheet.LIBRE_SERVER },
+                        onOpenTuning = { activeSheet = SettingsSheet.TRANSLATION_TUNING },
                         onChangeProvider = { activeSheet = SettingsSheet.PROVIDER },
                     )
                 }
@@ -361,6 +419,23 @@ internal fun SettingsContent(
                                 value = settings.provider.shortLabel(),
                                 boxedIcon = true,
                                 onClick = { activeSheet = SettingsSheet.PROVIDER },
+                            )
+                            CardHairlineDivider(palette)
+                            MinimalSettingRow(
+                                palette = palette,
+                                icon = Icons.Outlined.Tune,
+                                title = "Tuỳ chỉnh AI dịch",
+                                subtitle = buildString {
+                                    append(settings.translationSpeed.shortLabel)
+                                    append(" · ")
+                                    append(settings.comicStyle.shortLabel)
+                                    if (settings.uncensoredTranslation) append(" · Uncensored")
+                                    if (settings.hybridNmtLlmEdit && settings.provider == TranslationProviderType.ONNX_NMT) {
+                                        append(" · +LLM")
+                                    }
+                                },
+                                boxedIcon = true,
+                                onClick = { activeSheet = SettingsSheet.TRANSLATION_TUNING },
                             )
                             CardHairlineDivider(palette)
                             MinimalSettingRow(
@@ -481,7 +556,15 @@ internal fun SettingsContent(
                 SettingsSheet.OCR -> OcrPickerSheet(
                     palette = palette,
                     settings = settings,
+                    installedOnnxPacks = installedOnnxPacks,
+                    downloadingOnnxPackId = downloadingOnnxPackId,
+                    onnxDownloadStage = onnxDownloadStage,
+                    onnxDownloadProgress = onnxDownloadProgress,
+                    hardwareStatus = hardwareStatus,
                     onUpdate = onUpdate,
+                    onDownloadOnnxPack = onDownloadOnnxPack,
+                    onPickOnnxFile = onPickOnnxFile,
+                    onClearCustomOnnx = onClearCustomOnnx,
                     onTestOcr = onTestOcr,
                     onClose = { activeSheet = null },
                 )
@@ -495,7 +578,7 @@ internal fun SettingsContent(
                     onSaveAndDownload = { url ->
                         onUpdate { it.copy(localLlmModelUrl = url) }
                         activeSheet = null
-                        onDownloadLlmModel()
+                        onDownloadLlmModel(url)
                     },
                     onClose = { activeSheet = null },
                 )
@@ -534,6 +617,24 @@ internal fun SettingsContent(
                     onUpdate = onUpdate,
                     onPickFont = onPickFont,
                     onClearFont = onClearFont,
+                    onOpenLibrary = { activeSheet = SettingsSheet.FONT_LIBRARY },
+                    onClose = { activeSheet = null },
+                )
+
+                SettingsSheet.FONT_LIBRARY -> FontLibrarySheet(
+                    palette = palette,
+                    selected = settings.bundledFont,
+                    onSelect = { file ->
+                        onUpdate { it.copy(bundledFont = file, fontMode = FontMode.CUSTOM) }
+                        activeSheet = null
+                    },
+                    onClose = { activeSheet = null },
+                )
+
+                SettingsSheet.TRANSLATION_TUNING -> TranslationTuningSheet(
+                    palette = palette,
+                    settings = settings,
+                    onUpdate = onUpdate,
                     onClose = { activeSheet = null },
                 )
 
@@ -719,14 +820,24 @@ private fun ActiveProviderHeroCard(
     hasApiKey: Boolean,
     downloadingModel: Boolean,
     partialModelBytes: Long,
+    modelUrlProblem: String?,
     downloadProgress: DownloadProgress,
     onDownloadLlm: () -> Unit,
     onEditLlmUrl: () -> Unit,
     onPickLlmModel: () -> Unit,
+    onTestLocalLlm: () -> Unit,
+    installedOnnxNmtPacks: Set<String>,
+    downloadingOnnxNmtPackId: String?,
+    onnxNmtDownloadStage: String,
+    onnxNmtDownloadProgress: DownloadProgress,
+    onSelectOnnxNmtPack: (String) -> Unit,
+    onDownloadOnnxNmtPack: (String) -> Unit,
+    onTestOnnxNmt: () -> Unit,
     onConfigureApiKey: () -> Unit,
     onTestApiKey: () -> Unit,
     onTestFreeSources: () -> Unit,
     onConfigureLibre: () -> Unit,
+    onOpenTuning: () -> Unit,
     onChangeProvider: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
@@ -760,15 +871,18 @@ private fun ActiveProviderHeroCard(
                         downloadingModel && downloadProgress.total > 0 ->
                             "${formatMegabytes(downloadProgress.bytes)} / ${formatMegabytes(downloadProgress.total)}"
                         downloadingModel -> formatMegabytes(downloadProgress.bytes)
-                        partialModelBytes > 0 -> formatMegabytes(partialModelBytes)
+                        partialModelBytes > 0 -> "dở ${formatMegabytes(partialModelBytes)}"
                         settings.localLlmModelPath.isNotBlank() -> "Sẵn sàng"
-                        else -> "Offline"
+                        else -> "Chưa có"
                     }
+                    // Only a running transfer or a finished model has a real fraction behind it;
+                    // a half-downloaded file alone does not, so the bar stays at zero for it
+                    // instead of showing a made-up number.
                     val barProgress = when {
-                        downloadingModel -> downloadProgress.fraction.coerceIn(0.05f, 1f)
-                        partialModelBytes > 0 -> 0.55f
-                        settings.localLlmModelPath.isNotBlank() -> 1f
-                        else -> 0.0f
+                        downloadingModel && downloadProgress.total > 0 ->
+                            downloadProgress.fraction.coerceIn(0f, 1f)
+                        settings.localLlmModelPath.isNotBlank() && !downloadingModel -> 1f
+                        else -> 0f
                     }
 
                     HeroCardHeader(
@@ -806,6 +920,16 @@ private fun ActiveProviderHeroCard(
                         )
                     }
 
+                    if (modelUrlProblem != null && !downloadingModel) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = modelUrlProblem,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+
                     Spacer(Modifier.height(10.dp))
 
                     LinearProgressIndicator(
@@ -831,6 +955,7 @@ private fun ActiveProviderHeroCard(
                                 downloadingModel -> "Đang tải…"
                                 partialModelBytes > 0 -> "Tải tiếp"
                                 settings.localLlmModelUrl.isBlank() -> "Nhập link tải"
+                                modelUrlProblem != null -> "Link chưa đúng"
                                 else -> "Tải mô hình"
                             },
                             enabled = !downloadingModel,
@@ -844,6 +969,138 @@ private fun ActiveProviderHeroCard(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    if (settings.localLlmModelPath.isNotBlank() && !downloadingModel) {
+                        Spacer(Modifier.height(10.dp))
+                        HeroGlassButton(
+                            palette = palette,
+                            text = "Kiểm tra nạp & dịch thử",
+                            onClick = onTestLocalLlm,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HeroGlassButton(
+                        palette = palette,
+                        text = "Tốc độ · Prompt lệnh · Uncensored",
+                        onClick = onOpenTuning,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                settings.provider == TranslationProviderType.ONNX_NMT -> {
+                    val activePack = com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS
+                        .firstOrNull { it.id == settings.onnxNmtPackId }
+                        ?: com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS.first()
+                    val isInstalled = activePack.id in installedOnnxNmtPacks
+                    val isDownloadingThis = downloadingOnnxNmtPackId == activePack.id
+                    HeroCardHeader(
+                        palette = palette,
+                        icon = Icons.Outlined.AutoAwesome,
+                        title = "AI Dịch ONNX (Mã nguồn mở)",
+                        badgeText = if (isInstalled) "Sẵn sàng" else "Cần tải",
+                        badgePositive = isInstalled,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS.forEach { pack ->
+                        val selectedPack = pack.id == activePack.id
+                        val packReady = pack.id in installedOnnxNmtPacks
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selectedPack) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selectedPack) Color(0xFFC084FC) else Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onSelectOnnxNmtPack(pack.id) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = pack.label,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selectedPack) FontWeight.Bold else FontWeight.Medium,
+                                )
+                                Text(
+                                    text = pack.hint,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                )
+                            }
+                            if (packReady) {
+                                Text(
+                                    text = "✓ Đã tải",
+                                    color = Color(0xFF4ADE80),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    if (downloadingOnnxNmtPackId != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = onnxNmtDownloadStage,
+                            color = Color(0xFFE9D5FF),
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { onnxNmtDownloadProgress.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            color = Color(0xFFC084FC),
+                            trackColor = Color.White.copy(alpha = 0.14f),
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HeroPrimaryButton(
+                            palette = palette,
+                            text = when {
+                                isDownloadingThis -> "Đang tải…"
+                                isInstalled -> "Tải lại gói"
+                                else -> "Tải (~${activePack.approxSizeMb} MB)"
+                            },
+                            enabled = downloadingOnnxNmtPackId == null,
+                            onClick = { onDownloadOnnxNmtPack(activePack.id) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        HeroGlassButton(
+                            palette = palette,
+                            text = if (isInstalled) "Dịch thử" else "Đổi bộ dịch",
+                            onClick = if (isInstalled) onTestOnnxNmt else onChangeProvider,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HeroGlassButton(
+                        palette = palette,
+                        text = buildString {
+                            append("Tuỳ chỉnh: ")
+                            append(settings.translationSpeed.shortLabel)
+                            append(" · ")
+                            append(settings.comicStyle.shortLabel)
+                            if (settings.uncensoredTranslation) append(" · Uncensored")
+                        },
+                        onClick = onOpenTuning,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 settings.provider.requiresApiKey -> {
@@ -1342,6 +1599,7 @@ private fun ProviderPickerSheet(
     onClose: () -> Unit,
 ) {
     val onDeviceProviders = listOf(
+        TranslationProviderType.ONNX_NMT,
         TranslationProviderType.LOCAL_LLM,
         TranslationProviderType.ON_DEVICE,
     )
@@ -1471,7 +1729,15 @@ private fun ProviderGroup(
 private fun OcrPickerSheet(
     palette: SettingsPalette,
     settings: AppSettings,
+    installedOnnxPacks: Set<String>,
+    downloadingOnnxPackId: String?,
+    onnxDownloadStage: String,
+    onnxDownloadProgress: DownloadProgress,
+    hardwareStatus: String,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onDownloadOnnxPack: (String) -> Unit,
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
+    onClearCustomOnnx: () -> Unit,
     onTestOcr: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1485,7 +1751,17 @@ private fun OcrPickerSheet(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SheetHeader(palette, "Nhận diện chữ (OCR)", onClose)
+        SheetHeader(palette, "Nhận diện chữ & mô hình trên máy", onClose)
+
+        MinimalSettingsCard(palette) {
+            SheetToggleRow(
+                palette = palette,
+                title = "Dò bóng thoại & chữ bằng AI (Comic + CTD)",
+                subtitle = "Chạy trực tiếp comic-detector.onnx & ctd-seg-1024.onnx tích hợp sẵn trên máy",
+                checked = settings.useTextDetector,
+                onCheckedChange = { enabled -> onUpdate { it.copy(useTextDetector = enabled) } },
+            )
+        }
 
         OcrProviderType.entries.forEach { provider ->
             val isSelected = settings.ocrProvider == provider
@@ -1532,6 +1808,143 @@ private fun OcrPickerSheet(
             }
         }
 
+        if (settings.ocrProvider == OcrProviderType.PADDLE_ONNX) {
+            Spacer(Modifier.height(2.dp))
+            SettingsSectionLabel("Gói mô hình PaddleOCR ONNX (ngoại tuyến)", palette)
+            com.manhwatranslate.vision.OnnxOcrModelStore.PRESETS.forEach { pack ->
+                val isSelectedPack = settings.onnxOcrPackId == pack.id
+                val isInstalled = pack.id in installedOnnxPacks
+                val isDownloadingThis = downloadingOnnxPackId == pack.id
+                val shape = RoundedCornerShape(16.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(
+                            if (isSelectedPack) palette.accentPurple.copy(alpha = 0.12f) else palette.cardBg,
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelectedPack) palette.accentPurple.copy(alpha = 0.55f) else palette.cardBorder,
+                            shape,
+                        )
+                        .clickable { onUpdate { it.copy(onnxOcrPackId = pack.id) } }
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = pack.label,
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = pack.hint,
+                                color = palette.textSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (pack.isBuiltIn) {
+                                    onUpdate { it.copy(onnxOcrPackId = pack.id) }
+                                } else {
+                                    onDownloadOnnxPack(pack.id)
+                                }
+                            },
+                            enabled = downloadingOnnxPackId == null,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                text = when {
+                                    pack.isBuiltIn -> if (isSelectedPack) "Đang dùng" else "Có sẵn"
+                                    isDownloadingThis -> "Đang tải"
+                                    isInstalled -> "Đã cài"
+                                    else -> "Tải (~${pack.approxSizeMb} MB)"
+                                },
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    if (isDownloadingThis) {
+                        Text(
+                            text = onnxDownloadStage,
+                            color = palette.accentPurple,
+                            fontSize = 11.5.sp,
+                        )
+                        LinearProgressIndicator(
+                            progress = { onnxDownloadProgress.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            MinimalSettingsCard(palette) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Nạp file ONNX/Dict tuỳ chỉnh từ máy",
+                        color = palette.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DET) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrDetPath.isNotBlank()) "det ✓" else "det.onnx",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.REC) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrRecPath.isNotBlank()) "rec ✓" else "rec.onnx",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DICT) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrDictPath.isNotBlank()) "dict ✓" else "dict.txt",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (settings.onnxOcrDetPath.isNotBlank() ||
+                        settings.onnxOcrRecPath.isNotBlank() ||
+                        settings.onnxOcrDictPath.isNotBlank()
+                    ) {
+                        TextButton(onClick = onClearCustomOnnx) {
+                            Text("Xoá file tuỳ chỉnh, dùng lại gói cài sẵn", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         if (settings.ocrProvider == OcrProviderType.PADDLE_OCR) {
             Spacer(Modifier.height(4.dp))
             OutlinedTextField(
@@ -1561,6 +1974,40 @@ private fun OcrPickerSheet(
                 Text("Kiểm tra server", fontWeight = FontWeight.SemiBold)
             }
         }
+
+        Spacer(Modifier.height(4.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("Tăng tốc phần cứng (CPU / GPU)", palette)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val modes = listOf(
+                    com.manhwatranslate.core.model.AccelerationMode.AUTO to "CPU + GPU",
+                    com.manhwatranslate.core.model.AccelerationMode.GPU_NNAPI to "GPU/NPU",
+                    com.manhwatranslate.core.model.AccelerationMode.CPU_FAST to "CPU SIMD",
+                )
+                modes.forEachIndexed { index, (mode, label) ->
+                    SegmentedButton(
+                        selected = settings.accelerationMode == mode,
+                        onClick = { onUpdate { it.copy(accelerationMode = mode) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+            Text(
+                text = settings.accelerationMode.hint,
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+            )
+            if (hardwareStatus.isNotBlank()) {
+                Text(
+                    text = "Trạng thái thực thi: $hardwareStatus",
+                    color = palette.accentPurple,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
     }
 }
 
@@ -1581,17 +2028,68 @@ private fun LlmUrlSheet(
             .fillMaxWidth()
             .imePadding()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SheetHeader(palette, "Tải mô hình GGUF", onClose)
         Text(
-            text = "Dán link trực tiếp tới file .gguf (khuyên dùng bản Q4_K_M 1–4 GB để chạy mượt trên điện thoại).",
+            text = "Khuyên dùng Qwen2.5 1.5B–3B Q4_K_M (1–2 GB) để dịch tiếng Việt/Hàn/Trung/Nhật nhanh trên CPU điện thoại. Các model 7B (>4 GB) thường rất chậm trên CPU.",
             color = palette.textSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,
         )
+        listOf(
+            Triple(
+                "Sailor2 1B Chat · Tiếng Việt (Q4_K_M · ~704 MB)",
+                "Sea AI Lab (Apache 2.0): chuyên Đông Nam Á & Tiếng Việt, rất nhẹ & nhanh trên CPU điện thoại.",
+                "https://huggingface.co/mradermacher/Sailor2-1B-Chat-GGUF/resolve/main/Sailor2-1B-Chat.Q4_K_M.gguf",
+            ),
+            Triple(
+                "SeaLLMs v3 1.5B Chat · Đa ngữ Việt (Q4_K_M · ~940 MB)",
+                "Tối ưu riêng Tiếng Việt và Anh/Hàn/Trung/Nhật, cân bằng tốc độ & chất lượng.",
+                "https://huggingface.co/mradermacher/SeaLLMs-v3-1.5B-Chat-GGUF/resolve/main/SeaLLMs-v3-1.5B-Chat.Q4_K_M.gguf",
+            ),
+            Triple(
+                "Qwen 2.5 1.5B Instruct (Q4_K_M · ~1.1 GB)",
+                "Alibaba (Apache 2.0): dịch tốt Anh/Hàn/Trung/Nhật → Tiếng Việt, nhẹ trên điện thoại.",
+                "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            ),
+            Triple(
+                "Gemma 2 2B Instruct (Q4_K_M · ~1.63 GB)",
+                "Google (Open Weights): văn phong dịch hội thoại tự nhiên.",
+                "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
+            ),
+            Triple(
+                "Qwen 2.5 3B Instruct (Q4_K_M · ~2.0 GB)",
+                "Chất lượng câu thoại manhwa mượt nhất trong nhóm nhẹ, hợp máy RAM >= 8 GB.",
+                "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+            ),
+            Triple(
+                "Qwen 2.5 3B Uncensored · Abliterated (Q4_K_M · ~1.84 GB)",
+                "Không kiểm duyệt (abliterated): dịch thẳng lời thô, hành động gắt & 18+ không né.",
+                "https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf",
+            ),
+        ).forEach { (title, subtitle, presetUrl) ->
+            val shape = RoundedCornerShape(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(if (url == presetUrl) palette.accentPurple.copy(alpha = 0.14f) else palette.cardBg)
+                    .border(
+                        1.dp,
+                        if (url == presetUrl) palette.accentPurple.copy(alpha = 0.6f) else palette.cardBorder,
+                        shape,
+                    )
+                    .clickable(enabled = !downloading) { url = presetUrl }
+                    .padding(12.dp),
+            ) {
+                Text(title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = palette.textSecondary, fontSize = 11.5.sp)
+            }
+        }
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
@@ -1840,15 +2338,16 @@ private fun TypographySheet(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onPickFont: () -> Unit,
     onClearFont: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onClose: () -> Unit,
 ) {
     val fontModes = listOf(
-        FontMode.AUTO to "Tự động",
-        FontMode.SANS to "Không chân",
-        FontMode.SERIF to "Có chân",
-        FontMode.CONDENSED to "Hẹp",
-        FontMode.MONOSPACE to "Đều",
-        FontMode.CUSTOM to "Font tải lên",
+        FontMode.AUTO to "Theo tranh",
+        FontMode.SANS to "Thoại",
+        FontMode.SERIF to "Kể chuyện",
+        FontMode.CONDENSED to "Hét",
+        FontMode.MONOSPACE to "Máy chữ",
+        FontMode.CUSTOM to "Font của bạn",
     )
     val weights = listOf(
         (null as FontWeightLevel?) to "Tự động",
@@ -1877,9 +2376,29 @@ private fun TypographySheet(
             selected = settings.fontMode,
             onSelect = { mode -> onUpdate { it.copy(fontMode = mode) } },
         )
+        FontSampleCard(palette = palette, mode = settings.fontMode, bundledFont = settings.bundledFont)
+        Text(
+            text = "Bộ font truyện tranh có sẵn trong app: mỗi bong bóng tự lấy kiểu chữ khớp với " +
+                "chữ gốc — nét mảnh hay đậm, nghiêng, hay kiểu hét trên tiêu đề.",
+            color = palette.textSecondary,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+        )
 
         if (settings.fontMode == FontMode.CUSTOM) {
             MinimalSettingsCard(palette) {
+                MinimalSettingRow(
+                    palette = palette,
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Bộ font có sẵn trong app",
+                    value = settings.bundledFont
+                        .takeIf { it.isNotBlank() }
+                        ?.let { file -> FontLibrary.face(file)?.displayName ?: file }
+                        ?: "Chưa chọn font nào",
+                    boxedIcon = false,
+                    onClick = onOpenLibrary,
+                )
+                CardHairlineDivider(palette)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1887,7 +2406,7 @@ private fun TypographySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Font tuỳ chỉnh (.ttf / .otf)", color = palette.textPrimary, fontSize = 14.5.sp)
+                        Text("Hoặc tải font của bạn (.ttf / .otf)", color = palette.textPrimary, fontSize = 14.5.sp)
                         Text(
                             text = settings.customFontName.ifBlank { "Chưa tải font nào" },
                             color = palette.textSecondary,
@@ -1902,6 +2421,15 @@ private fun TypographySheet(
                     }
                 }
             }
+            Text(
+                text = "Đang dùng một font cho cả trang: mọi bong bóng, kể cả lời thoại, đều vẽ bằng " +
+                    "font này — font nghiêng thì chữ ra nghiêng. Độ đậm vẫn theo nét chữ gốc trừ " +
+                    "khi bạn chọn bên dưới. Muốn app tự chọn kiểu chữ theo từng bong bóng thì " +
+                    "chọn “Theo tranh”.",
+                color = palette.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+            )
         }
 
         SettingsSectionLabel("Độ đậm nét chữ", palette)
@@ -1911,6 +2439,155 @@ private fun TypographySheet(
             selected = settings.fontWeight,
             onSelect = { weight -> onUpdate { it.copy(fontWeight = weight) } },
         )
+    }
+}
+
+/** Shows the chosen lettering on a real Vietnamese sample, so the choice is visible. */
+/** Every face that ships with the app, so the pack is browsable instead of hidden. */
+@Composable
+private fun FontLibrarySheet(
+    palette: SettingsPalette,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    // Which faces can draw a Vietnamese page at all, read once from the assets off the main thread.
+    val assets = LocalContext.current.assets
+    var gaps by remember { mutableStateOf<Map<String, LetteringCoverage.Gap>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        gaps = withContext(Dispatchers.IO) {
+            val coverage = FaceCoverage.of { path -> runCatching { assets.open(path).readBytes() }.getOrNull() }
+            FontLibrary.faces.associate { face -> face.file to LetteringCoverage.check(coverage, face.assetPath) }
+        }
+    }
+    val usable = FontLibrary.faces.filter { face ->
+        val gap = gaps[face.file]
+        gap == null || gap.usable
+    }
+    val hidden = FontLibrary.faces.size - usable.size
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 12.dp),
+    ) {
+        SheetHeader(palette, "Bộ font có sẵn (${usable.size})", onClose)
+        Text(
+            text = "Chọn một font cho cả trang dịch. Để chế độ “Theo tranh” nếu muốn app tự chọn kiểu chữ theo từng bong bóng.",
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(vertical = 10.dp),
+        )
+        if (hidden > 0) {
+            Text(
+                text = "Đã ẩn $hidden font không có đủ chữ tiếng Việt.",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            items(usable, key = { it.file }) { face ->
+                val isSelected = face.file == selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(face.file) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = face.displayName,
+                            color = if (isSelected) palette.accentPurple else palette.textPrimary,
+                            fontSize = 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = buildString {
+                                append(face.weightLabel())
+                                if (face.italic) append(" · nghiêng")
+                                gaps[face.file]?.takeIf { it.needsWarning }?.let { gap ->
+                                    append(" · thiếu ").append(gap.warningLabel())
+                                }
+                            },
+                            color = palette.textSecondary,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.accentPurple)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What a face is missing, in the reader's words: digits, or the marks themselves. */
+private fun LetteringCoverage.Gap.warningLabel(): String = buildList {
+    if (missingDigits.isNotEmpty()) add("chữ số")
+    if (missingPunctuation.isNotEmpty()) add("dấu $missingPunctuation")
+}.joinToString(", ")
+
+private fun com.manhwatranslate.core.layout.FontFace.weightLabel(): String = when {
+    weight >= 900 -> "rất đậm"
+    weight >= 700 -> "đậm"
+    weight <= 300 -> "mảnh"
+    else -> "thường"
+}
+
+@Composable
+private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont: String = "") {
+    val assets = LocalContext.current.assets
+    val family = when (mode) {
+        FontMode.AUTO -> FontFamilyKind.SANS
+        FontMode.SANS -> FontFamilyKind.SANS
+        FontMode.SERIF -> FontFamilyKind.SERIF
+        FontMode.CONDENSED -> FontFamilyKind.CONDENSED
+        FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
+        FontMode.CUSTOM -> FontFamilyKind.CUSTOM
+    }
+    val samplePath = FontLibrary.face(bundledFont.takeIf { mode == FontMode.CUSTOM }.orEmpty())
+        ?.assetPath
+        ?: ManhwaFonts.sampleAsset(family)
+    val sampleFamily = samplePath
+        ?.let { path -> runCatching { FontFamily(Font(path, assets)) }.getOrNull() }
+        ?: FontFamily.Default
+
+    MinimalSettingsCard(palette) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Mẫu chữ",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+            )
+            Text(
+                text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
+                color = palette.textPrimary,
+                fontFamily = sampleFamily,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+            )
+            if (mode == FontMode.AUTO) {
+                Text(
+                    text = "Đang chạy: ${ManhwaFonts.label(FontFamilyKind.SANS)}",
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                )
+            }
+        }
     }
 }
 
@@ -1964,6 +2641,196 @@ private fun <T> ChipOptionGrid(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun TranslationTuningSheet(
+    palette: SettingsPalette,
+    settings: AppSettings,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onClose: () -> Unit,
+) {
+    var promptDraft by remember(settings.customTranslationPrompt) {
+        mutableStateOf(settings.customTranslationPrompt)
+    }
+    var glossaryDraft by remember(settings.translationGlossary) {
+        mutableStateOf(settings.translationGlossary)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        SheetHeader(palette, "Tuỳ chỉnh AI dịch & Văn phong", onClose)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("Tốc độ dịch & Độ chính xác", palette)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                TranslationSpeedPreset.entries.forEachIndexed { index, preset ->
+                    SegmentedButton(
+                        selected = settings.translationSpeed == preset,
+                        onClick = { onUpdate { it.copy(translationSpeed = preset) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, TranslationSpeedPreset.entries.size),
+                        label = { Text(preset.shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+            Text(
+                text = settings.translationSpeed.hint,
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("Văn phong truyện tranh", palette)
+            ChipOptionGrid(
+                palette = palette,
+                options = ComicTranslationStyle.entries.map { it to it.shortLabel },
+                selected = settings.comicStyle,
+                onSelect = { style -> onUpdate { it.copy(comicStyle = style) } },
+            )
+            Text(
+                text = settings.comicStyle.hint,
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+
+        MinimalSettingsCard(palette) {
+            SheetToggleRow(
+                palette = palette,
+                title = "Uncensored · Không kiểm duyệt",
+                subtitle = "Giữ nguyên chửi thề, từ lóng thô tục & thoại 18+; không làm nhẹ câu thoại và tắt bộ lọc Gemini.",
+                checked = settings.uncensoredTranslation,
+                onCheckedChange = { v -> onUpdate { it.copy(uncensoredTranslation = v) } },
+            )
+            CardHairlineDivider(palette)
+            val hasGguf = settings.localLlmModelPath.isNotBlank()
+            SheetToggleRow(
+                palette = palette,
+                title = "Biên tập NLLB-200 bằng LLM trên máy",
+                subtitle = if (hasGguf) {
+                    "NLLB-200 dịch chuẩn Hàn/Nhật/Trung/Anh rồi ${settings.localLlmModelName.ifBlank { "GGUF" }} viết lại theo Prompt & Uncensored."
+                } else {
+                    "Chưa có model GGUF trên máy — tải Qwen 2.5 / Sailor2 trong mục LLM để bật chế độ kết hợp."
+                },
+                checked = settings.hybridNmtLlmEdit && hasGguf,
+                onCheckedChange = { v ->
+                    if (hasGguf) onUpdate { it.copy(hybridNmtLlmEdit = v) }
+                },
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("Prompt lệnh tuỳ chỉnh (LLM / Gemini / OpenAI / +LLM)", palette)
+            val promptPresets = listOf(
+                "Webtoon Casual" to "Dịch tự nhiên như nhóm dịch manhwa mạng, câu ngắn gọn, dùng xưng hô đời thường (tôi/cậu hoặc tao/mày tùy hoàn cảnh), bỏ chữ thừa kiểu dịch máy.",
+                "Hành động Gắt" to "Dịch cực gắt, khẩu ngữ đường phố, giữ nguyên thán từ mạnh và nhịp câu nhanh dứt khoát.",
+                "Kiếm hiệp / Tu tiên" to "Dịch văn phong kiếm hiệp/tu tiên cổ trang, dùng ta/ngươi/các hạ/huynh đệ và thuật ngữ công pháp chuẩn.",
+                "Xoá Prompt" to "",
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                promptPresets.forEach { (chipLabel, chipPrompt) ->
+                    OutlinedButton(
+                        onClick = {
+                            promptDraft = chipPrompt
+                            onUpdate { it.copy(customTranslationPrompt = chipPrompt) }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(chipLabel, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = promptDraft,
+                onValueChange = { promptDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+                maxLines = 5,
+                label = { Text("Prompt lệnh riêng") },
+                placeholder = { Text("Ví dụ: Dịch thật tự nhiên, giữ nguyên tên nhân vật Hàn, xưng hô mày/tao khi đánh nhau...") },
+                shape = RoundedCornerShape(14.dp),
+            )
+            Text(
+                text = "Lưu ý: NLLB-200 là mô hình dịch Seq2Seq nên đọc Tuỳ chỉnh Tốc độ + Văn phong + Từ điển bên dưới; nếu muốn NLLB làm theo Prompt chữ tự do, hãy bật mục \"Biên tập NLLB-200 bằng LLM\" ở trên.",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("Từ điển & Tên riêng bắt buộc (chạy trực tiếp trên NLLB-200)", palette)
+            OutlinedTextField(
+                value = glossaryDraft,
+                onValueChange = { glossaryDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4,
+                label = { Text("Mỗi dòng 1 quy tắc (từ = từ muốn đổi)") },
+                placeholder = { Text("Sung-Jin = Tấn Vũ\nHunter = Thợ săn\nHyung = Anh") },
+                shape = RoundedCornerShape(14.dp),
+            )
+            Button(
+                onClick = {
+                    onUpdate {
+                        it.copy(
+                            customTranslationPrompt = promptDraft.trim(),
+                            translationGlossary = glossaryDraft.trim(),
+                        )
+                    }
+                    onClose()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = CircleShape,
+            ) {
+                Text("Áp dụng & Lưu Prompt / Từ điển", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        MinimalSettingsCard(palette) {
+            SheetSliderRow(
+                palette = palette,
+                title = "Độ sáng tạo LLM (Temperature)",
+                value = settings.llmTemperature,
+                range = 0f..0.85f,
+                label = String.format(Locale.US, "%.2f", settings.llmTemperature),
+                onChange = { v -> onUpdate { it.copy(llmTemperature = v) } },
+            )
+            CardHairlineDivider(palette)
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Số luồng CPU cho LLM GGUF", color = palette.textPrimary, fontSize = 14.5.sp)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val threadOpts = listOf(0 to "Tự động", 2 to "2", 4 to "4", 6 to "6")
+                    threadOpts.forEachIndexed { index, (threads, label) ->
+                        SegmentedButton(
+                            selected = settings.llmThreads == threads,
+                            onClick = { onUpdate { it.copy(llmThreads = threads) } },
+                            shape = SegmentedButtonDefaults.itemShape(index, threadOpts.size),
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AdvancedTuningSheet(
     palette: SettingsPalette,
     settings: AppSettings,
@@ -2014,7 +2881,7 @@ private fun AdvancedTuningSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Tự chỉnh màu chữ",
-                subtitle = "Nền tối tự chuyển sang chữ sáng",
+                subtitle = "Theo màu chữ và viền của bản gốc khi còn đọc được; nền tối tự chuyển sang chữ sáng",
                 checked = settings.autoContrast,
                 onCheckedChange = { v -> onUpdate { it.copy(autoContrast = v) } },
             )
@@ -2022,7 +2889,7 @@ private fun AdvancedTuningSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Khớp màu nền",
-                subtitle = "Vá chỗ chữ gốc theo màu bong bóng thoại",
+                subtitle = "Vá chỗ chữ gốc bằng đúng màu bong bóng, kể cả khi bong bóng chuyển màu",
                 checked = settings.matchBackgroundColor,
                 onCheckedChange = { v -> onUpdate { it.copy(matchBackgroundColor = v) } },
             )
@@ -2035,6 +2902,7 @@ private fun AdvancedTuningSheet(
                     EraseMode.AUTO to "Tự động",
                     EraseMode.SOLID to "Tô nền",
                     EraseMode.DIFFUSION to "Lan màu",
+                    EraseMode.MODEL to "AI (MI-GAN)",
                 )
                 modes.forEachIndexed { index, (mode, label) ->
                     SegmentedButton(
@@ -2180,6 +3048,7 @@ private fun formatMegabytes(bytes: Long): String =
 private fun TranslationProviderType.shortLabel(): String = when (this) {
     TranslationProviderType.FREE_AUTO -> "Miễn phí"
     TranslationProviderType.ON_DEVICE -> "ML Kit"
+    TranslationProviderType.ONNX_NMT -> "AI ONNX"
     TranslationProviderType.LOCAL_LLM -> "LLM máy"
     TranslationProviderType.GOOGLE_FREE -> "Google Dịch"
     TranslationProviderType.MYMEMORY -> "MyMemory"
@@ -2192,7 +3061,8 @@ private fun TranslationProviderType.shortLabel(): String = when (this) {
 
 private fun OcrProviderType.compactLabel(): String = when (this) {
     OcrProviderType.ML_KIT -> "ML Kit"
-    OcrProviderType.PADDLE_OCR -> "PaddleOCR"
+    OcrProviderType.PADDLE_ONNX -> "Paddle ONNX"
+    OcrProviderType.PADDLE_OCR -> "Paddle Server"
 }
 
 private fun FontMode.label(): String = when (this) {

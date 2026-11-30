@@ -4,16 +4,16 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.FontStore
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.data.ProjectStore
-import com.manhwatranslate.auth.GoogleAuthManager
 import com.manhwatranslate.data.SecretsStore
 import com.manhwatranslate.data.SettingsRepository
-import com.manhwatranslate.data.UserSessionStore
 import com.manhwatranslate.pipeline.TranslationEngine
 import com.manhwatranslate.render.AndroidTextMeasurer
 import com.manhwatranslate.render.CanvasPageCompositor
@@ -23,14 +23,23 @@ import com.manhwatranslate.translate.GeminiTranslationProvider
 import com.manhwatranslate.translate.GoogleCloudTranslationProvider
 import com.manhwatranslate.translate.GoogleFreeTranslationProvider
 import com.manhwatranslate.translate.LibreTranslateProvider
+import com.manhwatranslate.translate.LocalizedTranslationProvider
 import com.manhwatranslate.translate.LocalLlmTranslationProvider
 import com.manhwatranslate.translate.MlKitTranslationProvider
 import com.manhwatranslate.translate.ModelDownloader
+import com.manhwatranslate.translate.ModelDownloadManager
 import com.manhwatranslate.translate.MyMemoryTranslationProvider
+import com.manhwatranslate.translate.OnnxNmtModelStore
+import com.manhwatranslate.translate.OnnxNmtTranslationProvider
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.vision.MlKitTextRecognizer
+import com.manhwatranslate.vision.OnnxAccelerator
+import com.manhwatranslate.vision.OnnxBackgroundFiller
+import com.manhwatranslate.vision.OnnxOcrModelStore
+import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
+import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.web.AdBlocker
 import com.manhwatranslate.vision.PaddleOcrRecognizer
 
@@ -44,66 +53,188 @@ class AppContainer(context: Context) {
     val modelDownloader = ModelDownloader(appContext, ModelDownloader.client())
 
     val settingsRepository = SettingsRepository(appContext)
-    val secretsStore = SecretsStore(appContext)
-    val userSessionStore = UserSessionStore(appContext)
-    val googleAuth = GoogleAuthManager(
-        context = appContext,
-        sessionStore = userSessionStore,
+
+    /** One download for the whole app, so leaving the settings screen does not lose it. */
+    val modelDownloadManager = ModelDownloadManager(
         scope = appScope,
-        webClientId = appContext.getString(com.manhwatranslate.R.string.default_web_client_id),
+        download = { url, onProgress -> modelDownloader.download(url, onProgress) },
+        persist = { model ->
+            settingsRepository.update {
+                it.copy(localLlmModelPath = model.path, localLlmModelName = model.name)
+            }
+        },
+        discard = { url -> modelDownloader.discardPartial(url) },
     )
+    val secretsStore = SecretsStore(appContext)
     val imageStore = ImageStore(appContext)
     val projectStore = ProjectStore(appContext, imageStore)
     val fontStore = FontStore(appContext)
-    val measurer = AndroidTextMeasurer().apply { setCustomTypeface(fontStore.loadTypeface()) }
+    val measurer = AndroidTextMeasurer(appContext.assets).apply { setCustomTypeface(fontStore.loadTypeface()) }
+
+    val onnxAccelerator = OnnxAccelerator()
+    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
+    val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
+    val onnxOcrModelStore = OnnxOcrModelStore(appContext)
+    val colorizeModelStore = com.manhwatranslate.vision.ColorizeModelStore(appContext)
+
+    /**
+     * The colorization graph, unpacked from the APK's assets in the background at startup.
+     *
+     * The graph ships inside the app, so there is nothing to download and nothing to ask the user
+     * for: the store copies it out of `assets/onnx/colorizer-fp16.onnx` once per install, and every
+     * grayscale page after that is coloured with no prompt and no setting. A page rendered while the
+     * copy is still running stays grey, and a copy that fails to verify leaves colorize out rather
+     * than failing the page.
+     */
+    @Volatile
+    private var colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null
+    val onnxNmtModelStore = OnnxNmtModelStore(appContext)
+    @Volatile
+    private var latestSettings: AppSettings = AppSettings()
+
+    init {
+        appScope.launch {
+            val file = colorizeModelStore.ensure() ?: return@launch
+            colorizeModel = withContext(Dispatchers.IO) {
+                runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
+            }
+        }
+        // The reader can pick any face from the bundled pack; load it once so a page never
+        // redraws with a different lettering than the one chosen in the settings.
+        appScope.launch {
+            settingsRepository.settings.collect { settings ->
+                latestSettings = settings
+                onnxAccelerator.mode = settings.accelerationMode
+                val file = settings.bundledFont.takeIf { it.isNotBlank() }
+                measurer.setBundledTypeface(
+                    file?.let {
+                        runCatching {
+                            android.graphics.Typeface.createFromAsset(
+                                appContext.assets,
+                                "${com.manhwatranslate.core.layout.FontLibrary.ASSET_DIR}/$it",
+                            )
+                        }.getOrNull()
+                    },
+                )
+            }
+        }
+    }
     val compositor = CanvasPageCompositor(measurer)
     val adBlocker = AdBlocker.fromAssets(appContext)
     val mlKitRecognizer = MlKitTextRecognizer()
+    val onnxPaddleRecognizer = OnnxPaddleOcrRecognizer(
+        context = appContext,
+        accelerator = onnxAccelerator,
+        modelStore = onnxOcrModelStore,
+        fallbackDetector = onnxTextDetector,
+        settingsProvider = { latestSettings },
+    )
 
     fun recognizerFor(settings: AppSettings): TileRecognizer = when (settings.ocrProvider) {
         OcrProviderType.ML_KIT -> mlKitRecognizer
+        OcrProviderType.PADDLE_ONNX -> onnxPaddleRecognizer
         OcrProviderType.PADDLE_OCR -> PaddleOcrRecognizer(
             serverUrl = settings.paddleOcrUrl,
             token = settings.paddleOcrToken,
         )
     }
     val onDeviceTranslator = MlKitTranslationProvider()
+    private val localLlmLock = Any()
+    private var cachedLocalLlm: LocalLlmTranslationProvider? = null
+    private val onnxNmtLock = Any()
+    private var cachedOnnxNmt: OnnxNmtTranslationProvider? = null
+
+    private fun localLlmFor(modelPath: String): LocalLlmTranslationProvider = synchronized(localLlmLock) {
+        val existing = cachedLocalLlm
+        if (existing != null && existing.modelPath == modelPath) return existing
+        existing?.close()
+        return LocalLlmTranslationProvider(
+            modelPath = modelPath,
+            tuningProvider = { latestSettings.toTranslationTuning() },
+        ).also { cachedLocalLlm = it }
+    }
+
+    private fun onnxNmtFor(packId: String): OnnxNmtTranslationProvider = synchronized(onnxNmtLock) {
+        val existing = cachedOnnxNmt
+        if (existing != null && existing.packId == packId) return existing
+        existing?.close()
+        return OnnxNmtTranslationProvider(
+            packId = packId,
+            modelStore = onnxNmtModelStore,
+            accelerator = onnxAccelerator,
+            tuningProvider = { latestSettings.toTranslationTuning() },
+        ).also { cachedOnnxNmt = it }
+    }
+
+    /**
+     * Which glyphs each lettering face can draw, read from the bundled assets once per face. The
+     * eight faces the renderer chooses between are compiled into `:core`; this covers the font
+     * library and a face the reader imported, so a translation never draws a blank box.
+     */
+    val faceCoverage = com.manhwatranslate.core.layout.FaceCoverage.of { path ->
+        runCatching { appContext.assets.open(path).use { it.readBytes() } }.getOrNull()
+    }
 
     val engine = TranslationEngine(
+        faceCoverage = faceCoverage,
         recognizerResolver = { settings -> recognizerFor(settings) },
         measurer = measurer,
         compositor = compositor,
         backupRecognizer = mlKitRecognizer,
+        textDetector = onnxTextDetector,
+        backgroundFiller = onnxBackgroundFiller,
+        colorizeModel = { colorizeModel },
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
     )
 
     fun providerFor(settings: AppSettings): TranslationProvider = when (settings.provider) {
-        TranslationProviderType.FREE_AUTO -> FreeProviders.chain(settings.libreTranslateUrl)
-        TranslationProviderType.ON_DEVICE -> onDeviceTranslator
-        TranslationProviderType.LOCAL_LLM -> LocalLlmTranslationProvider(
-            modelPath = settings.localLlmModelPath,
+        // The NMT and LLM backends already take the tuning (comic style, custom prompt, glossary,
+        // uncensored) and localize their own output. The plain machine-translation APIs (Google
+        // Cloud, DeepL) and the keyless sources have no prompt, so their output is localized here.
+        TranslationProviderType.FREE_AUTO -> localized(FreeProviders.chain(settings.libreTranslateUrl), settings)
+        TranslationProviderType.ON_DEVICE -> localized(onDeviceTranslator, settings)
+        TranslationProviderType.ONNX_NMT -> {
+            val base = onnxNmtFor(settings.onnxNmtPackId)
+            if (settings.hybridNmtLlmEdit && settings.localLlmModelPath.isNotBlank()) {
+                com.manhwatranslate.translate.HybridNmtLlmProvider(
+                    onnxNmt = base,
+                    localLlm = localLlmFor(settings.localLlmModelPath),
+                )
+            } else {
+                base
+            }
+        }
+        TranslationProviderType.LOCAL_LLM -> localLlmFor(settings.localLlmModelPath)
+        TranslationProviderType.GOOGLE_FREE -> localized(GoogleFreeTranslationProvider(), settings)
+        TranslationProviderType.MYMEMORY -> localized(MyMemoryTranslationProvider(), settings)
+        TranslationProviderType.LIBRE_TRANSLATE -> localized(LibreTranslateProvider(settings.libreTranslateUrl), settings)
+        TranslationProviderType.GOOGLE_CLOUD -> localized(
+            GoogleCloudTranslationProvider(requireKey(settings.provider)),
+            settings,
         )
-        TranslationProviderType.GOOGLE_FREE -> GoogleFreeTranslationProvider()
-        TranslationProviderType.MYMEMORY -> MyMemoryTranslationProvider()
-        TranslationProviderType.LIBRE_TRANSLATE -> LibreTranslateProvider(settings.libreTranslateUrl)
-        TranslationProviderType.GOOGLE_CLOUD -> GoogleCloudTranslationProvider(
-            requireKey(settings.provider),
-        )
-        TranslationProviderType.DEEPL -> DeepLTranslationProvider(
-            apiKey = requireKey(settings.provider),
-            pro = settings.deeplPro,
+        TranslationProviderType.DEEPL -> localized(
+            DeepLTranslationProvider(apiKey = requireKey(settings.provider), pro = settings.deeplPro),
+            settings,
         )
         TranslationProviderType.OPENAI_COMPATIBLE -> OpenAiTranslationProvider(
             baseUrl = settings.openAiBaseUrl,
             apiKey = requireKey(settings.provider),
             model = settings.openAiModel,
+            tuning = settings.toTranslationTuning(),
         )
         TranslationProviderType.GEMINI -> GeminiTranslationProvider(
             apiKey = requireKey(settings.provider),
             model = settings.geminiModel,
+            tuning = settings.toTranslationTuning(),
         )
     }
+
+    /** Applies the user's AI-dịch tuning (glossary, comic style, uncensored) on top of a backend. */
+    private fun localized(
+        provider: TranslationProvider,
+        settings: AppSettings,
+    ): TranslationProvider = LocalizedTranslationProvider(provider, settings.toTranslationTuning())
 
     /**
      * What picks up a batch the chosen backend refused: the keyless sources first, because they
@@ -113,9 +244,13 @@ class AppContainer(context: Context) {
      */
     private fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
+        settings.provider == TranslationProviderType.ONNX_NMT -> emptyList()
         settings.provider == TranslationProviderType.LOCAL_LLM -> emptyList()
-        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(onDeviceTranslator)
-        else -> listOf(FreeProviders.chain(settings.libreTranslateUrl), onDeviceTranslator)
+        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(onDeviceTranslator, settings))
+        else -> listOf(
+            localized(FreeProviders.chain(settings.libreTranslateUrl), settings),
+            localized(onDeviceTranslator, settings),
+        )
     }
 
     private fun requireKey(provider: TranslationProviderType): String =

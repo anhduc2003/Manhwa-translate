@@ -59,6 +59,33 @@ class SfxFilterTest {
     }
 
     @Test
+    fun `a two word line on artwork is dialogue, not a sound effect`() {
+        // High contrast artwork: the rule for a sound effect is a busy surround, and real splash
+        // pages are exactly this busy around a shout balloon.
+        val image = ArgbImage(1000, 600, IntArray(1000 * 600) { index ->
+            val x = index % 1000
+            val y = index / 1000
+            if ((x / 6 + y / 6) % 2 == 0) Colors.opaque(10, 10, 10) else Colors.opaque(250, 250, 250)
+        })
+        // The letters sit on busy artwork, which is how a spiky shout balloon reads from outside
+        // the box; two words with a sentence shape are still dialogue.
+        val box = RectI(280, 200, 720, 340)
+        val region = TextRegion(
+            id = 4,
+            box = box,
+            lines = listOf(
+                TextLine(RectI(box.left, 200, box.right, 268), "THEN"),
+                TextLine(RectI(box.left, 272, box.right, 340), "FASTER..."),
+            ),
+            text = "THEN FASTER...",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
     fun `turning the filter off never skips anything`() {
         val (image, region) = artworkPage()
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.OFF)
@@ -120,5 +147,45 @@ class SfxFilterTest {
         )
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
         assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `short uppercase shout inside a spiky white bubble is kept as dialogue`() {
+        // Reproduces "ACID?!" inside a spiky bubble: most of the surround is white bubble
+        // interior, with thin black outline spikes crossing part of the band.
+        val image = ArgbImage.filled(800, 600, Colors.opaque(255, 255, 255))
+        val box = RectI(260, 240, 440, 310)
+        // Draw dark spikes cutting through ~20% of the surround band.
+        for (y in 230 until 320) {
+            for (x in 250 until 450) {
+                if (!box.contains(x, y) && (x + y) % 19 < 3) {
+                    image.set(x, y, Colors.opaque(15, 15, 15))
+                }
+            }
+        }
+        val region = TextRegion(
+            id = 5,
+            box = box,
+            lines = listOf(TextLine(box, "ACID?!")),
+            text = "ACID?!",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+        assertFalse(analysis.isSoundEffect, "spiky shout dropped as SFX: ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `short status label inside a dark UI panel is kept as dialogue`() {
+        val image = ArgbImage.filled(800, 600, Colors.opaque(16, 48, 108))
+        val box = RectI(120, 120, 260, 158)
+        // Thin bright cyan border along the top edge of the box.
+        for (x in 110 until 270) image.set(x, 115, Colors.opaque(90, 210, 255))
+        val region = TextRegion(
+            id = 6,
+            box = box,
+            lines = listOf(TextLine(box, "[ACTIVE]")),
+            text = "[ACTIVE]",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+        assertFalse(analysis.isSoundEffect, "UI label dropped as SFX: ${analysis.score} ${analysis.reasons}")
     }
 }

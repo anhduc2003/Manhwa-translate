@@ -89,6 +89,8 @@ class TextLayoutEngineTest {
         )
         assertFalse(layout.fits)
         assertTrue(layout.lines.size > 3)
+        val widest = layout.lines.maxOf { measurer.measureWidth(it, layout.textSizePx, layout.font) }
+        assertTrue(widest * layout.scaleToFit(widest) <= layout.availableWidth + 0.01f)
     }
 
     @Test
@@ -107,6 +109,39 @@ class TextLayoutEngineTest {
         assertEquals(layout.lineHeightPx, spacing, 0.01f)
         assertTrue(layout.baselineFor(0) > box.top)
         assertTrue(layout.baselineFor(layout.lines.lastIndex) < box.bottom)
+    }
+
+    @Test
+    fun `left and right aligned lines respect bubble padding`() {
+        val box = RectI(20, 30, 220, 130)
+        val left = engine.layout("Short line", box, LayoutStyle(alignment = TextAlignment.LEFT))
+        val right = engine.layout("Short line", box, LayoutStyle(alignment = TextAlignment.RIGHT))
+        val leftWidth = measurer.measureWidth(left.lines.single(), left.textSizePx, left.font)
+        val rightWidth = measurer.measureWidth(right.lines.single(), right.textSizePx, right.font)
+
+        assertEquals(box.left + left.padding, left.leftFor(leftWidth), 0.01f)
+        assertEquals(box.right - right.padding, right.leftFor(rightWidth) + rightWidth, 0.01f)
+    }
+
+    @Test
+    fun `the capitals of a block are centred vertically in its box`() {
+        val box = RectI(0, 0, 200, 300)
+        for (text in listOf("NGẮN", "Một câu dài hơn để xuống nhiều dòng hơn nữa")) {
+            val layout = engine.layout(text, box, LayoutStyle(maxTextSizePx = 40f))
+            val top = layout.baselineFor(0) - layout.capHeightPx
+            val bottom = layout.baselineFor(layout.lines.lastIndex)
+            assertEquals(box.centerY.toFloat(), (top + bottom) / 2f, 0.01f, "block of \"$text\" is off centre")
+        }
+    }
+
+    @Test
+    fun `wrapped Vietnamese lines are balanced without exceeding the bubble width`() {
+        val lines = engine.wrap("Mình cứ nghĩ mọi chuyện sẽ kết thúc như thế này", 10f, 100f)
+
+        assertEquals(listOf("Mình cứ nghĩ mọi", "chuyện sẽ kết", "thúc như thế này"), lines)
+        for (line in lines) {
+            assertTrue(measurer.measureWidth(line, 10f, FontSpec.Default) <= 100f)
+        }
     }
 
     @Test
@@ -133,6 +168,44 @@ class TextLayoutEngineTest {
         val tall = engine.layout(text, RectI(0, 0, 420, 240), LayoutStyle(maxTextSizePx = 40f, preferredLines = 4))
         assertTrue(wide.lines.size <= 3, "two original lines gave ${wide.lines.size} lines")
         assertTrue(wide.textSizePx >= tall.textSizePx * 0.5f)
+    }
+
+    @Test
+    fun `a small shrink keeps the line count of the original lettering`() {
+        val text = "aaaa bbbb cccc dddd"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val box = RectI(0, 0, (text.length * 20f * perChar + 10f).toInt() + 1, 100)
+
+        val free = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 2))
+        val matched = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 1))
+
+        assertEquals(2, free.lines.size)
+        assertEquals(1, matched.lines.size)
+        assertTrue(matched.textSizePx >= 22f * 0.85f, "shrank too far: ${matched.textSizePx}")
+    }
+
+    @Test
+    fun `the line count is not forced when it would shrink the text too far`() {
+        val text = "aaaa bbbb cccc dddd"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val box = RectI(0, 0, (text.length * 12f * perChar + 10f).toInt(), 100)
+
+        val matched = engine.layout(text, box, LayoutStyle(maxTextSizePx = 22f, preferredLines = 1))
+
+        assertTrue(matched.lines.size > 1)
+        assertTrue(matched.textSizePx > 12f * 1.2f, "text collapsed to ${matched.textSizePx}")
+    }
+
+    @Test
+    fun `a long word shrinks the text instead of being cut across lines`() {
+        val text = "ĐỌC SỚM TẠI OMEGASCANS.ORG"
+        val perChar = measurer.measureWidth("a", 1f, FontSpec.Default)
+        val longestWord = "OMEGASCANS.ORG"
+        val box = RectI(0, 0, (longestWord.length * 24f * perChar + 10f).toInt(), 160)
+
+        val layout = engine.layout(text, box, LayoutStyle(maxTextSizePx = 40f))
+
+        assertTrue(layout.lines.any { it.contains(longestWord) }, "word was split: ${layout.lines}")
     }
 
     @Test

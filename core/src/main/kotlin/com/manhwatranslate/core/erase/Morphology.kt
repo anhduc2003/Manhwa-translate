@@ -9,6 +9,47 @@ object Morphology {
         verticalMax(mask, width, height, radius)
     }
 
+    /**
+     * Circular/octagonal dilation: rounds off the 90-degree corners of square dilation so
+     * curved glyph strokes do not unnecessarily eat into nearby bubble outlines or artwork.
+     */
+    fun dilateOctagonal(mask: ByteArray, width: Int, height: Int, radius: Int) {
+        if (radius <= 0) return
+        if (radius == 1) {
+            dilate(mask, width, height, 1)
+            return
+        }
+        val source = mask.copyOf()
+        val r2 = radius * radius + 1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (source[y * width + x].toInt() != 0) continue
+                var hit = false
+                val yFrom = maxOf(0, y - radius)
+                val yTo = minOf(height - 1, y + radius)
+                val xFrom = maxOf(0, x - radius)
+                val xTo = minOf(width - 1, x + radius)
+                var ny = yFrom
+                while (ny <= yTo && !hit) {
+                    val dy = ny - y
+                    val dy2 = dy * dy
+                    val rowOffset = ny * width
+                    var nx = xFrom
+                    while (nx <= xTo) {
+                        val dx = nx - x
+                        if (dx * dx + dy2 <= r2 && source[rowOffset + nx].toInt() != 0) {
+                            hit = true
+                            break
+                        }
+                        nx++
+                    }
+                    ny++
+                }
+                if (hit) mask[y * width + x] = 1
+            }
+        }
+    }
+
     fun erode(mask: ByteArray, width: Int, height: Int, radius: Int) {
         if (radius <= 0) return
         horizontalMin(mask, width, height, radius)
