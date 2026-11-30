@@ -566,12 +566,20 @@ class TranslationPipeline(
         val style = options.render
         val baseBox = region.uprightBox()
         val expanded = expandedBox(baseBox, options.boxExpansion)
-        val container = if (cleaned != null) {
+        val measured = if (cleaned != null) {
             BubbleLayoutAnalyzer.interior(cleaned, baseBox, expanded, region.rotationDegrees)
         } else {
             null
         }
-        val targetBox = container?.bounds ?: expanded
+        // A bubble the page shows gives the translation its interior — the widest row of it, not
+        // the box the lettering happened to fill. When the walls cannot be read the analyzer hands
+        // back the box it was asked about, which is the region grown by the reader's expansion: on
+        // a bubble whose outline the eraser took a stretch of, that rectangle sets the translation
+        // over the outline and onto the artwork beside it. The source lettering's own box is the
+        // last place known to be inside, so a fallback lays out there instead of in the grown one.
+        val container = measured?.takeIf { it.foundOutline }
+            ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
+        val targetBox = container.bounds
         val font = fontFor(region, style)
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
@@ -609,11 +617,7 @@ class TranslationPipeline(
             preferredSizePx = measuredSize ?: 0f,
             capBandCenterYPx = capBandCenterY(region),
         )
-        val layout = if (container != null) {
-            layoutEngine.layout(drawable, container, layoutStyle)
-        } else {
-            layoutEngine.layout(drawable, expanded, layoutStyle)
-        }
+        val layout = layoutEngine.layout(drawable, container, layoutStyle)
         return layout.copy(facePath = face)
     }
 
