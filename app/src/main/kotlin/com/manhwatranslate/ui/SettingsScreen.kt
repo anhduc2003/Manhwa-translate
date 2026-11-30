@@ -268,12 +268,6 @@ fun SettingsScreen(
         downloadingOnnxPackId = state.downloadingOnnxPackId,
         onnxDownloadStage = state.onnxDownloadStage,
         onnxDownloadProgress = state.onnxDownloadProgress,
-        detectorModelInstalled = state.detectorModelInstalled,
-        downloadingDetectorModel = state.downloadingDetectorModel,
-        detectorDownloadStage = state.detectorDownloadStage,
-        detectorDownloadProgress = state.detectorDownloadProgress,
-        onDownloadDetectorModel = { viewModel.downloadDetectorModel() },
-        onDeleteDetectorModel = { viewModel.deleteDetectorModel() },
         hardwareStatus = state.hardwareStatus,
         onDownloadOnnxPack = { packId -> viewModel.downloadOnnxOcrPack(packId) },
         onPickOnnxFile = onPickOnnxFile,
@@ -313,12 +307,6 @@ internal fun SettingsContent(
     downloadingOnnxPackId: String?,
     onnxDownloadStage: String,
     onnxDownloadProgress: DownloadProgress,
-    detectorModelInstalled: Boolean,
-    downloadingDetectorModel: Boolean,
-    detectorDownloadStage: String,
-    detectorDownloadProgress: DownloadProgress,
-    onDownloadDetectorModel: () -> Unit,
-    onDeleteDetectorModel: () -> Unit,
     hardwareStatus: String,
     onDownloadOnnxPack: (String) -> Unit,
     onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
@@ -499,7 +487,7 @@ internal fun SettingsContent(
                                 palette = palette,
                                 icon = Icons.Outlined.Info,
                                 title = "Về ứng dụng",
-                                value = "v${rememberAppVersionName()}",
+                                value = "v1.1.3",
                                 boxedIcon = false,
                                 onClick = { activeSheet = SettingsSheet.ABOUT },
                             )
@@ -572,12 +560,6 @@ internal fun SettingsContent(
                     downloadingOnnxPackId = downloadingOnnxPackId,
                     onnxDownloadStage = onnxDownloadStage,
                     onnxDownloadProgress = onnxDownloadProgress,
-                    detectorModelInstalled = detectorModelInstalled,
-                    downloadingDetectorModel = downloadingDetectorModel,
-                    detectorDownloadStage = detectorDownloadStage,
-                    detectorDownloadProgress = detectorDownloadProgress,
-                    onDownloadDetectorModel = onDownloadDetectorModel,
-                    onDeleteDetectorModel = onDeleteDetectorModel,
                     hardwareStatus = hardwareStatus,
                     onUpdate = onUpdate,
                     onDownloadOnnxPack = onDownloadOnnxPack,
@@ -1751,12 +1733,6 @@ private fun OcrPickerSheet(
     downloadingOnnxPackId: String?,
     onnxDownloadStage: String,
     onnxDownloadProgress: DownloadProgress,
-    detectorModelInstalled: Boolean,
-    downloadingDetectorModel: Boolean,
-    detectorDownloadStage: String,
-    detectorDownloadProgress: DownloadProgress,
-    onDownloadDetectorModel: () -> Unit,
-    onDeleteDetectorModel: () -> Unit,
     hardwareStatus: String,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onDownloadOnnxPack: (String) -> Unit,
@@ -1781,72 +1757,10 @@ private fun OcrPickerSheet(
             SheetToggleRow(
                 palette = palette,
                 title = "Dò bóng thoại & chữ bằng AI (Comic + CTD)",
-                subtitle = "comic-detector + ctd-seg chạy trên máy: gộp nét chữ thành từng dòng, " +
-                    "đo độ nghiêng để đọc được cả SFX và chữ cách điệu",
+                subtitle = "Chạy trực tiếp comic-detector.onnx & ctd-seg-1024.onnx tích hợp sẵn trên máy",
                 checked = settings.useTextDetector,
                 onCheckedChange = { enabled -> onUpdate { it.copy(useTextDetector = enabled) } },
             )
-        }
-
-        if (settings.useTextDetector) {
-            MinimalSettingsCard(palette) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "Model dò chữ nâng cao (tuỳ chọn)",
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = if (detectorModelInstalled) {
-                                    "Đang dùng ${com.manhwatranslate.vision.DetectorModelStore.LABEL}: " +
-                                        "bắt chữ cách điệu và SFX tốt hơn, đổi lại mỗi trang chậm khoảng gấp đôi."
-                                } else {
-                                    "Tải thêm ~${com.manhwatranslate.vision.DetectorModelStore.APPROX_SIZE_MB} MB " +
-                                        "(giấy phép GPL-3.0 của dmMaze) để thay bộ dò tích hợp sẵn."
-                                },
-                                color = palette.textSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (detectorModelInstalled) onDeleteDetectorModel() else onDownloadDetectorModel()
-                            },
-                            enabled = !downloadingDetectorModel,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = CircleShape,
-                        ) {
-                            Text(
-                                text = when {
-                                    downloadingDetectorModel -> "Đang tải"
-                                    detectorModelInstalled -> "Xoá"
-                                    else -> "Tải"
-                                },
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                    if (downloadingDetectorModel) {
-                        Text(
-                            text = detectorDownloadStage,
-                            color = palette.accentPurple,
-                            fontSize = 11.5.sp,
-                        )
-                        LinearProgressIndicator(
-                            progress = { detectorDownloadProgress.fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
         }
 
         OcrProviderType.entries.forEach { provider ->
@@ -3108,7 +3022,7 @@ private fun AboutSheet(
         MinimalSettingsCard(palette) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Manhwa Translate v${rememberAppVersionName()}",
+                    text = "Manhwa Translate v1.1.3",
                     color = palette.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -3127,17 +3041,6 @@ private fun AboutSheet(
 // ============================================================================
 // FORMATTERS & LABELS
 // ============================================================================
-
-@Composable
-private fun rememberAppVersionName(): String {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.4.2"
-    }
-}
 
 private fun formatMegabytes(bytes: Long): String =
     String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))

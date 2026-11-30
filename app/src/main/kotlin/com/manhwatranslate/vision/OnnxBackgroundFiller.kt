@@ -3,8 +3,6 @@ package com.manhwatranslate.vision
 import ai.onnxruntime.OnnxTensor
 import android.content.Context
 import com.manhwatranslate.core.erase.BackgroundFiller
-import com.manhwatranslate.core.erase.InpaintModel
-import com.manhwatranslate.core.erase.MiganBackgroundFiller
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
@@ -29,24 +27,6 @@ class OnnxBackgroundFiller(
     private var miganSession: OnnxAccelerator.ManagedSession? = null
     private var miganFailed = false
     private var fillNetSession: OnnxAccelerator.ManagedSession? = null
-
-    override var lastFailure: String? = null
-        private set
-
-    override var lastTiles: Int = 0
-        private set
-
-    private val miganFiller = MiganBackgroundFiller(
-        model = object : InpaintModel {
-            override val inputWidth: Int = MiganCodec.MODEL_WIDTH
-            override val inputHeight: Int = MiganCodec.MODEL_HEIGHT
-
-            override fun run(input: FloatArray): FloatArray? {
-                val opened = ensureMiganSession() ?: return null
-                return runMiganWindow(opened, input)
-            }
-        },
-    )
 
     private fun ensureMiganSession(): OnnxAccelerator.ManagedSession? {
         if (miganFailed) return null
@@ -86,54 +66,40 @@ class OnnxBackgroundFiller(
         if (width <= 0 || height <= 0) return null
 
         synchronized(lock) {
-            lastFailure = null
-            lastTiles = 0
-            if (ensureMiganSession() != null) {
-                val filled = runCatching { miganFiller.fill(crop, mask) }
-                    .onFailure { error -> lastFailure = error.message ?: error.javaClass.simpleName }
+            ensureMiganSession()?.let { migan ->
+                runCatching { fillWithMigan(migan, crop, mask) }
                     .getOrNull()
-                if (filled != null) {
-                    lastTiles = miganFiller.lastTiles
-                    lastFailure = null
-                    return filled
-                }
-                lastFailure = lastFailure ?: miganFiller.lastFailure
-            } else {
-                lastFailure = "MI-GAN model unavailable"
+                    ?.let { return it }
             }
             ensureFillNetSession()?.let { fillNet ->
-                return runCatching { fillWithFillNet(fillNet, crop, mask) }
-                    .onFailure { error -> lastFailure = error.message ?: error.javaClass.simpleName }
-                    .getOrNull()
-                    ?.also {
-                        lastFailure = null
-                        lastTiles = 1
-                    }
+                return fillWithFillNet(fillNet, crop, mask)
             }
         }
         return null
     }
 
-    private fun runMiganWindow(
+    private fun fillWithMigan(
         opened: OnnxAccelerator.ManagedSession,
-        packed: FloatArray,
-    ): FloatArray? {
+        crop: ArgbImage,
+        mask: TextMask,
+    ): ArgbImage? {
+        val rotate90 = crop.height > crop.width * 1.35f
+        val packed = MiganCodec.packInput(crop, mask, rotate90 = rotate90)
         val inputName = opened.session.inputNames.firstOrNull() ?: "222"
         val shape = longArrayOf(1L, 4L, MiganCodec.MODEL_HEIGHT.toLong(), MiganCodec.MODEL_WIDTH.toLong())
         val outputSize = 3 * MiganCodec.MODEL_WIDTH * MiganCodec.MODEL_HEIGHT
 
-        return runCatching {
-            OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(packed), shape).use { tensor ->
-                opened.session.run(mapOf(inputName to tensor)).use { result ->
-                    val values = result[0] as? OnnxTensor ?: return null
-                    if (values.floatBuffer.remaining() < outputSize) return null
-                    FloatArray(outputSize).also { floats ->
-                        values.floatBuffer.rewind()
-                        values.floatBuffer.get(floats)
-                    }
+        val rawOut = OnnxTensor.createTensor(accelerator.env, FloatBuffer.wrap(packed), shape).use { tensor ->
+            opened.session.run(mapOf(inputName to tensor)).use { result ->
+                val values = result[0] as? OnnxTensor ?: return null
+                if (values.floatBuffer.remaining() < outputSize) return null
+                FloatArray(outputSize).also { floats ->
+                    values.floatBuffer.rewind()
+                    values.floatBuffer.get(floats)
                 }
             }
-        }.getOrNull()
+        }
+        return MiganCodec.unpackOutput(rawOut, crop, mask, rotate90 = rotate90)
     }
 
     private fun fillWithFillNet(

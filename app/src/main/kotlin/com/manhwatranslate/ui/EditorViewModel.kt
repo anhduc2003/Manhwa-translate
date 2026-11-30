@@ -9,13 +9,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
-import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.RegionTranslation
-import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
-import com.manhwatranslate.core.pipeline.TranslationPipeline
-import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
@@ -88,13 +84,13 @@ class EditorViewModel(
             loaded.onSuccess { cleanedImage ->
                 cleaned = cleanedImage
                 val result = composeResult(page, cleanedImage)
-                composed = result.image
+                composed = result
                 _state.value = _state.value.copy(
                     loading = false,
                     page = page,
-                    faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
+                    faceLabel = faceLabelFor(settings),
                     groupPages = container.projectStore.groupOf(page.groupId),
-                    image = result.image.toImageBitmap(),
+                    image = result.toImageBitmap(),
                     imageVersion = _state.value.imageVersion + 1,
                     showOriginal = false,
                 )
@@ -107,8 +103,8 @@ class EditorViewModel(
         }
     }
 
-    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): TranslationPipeline.PageRender =
-        container.engine.render(
+    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): ArgbImage =
+        container.engine.recompose(
             cleaned = cleanedImage,
             regions = page.regions,
             translations = page.translations,
@@ -177,24 +173,18 @@ class EditorViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch lại")
             try {
-                settings = container.settingsRepository.current()
-                val script = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript
-                val service = TranslationService(
-                    container.providerFor(settings),
-                    backups = container.backupsFor(settings),
-                )
-                val batch = service.translate(
-                    regions = listOf(region),
-                    script = script,
+                val provider = container.providerFor(settings)
+                val result = provider.translate(
+                    texts = listOf(region.text),
+                    sourceLanguage = if (region.script != com.manhwatranslate.core.model.SourceScript.AUTO) {
+                        region.script
+                    } else {
+                        settings.sourceScript
+                    },
                     target = settings.target,
-                    minLetterCount = 1,
-                )
-                val result = batch.translations.firstOrNull()?.translatedText.orEmpty()
+                ).firstOrNull().orEmpty()
                 if (result.isBlank()) {
-                    _state.value = _state.value.copy(
-                        busy = false,
-                        message = batch.warnings.firstOrNull() ?: "Không nhận được bản dịch mới",
-                    )
+                    _state.value = _state.value.copy(busy = false, message = "Không nhận được bản dịch mới")
                     return@launch
                 }
                 val updated = page.translations.map { translation ->
@@ -256,7 +246,6 @@ class EditorViewModel(
                     edited = true,
                 ),
                 label = "Đang vẽ lại",
-                cleanedChanged = true,
             )
         }
     }
@@ -266,25 +255,16 @@ class EditorViewModel(
         return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
     }
 
-    private fun renderAndPersist(
-        page: SavedPage,
-        label: String,
-        cleanedChanged: Boolean = false,
-    ) {
+    private fun renderAndPersist(page: SavedPage, label: String) {
         val cleanedImage = cleaned ?: return
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = label)
-            val result = withContext(Dispatchers.Default) {
+            val composedImage = withContext(Dispatchers.Default) {
                 composeResult(page, cleanedImage)
             }
-            val composedImage = result.image
             composed = composedImage
             withContext(Dispatchers.IO) {
-                container.projectStore.updatePage(
-                    page = page,
-                    cleaned = if (cleanedChanged) cleanedImage else null,
-                    rendered = composedImage,
-                )
+                container.projectStore.updatePage(page, composedImage)
             }
             val display = if (_state.value.showOriginal) {
                 sourceImage(page)?.toImageBitmap()
@@ -294,7 +274,6 @@ class EditorViewModel(
             _state.value = _state.value.copy(
                 busy = false,
                 page = page,
-                faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
                 image = display,
                 imageVersion = _state.value.imageVersion + 1,
                 message = null,

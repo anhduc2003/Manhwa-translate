@@ -67,7 +67,6 @@ object RegionGrouper {
         if (mergedHeight(upper.box, lower.box) > lineHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
-        if (BubbleBoundary.separated(image, upper.box, lower.box, lineHeight)) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
     }
 
@@ -113,11 +112,6 @@ object RegionGrouper {
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
         val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val dominant = if (first.box.height >= second.box.height) first else second
-        val (uprightW, uprightH) = if (dominant.rotationDegrees != 0f) {
-            RegionMerger.mergeUprightBounds(first, second, dominant.rotationDegrees)
-        } else {
-            0 to 0
-        }
         return first.copy(
             box = first.box.union(second.box),
             lines = lines,
@@ -125,8 +119,8 @@ object RegionGrouper {
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
             font = dominant.font,
             rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = uprightW,
-            uprightHeightPx = uprightH,
+            uprightWidthPx = if (dominant.rotationDegrees != 0f) dominant.uprightWidthPx else 0,
+            uprightHeightPx = if (dominant.rotationDegrees != 0f) dominant.uprightHeightPx else 0,
         )
     }
 }

@@ -38,9 +38,6 @@ private const val PAGE_PLATE_FILL = 0.9f
  */
 private const val PAGE_PLATE_SPAN = 0.8f
 
-/** Colour distance within which a pixel is the region's own paper rather than something on it. */
-private const val PAPER_TOLERANCE = 24f
-
 /** Share of a page plate that may sit inside the text box and still count as page. */
 private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
@@ -220,13 +217,6 @@ class TextMaskBuilder(
             }
         }
         if (Morphology.countSet(mask) == 0) return null
-        // Only where the wall search came back empty: a container the segmenter did find is its
-        // decision to make, and this never replaces it.
-        val panelFrame = if (segmented.frame == null) {
-            panelFrame(pixels, paper, mask, region, bounds, width, height)
-        } else {
-            null
-        }
 
         return TextMask(
             left = bounds.left,
@@ -244,7 +234,7 @@ class TextMaskBuilder(
             roiMask = roi,
             pagePixelsInMask = pagePixelsInMask,
             inkColours = segmented.inks,
-            frame = segmented.frame ?: panelFrame,
+            frame = segmented.frame,
         )
     }
 
@@ -264,129 +254,6 @@ class TextMaskBuilder(
      * reproduce. Lettering, its antialiased edge and artwork all survive, because none of them is the
      * page's colour where the flood can walk.
      */
-    /**
-     * The container a wall search cannot see.
-     *
-     * When the lettering is white on a dark panel the region's paper *is* the panel, and the page
-     * beside it is the bright thing: there is no thin dark stroke on light paper for the wall search
-     * to find, so the region comes back without a container. What there is, is a closed region of the
-     * region's own paper with the text sitting in it, which is the same fact a wall states.
-     *
-     * So: flood from the text through the region's paper colour, and take what is enclosed as the
-     * container — the outline is the paper's own edge, the interior is that region minus the outline
-     * and minus the lettering. A paper region that runs out of the crop is not enclosed, so it is not
-     * a container and this answers null rather than inventing bounds it cannot see.
-     */
-    private fun panelFrame(
-        pixels: IntArray,
-        paper: Int,
-        mask: ByteArray,
-        region: com.manhwatranslate.core.model.TextRegion,
-        bounds: com.manhwatranslate.core.geometry.RectI,
-        width: Int,
-        height: Int,
-    ): GlyphSegmenter.Frame? {
-        val boxLeft = (region.box.left - bounds.left).coerceIn(0, width - 1)
-        val boxTop = (region.box.top - bounds.top).coerceIn(0, height - 1)
-        val boxRight = (region.box.right - bounds.left).coerceIn(boxLeft + 1, width)
-        val boxBottom = (region.box.bottom - bounds.top).coerceIn(boxTop + 1, height)
-        var seed = -1
-        for (y in boxTop until boxBottom) {
-            for (x in boxLeft until boxRight) {
-                val index = y * width + x
-                if (mask[index].toInt() != 0) continue
-                if (Colors.distance(pixels[index], paper) > PAPER_TOLERANCE) continue
-                seed = index
-                break
-            }
-            if (seed >= 0) break
-        }
-        if (seed < 0) return null
-
-        val enclosed = ByteArray(width * height)
-        val queue = IntArray(width * height)
-        var head = 0
-        var tail = 0
-        var leftEdge = false
-        var topEdge = false
-        var rightEdge = false
-        var bottomEdge = false
-        enclosed[seed] = 1
-        queue[tail++] = seed
-        while (head < tail) {
-            val index = queue[head++]
-            val x = index % width
-            val y = index / width
-            if (x == 0) leftEdge = true
-            if (y == 0) topEdge = true
-            if (x == width - 1) rightEdge = true
-            if (y == height - 1) bottomEdge = true
-            for (dy in -1..1) {
-                val ny = y + dy
-                if (ny < 0 || ny >= height) continue
-                for (dx in -1..1) {
-                    if (dx == 0 && dy == 0) continue
-                    val nx = x + dx
-                    if (nx < 0 || nx >= width) continue
-                    val neighbour = ny * width + nx
-                    if (enclosed[neighbour].toInt() != 0) continue
-                    if (Colors.distance(pixels[neighbour], paper) > PAPER_TOLERANCE) continue
-                    enclosed[neighbour] = 1
-                    queue[tail++] = neighbour
-                }
-            }
-        }
-
-        val ring = ByteArray(width * height)
-        var ringLeft = width
-        var ringTop = height
-        var ringRight = -1
-        var ringBottom = -1
-        val interior = ByteArray(width * height)
-        var left = width
-        var top = height
-        var right = -1
-        var bottom = -1
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (enclosed[index].toInt() == 0) continue
-                val onEdge = (x > 0 && enclosed[index - 1].toInt() == 0) ||
-                    (x + 1 < width && enclosed[index + 1].toInt() == 0) ||
-                    (y > 0 && enclosed[index - width].toInt() == 0) ||
-                    (y + 1 < height && enclosed[index + width].toInt() == 0)
-                if (onEdge) {
-                    ring[index] = 1
-                    if (x < ringLeft) ringLeft = x
-                    if (x > ringRight) ringRight = x
-                    if (y < ringTop) ringTop = y
-                    if (y > ringBottom) ringBottom = y
-                    continue
-                }
-                if (mask[index].toInt() != 0) continue
-                interior[index] = 1
-                if (x < left) left = x
-                if (x > right) right = x
-                if (y < top) top = y
-                if (y > bottom) bottom = y
-            }
-        }
-        if (ringRight < 0 || right < 0) return null
-        // Paper that fills the crop on every side is the page under the text, not a container around
-        // it. A panel that only spills out of the crop in one direction still has an edge here, and
-        // says the rest of its interior is a local bound rather than a measured one.
-        val everywhere = leftEdge && topEdge && rightEdge && bottomEdge
-        if (everywhere) return null
-        val openToEdge = leftEdge || topEdge || rightEdge || bottomEdge
-        return GlyphSegmenter.Frame(
-            ring = ring,
-            interior = interior,
-            ringBounds = com.manhwatranslate.core.geometry.RectI(ringLeft, ringTop, ringRight + 1, ringBottom + 1),
-            interiorBounds = com.manhwatranslate.core.geometry.RectI(left, top, right + 1, bottom + 1),
-            openToEdge = openToEdge,
-        )
-    }
-
     private class PagePlates(val detected: ByteArray, val removable: ByteArray?)
 
     private fun pagePlate(

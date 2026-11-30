@@ -39,27 +39,13 @@ class HeatmapRegionsTest {
                 prob[y * HeatmapRegions.INPUT + x] = 0.9f
             }
         }
-        val found = HeatmapRegions.proposals(prob, threshold = 0.7f).map { TextProposal(it) }
-        assertEquals(listOf(TextProposal(RectI(60, 40, 120, 80))), found)
+        val found = HeatmapRegions.proposals(prob, threshold = 0.7f)
+        assertEquals(listOf(RectI(60, 40, 120, 80)), found)
 
         val missed = HeatmapRegions.uncovered(found, listOf(RectI(58, 38, 122, 82)))
         assertTrue(missed.isEmpty())
 
         val kept = HeatmapRegions.uncovered(found, listOf(RectI(200, 200, 260, 240)))
         assertEquals(found, kept)
-    }
-
-    @Test
-    fun `mergeOverlapping keeps touching or slightly clipping boxes separate and merges true overlap`() {
-        val left = RectI(10, 10, 110, 110)
-        val touching = RectI(110, 10, 210, 110)
-        val tinyCornerClip = RectI(106, 106, 206, 206) // intersection 4x4 = 16 / 10000 < 0.35
-        val duplicate = RectI(20, 20, 100, 100) // completely inside left
-
-        val merged = HeatmapRegions.mergeOverlapping(listOf(left, touching, tinyCornerClip, duplicate))
-        assertEquals(3, merged.size, "expected 3 distinct boxes, got $merged")
-        assertTrue(merged.contains(left))
-        assertTrue(merged.contains(touching))
-        assertTrue(merged.contains(tinyCornerClip))
     }
 }

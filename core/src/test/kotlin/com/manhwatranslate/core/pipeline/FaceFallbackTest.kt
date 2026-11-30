@@ -5,16 +5,12 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FakeMonospaceMeasurer
 import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontLibrary
-import com.manhwatranslate.core.layout.FontWeightLevel
-import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontSpec
-import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationLanguage
-import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderStyle
@@ -61,8 +57,6 @@ class FaceFallbackTest {
         },
     )
 
-    private fun page(): ArgbImage = ArgbImage(500, 400, IntArray(500 * 400))
-
     private fun region(family: FontFamilyKind) = TextRegion(
         id = 0,
         box = box,
@@ -99,74 +93,6 @@ class FaceFallbackTest {
 
         assertEquals(FontFamilyKind.CUSTOM, layout.font.family)
         assertTrue(layout.font.tracking >= 0f, "a pinned face was tightened to ${layout.font.tracking}em")
-    }
-
-
-    @Test
-    fun `a layout carries the face it will be drawn in`() {
-        // The face is decided inside layoutFor; without it on the layout, nothing outside the
-        // pipeline can say what a page came out in without guessing from the settings.
-        val layout = pipeline().layoutFor(
-            region(FontFamilyKind.SANS),
-            "Đừng động vào cô ấy",
-            PipelineOptions(render = RenderStyle(fontMode = FontMode.AUTO)),
-        )
-
-        assertEquals(
-            ManhwaFonts.assetFor(FontFamilyKind.SANS, layout.font.weight, layout.font.italic),
-            layout.facePath,
-        )
-    }
-
-    @Test
-    fun `a page reports the face every drawn block was set in`() {
-        val regions = listOf(
-            region(FontFamilyKind.SANS),
-            region(FontFamilyKind.SANS).copy(id = 7, box = RectI(100, 200, 400, 280)),
-        )
-        val translations = regions.map {
-            RegionTranslation(
-                regionId = it.id,
-                sourceText = it.text,
-                translatedText = "Đừng động vào cô ấy",
-                status = TranslationStatus.DONE,
-            )
-        }
-
-        val render = pipeline().render(
-            cleaned = page(),
-            regions = regions,
-            translations = translations,
-            options = PipelineOptions(render = RenderStyle(fontMode = FontMode.AUTO)),
-        )
-
-        assertEquals(setOf(0, 7), render.faces.keys)
-        assertEquals(
-            ManhwaFonts.assetFor(FontFamilyKind.SANS, FontWeightLevel.BOLD, italic = false),
-            render.faces[7],
-        )
-    }
-
-    @Test
-    fun `a blank translation is not reported as a drawn block`() {
-        val regions = listOf(region(FontFamilyKind.SANS))
-        val translations = listOf(
-            RegionTranslation(
-                regionId = 0,
-                sourceText = regions[0].text,
-                translatedText = "",
-                status = TranslationStatus.SKIPPED,
-            ),
-        )
-
-        val render = pipeline().render(
-            cleaned = page(),
-            regions = regions,
-            translations = translations,
-            options = PipelineOptions(render = RenderStyle(fontMode = FontMode.AUTO)),
-        )
-
-        assertTrue(render.faces.isEmpty(), "a block that draws nothing reported ${render.faces}")
     }
 
     @Test
