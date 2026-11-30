@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.layout
 
+import com.manhwatranslate.core.erase.InkMetrics
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
@@ -171,6 +172,53 @@ class LetteringStylerTest {
         assertEquals(Colors.opaque(250, 240, 210), style.ink)
         assertEquals(Colors.opaque(21, 90, 190), style.outline)
         assertTrue(style.outlineShare > 0.3f, "the ring covers ${style.outlineShare} of the block")
+    }
+
+    /** A block of letters with a line [ringWidth] px wide drawn around every bar. */
+    private fun outlinedBars(image: ArgbImage, ink: Int, ring: Int, thickness: Int = 9, ringWidth: Int = 2) {
+        for (index in 0 until 4) {
+            val top = 40 + index * 30
+            for (y in top - ringWidth until top + thickness + ringWidth) {
+                for (x in 60 - ringWidth until 200 + ringWidth) image.set(x, y, ring)
+            }
+        }
+        bars(image, ink, thickness)
+    }
+
+    @Test
+    fun `the width of the source's own ring is measured, not taken from its strokes`() {
+        val image = blank()
+        val ink = Colors.opaque(24, 24, 28)
+        // A ring the paper cannot hide: pale enough to be an outline, not pale enough to be paper.
+        outlinedBars(image, ink, Colors.opaque(96, 132, 214), thickness = 9, ringWidth = 2)
+
+        val style = LetteringStyler.measure(image, maskOf(image))
+
+        assertEquals(ink, style.ink)
+        assertEquals(2f, style.outlineWidthPx, 0.6f, "a 2 px ring is 2 px thick")
+        val stroke = SourceLetteringEstimator.strokeFactor(
+            metrics = InkMetrics(0.1f, 9f, 0f, 100),
+            estimatedSizePx = 30f,
+            styleFactor = 0.09f,
+            outlineWidthPx = style.outlineWidthPx,
+        )
+        assertEquals(2f / 30f, stroke, 0.011f, "the ring's own width wins over the stroke's 9 px")
+    }
+
+    @Test
+    fun `a ring too close to its ink is not an outline at all`() {
+        // Black letters ringed in near-black: on the page the two read as one colour, so drawing
+        // the ring again only fattens the translation. That is the black outline around black text
+        // a reader saw, and it is the block this rule exists for.
+        val black = LetteringStyle(ink = Colors.opaque(16, 16, 20), outline = Colors.opaque(48, 48, 56))
+        val grey = LetteringStyle(ink = Colors.opaque(16, 16, 20), outline = Colors.opaque(74, 74, 82))
+
+        assertEquals(0, LetteringStyler.usableOutline(black, paper), "a shade off the ink is no border")
+        assertEquals(
+            Colors.opaque(74, 74, 82),
+            LetteringStyler.usableOutline(grey, paper),
+            "twice the ink's luminance is a border the eye can follow",
+        )
     }
 
     @Test

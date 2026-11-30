@@ -140,6 +140,12 @@ data class LetteringStyle(
     val secondOutline: Int = 0,
     /** Share of the lettering that wears [outline] rather than [secondOutline], for the report. */
     val outlineShare: Float = 0f,
+    /**
+     * How thick the source's own outline is, in source pixels. Zero when there was none, or when
+     * the measurement could not place it: a ring drawn at the weight of the ink instead of at its
+     * own is what makes translated lettering look bolder than the page it replaces.
+     */
+    val outlineWidthPx: Float = 0f,
     val gradient: InkGradient? = null,
     val shadow: ShadowStyle? = null,
 ) {
@@ -175,8 +181,14 @@ object LetteringStyler {
      */
     private const val LEGIBLE_INK_RATIO = 1.35f
 
-    /** Least luminance ratio between an outline and its ink before the outline is a border. */
-    private const val OUTLINE_TO_INK_RATIO = 1.35f
+    /**
+     * Least luminance ratio between an outline and its ink before the outline is a border.
+     *
+     * Twice as luminous, or half as luminous: below that the two read as one colour, and a ring
+     * that close to its ink is not an outline at all — it is the glyph drawn again, a wider, and
+     * the block comes out bolder than the source. Black around black is the case this exists for.
+     */
+    private const val OUTLINE_TO_INK_RATIO = 2f
 
     /** Least luminance ratio between an outline and the paper before the outline can be seen. */
     private const val OUTLINE_TO_PAPER_RATIO = 1.35f
@@ -237,6 +249,9 @@ object LetteringStyler {
 
     /** Shades this close to the shadow's core are the same shadow, spread out by its blur. */
     private const val SHADOW_SHADE_SPAN = 96f
+
+    /** Thickest ring measured off the artwork, in pixels; a wider one is a shape, not an outline. */
+    private const val MAX_OUTLINE_PX = 8
 
     /** How far past the text box the style is measured, to catch a shadow thrown to one side. */
     private const val STYLE_AREA_MARGIN = 8
@@ -373,11 +388,16 @@ object LetteringStyler {
             },
             fill.argb,
         )
+        // How thick the source's ring is, read from how deep into the strokes its own pixels reach:
+        // a ring two pixels wide leaves its pixels at depths one and two, and the fill takes over
+        // at three, so the deepest its ink goes is its width.
+        val outlineWidth = (ring?.depth ?: 0).coerceIn(0, MAX_OUTLINE_PX).toFloat()
         return LetteringStyle(
             ink = fill.argb,
             outline = ring?.argb ?: 0,
             secondOutline = clusters.getOrNull(secondIndex)?.argb ?: 0,
             outlineShare = if (ring == null) 0f else ring.count.toFloat() / total,
+            outlineWidthPx = outlineWidth,
             gradient = gradient,
             shadow = shadow,
         )

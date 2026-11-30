@@ -33,6 +33,9 @@ object SourceLetteringEstimator {
     private const val MAX_STROKE_FACTOR = 0.10f
     private const val MAX_BIASED_FACTOR = 0.16f
 
+    /** Thickest ring worth drawing from a measurement, as a share of the text size. */
+    private const val MAX_MEASURED_OUTLINE = 0.12f
+
     /** Below this the angle is measurement noise on level lettering, not a slant. */
     private const val MIN_LINE_ANGLE_DEGREES = 1.5f
     private const val MAX_LINE_ANGLE_DEGREES = 15f
@@ -44,8 +47,24 @@ object SourceLetteringEstimator {
      * nobody tuned gets exactly the measured weight and a reader who asked for heavier outlines
      * still gets them.
      */
-    fun strokeFactor(metrics: InkMetrics, estimatedSizePx: Float, styleFactor: Float): Float {
-        if (metrics.strokeWidthPx <= 0f || estimatedSizePx <= 0f) return styleFactor
+    /**
+     * Outline weight for the translation.
+     *
+     * [outlineWidthPx] is the source's own ring, measured off the artwork. It wins when it is there:
+     * the glyph's stroke width says how heavy the letters are, not how thick the line around them
+     * is, and a bold face with a hairline outline was coming out with a heavy one.
+     */
+    fun strokeFactor(
+        metrics: InkMetrics,
+        estimatedSizePx: Float,
+        styleFactor: Float,
+        outlineWidthPx: Float = 0f,
+    ): Float {
+        if (estimatedSizePx <= 0f) return styleFactor
+        if (outlineWidthPx > 0f) {
+            return (outlineWidthPx / estimatedSizePx).coerceIn(MIN_STROKE_FACTOR, MAX_MEASURED_OUTLINE)
+        }
+        if (metrics.strokeWidthPx <= 0f) return styleFactor
         val measured = (metrics.strokeWidthPx / (2f * estimatedSizePx)).coerceIn(MIN_STROKE_FACTOR, MAX_STROKE_FACTOR)
         val bias = if (styleFactor > 0f) styleFactor / DEFAULT_STROKE_FACTOR else 1f
         return (measured * bias).coerceIn(0f, MAX_BIASED_FACTOR)

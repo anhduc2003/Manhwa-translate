@@ -1191,18 +1191,21 @@ class TranslationPipeline(
         val font = result.font
             .copy(weight = options.render.fontWeightOverride ?: result.font.weight)
             .let { it.copy(tracking = FontTracking.em(measurer, it)) }
+        // The style is measured over the text itself, not over the whole erased box: the bubble's
+        // own border and tail are artwork, not lettering. It comes first because the ring it
+        // measured is what decides how thick the translation's own ring is drawn.
+        val style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) })
         val stroke = SourceLetteringEstimator.strokeFactor(
             metrics = mask.metrics,
             estimatedSizePx = result.estimatedTextSizePx,
             styleFactor = options.render.strokeWidthFactor,
+            outlineWidthPx = style.outlineWidthPx,
         )
         return EstimatedLettering(
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
-            // The style is measured over the text itself, not over the whole erased box: the
-            // bubble's own border and tail are artwork, not lettering.
-            style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) }),
+            style = style,
             lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
         )
     }
