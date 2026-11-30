@@ -20,3 +20,4 @@ out/
 .kotlin/
 testdata/
 out-palette/
+__pycache__/
