@@ -166,12 +166,12 @@ fun AiAssistantBottomSheet(
                 Tab(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
-                    text = { Text("Chat & Tự động hóa", maxLines = 1) },
+                    text = { Text("Chat & Tự động hóa", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 Tab(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
-                    text = { Text("Model AI · API · Offline CPU/GPU", maxLines = 1) },
+                    text = { Text("Model · API · Offline", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
 

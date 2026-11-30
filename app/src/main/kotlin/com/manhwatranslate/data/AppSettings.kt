@@ -76,7 +76,7 @@ data class AppSettings(
     val llmGpuLayers: Int = 99,
     val keepOriginalOnFailure: Boolean = true,
     val aiAssistantPresetId: String = "kilo_free",
-    val aiAssistantBaseUrl: String = "https://ai-gateway.kilo.ai/api/v1",
+    val aiAssistantBaseUrl: String = "https://api.kilo.ai/api/gateway",
     val aiAssistantModel: String = "kilo-auto/free",
     val aiAssistantAutoExecute: Boolean = true,
     val aiAssistantHybridInstant: Boolean = true,

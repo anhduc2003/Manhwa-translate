@@ -59,6 +59,7 @@ object AiCanvasExecutor {
         plan: AiAssistantPlan,
     ): AiBatchExecutionResult {
         var regions = page.regions
+        val initialRegionMap = page.regions.associateBy { it.id }
         var translations = page.translations
         var currentSelectedId = selectedRegionId
 
@@ -780,13 +781,16 @@ object AiCanvasExecutor {
                             updateOverrideForIds(regions.map { it.id }, respectLock = false) { it.copy(hidden = true) }
                             appliedLabels += "✓ Khôi phục toàn trang về bản gốc"
                         } else {
-                            val targets = resolveTargets(action.regionIds, defaultAllIfNoSelection = false)
-                            for (id in targets) {
-                                val r = regions.firstOrNull { it.id == id } ?: continue
+                            val explicitOrSelected = action.regionIds?.takeIf { it.isNotEmpty() }
+                                ?: currentSelectedId?.let(::listOf)
+                                ?: selectedRegionId?.let(::listOf)
+                                ?: emptyList()
+                            for (id in explicitOrSelected) {
+                                val r = regions.firstOrNull { it.id == id } ?: initialRegionMap[id] ?: continue
                                 expandDirty(CanvasRetouch.restoreRectFromSource(img, src, r.box, paddingPx = action.paddingPx)?.rect)
                             }
-                            updateOverrideForIds(targets, respectLock = false) { it.copy(hidden = true) }
-                            if (targets.isNotEmpty()) appliedLabels += "✓ Khôi phục gốc ${targets.size} vùng"
+                            updateOverrideForIds(explicitOrSelected, respectLock = false) { it.copy(hidden = true) }
+                            if (explicitOrSelected.isNotEmpty()) appliedLabels += "✓ Khôi phục gốc ${explicitOrSelected.size} vùng"
                         }
                     }
                 }

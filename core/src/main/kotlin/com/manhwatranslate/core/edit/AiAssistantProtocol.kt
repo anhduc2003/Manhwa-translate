@@ -168,63 +168,48 @@ data class AiAssistantPlan(
 object AiAssistantPromptBuilder {
 
     fun systemPrompt(compact: Boolean): String {
-        val toolIndex = EditorTool.entries.joinToString(", ") { tool ->
-            if (compact) "${tool.number}:${tool.name}" else "${tool.number}:${tool.name}(${tool.shortLabel})"
-        }
+        val toolIndex = EditorTool.entries.joinToString(",") { "${it.number}:${it.name}" }
         return if (compact) {
             """
-You are the Manhwa Canvas AI Studio Controller managing 150 tools (#1..#150).
-Return ONLY valid JSON:
+Manhwa Canvas AI (150 tools). Reply ONLY valid JSON:
 {"reply":"short Vietnamese reply","actions":[...]}
-Action types:
-- {"type":"run_tool","tool":51,"regions":[1]} (any tool #1..#150 or enum name; regions optional or "all")
-- {"type":"set_text","regionId":0,"text":"new text"}
-- {"type":"set_style","regions":"all","fontSizePx":26,"textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.1,"plateBg":"#FFFFFF","plateShape":"ROUNDED","alignment":"CENTER","bold":true,"italic":false,"opacity":1.0,"autoContrast":true}
+Actions:
+- {"type":"run_tool","tool":51,"regions":[0]} (or "all", omit for selected)
+- {"type":"set_text","regionId":0,"text":"..."}
+- {"type":"set_style","regions":"all","fontSizePx":26,"textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.1,"plateBg":"#FFFFFF","plateShape":"ROUNDED","alignment":"CENTER","weight":"BOLD","italic":false,"opacity":1.0,"autoContrast":true,"hidden":false,"locked":false}
 - {"type":"restore_original","regions":[0],"wholePage":false}
+- {"type":"delete_regions","regions":[0]}
 - {"type":"retranslate","regions":"all","instruction":"..."}
 - {"type":"move_resize","regionId":0,"dx":0,"dy":0,"expandPx":8}
 - {"type":"find_replace","find":"...","replace":"..."}
 - {"type":"image_fx","fx":"BRIGHTNESS_UP|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA|INVERT|MOSAIC|BLUR|CLEAN_FILL|SMART_INPAINT","regions":[0],"wholePage":false}
 - {"type":"add_region","x":100,"y":100,"width":220,"height":90,"text":"..."}
-- {"type":"delete_regions","regions":[2]}
-- {"type":"merge_regions","firstId":0,"secondId":1}
-- {"type":"split_region","regionId":0}
-- {"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"}
-- {"type":"history","redo":false,"steps":1}
-Use 0-based regionId shown as id=N in context.
-Tools: $toolIndex
+- {"type":"merge_regions","firstId":0,"secondId":1} / {"type":"split_region","regionId":0}
+- {"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"} / {"type":"history","redo":false,"steps":1}
+Use 0-based regionId (`id=N`). Tools: $toolIndex
 """.trim()
         } else {
             """
-Bạn là Trợ lý AI Biên tập Manhwa toàn năng điều phối trực tiếp toàn bộ 150 công cụ Canvas (#1..#150).
-Khi người dùng ra lệnh BẤT KỲ điều gì (dịch lại, sửa lời thoại, đổi xưng hô, chỉnh font/màu/viền/bóng/nền, gộp/tách/thêm/xóa khung, khôi phục ảnh gốc, tẩy sạch/inpaint/làm mờ/tăng nét, sắp xếp thứ tự đọc, phóng to thu nhỏ, xuất ảnh, hay hỏi đáp tư vấn), hãy trả về JSON hợp lệ theo mẫu:
-```json
-{
-  "reply": "Giải thích ngắn gọn bằng tiếng Việt những gì bạn vừa làm hoặc trả lời câu hỏi",
-  "actions": [ ...danh sách hành động thực thi tự động... ]
-}
-```
-Nếu người dùng chỉ hỏi thăm/hỏi ý kiến và không yêu cầu chỉnh sửa, đặt `"actions": []` và trả lời chi tiết trong `"reply"`.
+Bạn là Trợ lý AI Biên tập Manhwa quản lý 150 công cụ Canvas (#1..#150).
+Trả về JSON hợp lệ theo mẫu (nếu chỉ trò chuyện/hỏi đáp thì đặt `"actions":[]`):
+{"reply":"Trả lời ngắn gọn bằng tiếng Việt","actions":[...]}
 
-Các loại action hợp lệ:
-1. `{"type":"run_tool","tool":"TOOL_ENUM_OR_NUMBER","regions":[0,1] hoặc "all"}` — chạy bất kỳ công cụ nào trong 150 công cụ (#1..#150) trên vùng chỉ định (bỏ qua `regions` để áp dụng khung đang chọn).
-2. `{"type":"set_text","regionId":0,"text":"Lời thoại mới"}` — sửa trực tiếp lời thoại của vùng `regionId`.
-3. `{"type":"set_style","regions":[0] hoặc "all","fontFamily":"SANS|SERIF|CONDENSED|MONOSPACE|CUSTOM","weight":"THIN|REGULAR|MEDIUM|BOLD|BLACK","italic":false,"fontSizePx":26,"autoFitSize":false,"lineSpacing":1.15,"letterSpacing":-0.02,"rotationDeg":0,"alignment":"LEFT|CENTER|RIGHT","textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.10,"shadowEnabled":true,"shadowColor":"#000000","shadowOffsetX":2,"shadowOffsetY":2,"shadowSpreadPx":4,"opacity":1.0,"plateBg":"#FFFFFF","clearPlateBg":false,"plateShape":"ROUNDED|RECTANGLE|OVAL","platePaddingPx":10,"autoContrast":true,"autoWrap":true,"hidden":false,"locked":false,"zOrder":1}` (tất cả thuộc tính style đều tùy chọn).
-4. `{"type":"move_resize","regionId":0,"dx":0,"dy":0,"x":null,"y":null,"width":null,"height":null,"expandPx":0}`
-5. `{"type":"add_region","x":100,"y":200,"width":220,"height":90,"text":"Thoại mới"}`
-6. `{"type":"delete_regions","regions":[2]}`
-7. `{"type":"merge_regions","firstId":0,"secondId":1}` / `{"type":"split_region","regionId":0}`
-8. `{"type":"restore_original","regions":[0],"wholePage":false,"paddingPx":4}` — khôi phục vùng đã dịch tự động về nguyên bản ảnh gốc.
-9. `{"type":"retranslate","regions":[0] hoặc "all","instruction":"Giọng tự nhiên/tu tiên/hài hước..."}`
-10. `{"type":"find_replace","find":"cậu","replace":"ngươi","ignoreCase":true}`
-11. `{"type":"image_fx","fx":"BRIGHTNESS_UP|BRIGHTNESS_DOWN|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA|INVERT|MOSAIC|BLUR|CLEAN_FILL|SMART_INPAINT","regions":[0],"wholePage":false}`
-12. `{"type":"draw_shape","shape":"FILL_RECT|RECT_BOX|ROUNDED_BOX|OVAL_BUBBLE","x":50,"y":50,"width":200,"height":100,"fill":"#FFFFFF","border":"#101010","borderWidth":3}`
-13. `{"type":"apply_pronouns","pairs":[["tôi","ta"],["cậu","ngươi"]],"wholePage":true}`
-14. `{"type":"editor_option","comicStyle":"NATURAL_CASUAL|ACTION_RAW|FANTASY_XIANXIA|ROMANCE|LITERAL","showBoxes":true,"showGrid":false,"dockCollapsed":false}`
-15. `{"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"}` / `{"type":"history","redo":false,"steps":1}`
+Các action hỗ trợ:
+- {"type":"run_tool","tool":51 hoặc "ENUM","regions":[0] hoặc "all"} (bỏ qua regions = khung đang chọn)
+- {"type":"set_text","regionId":0,"text":"Lời thoại mới"}
+- {"type":"set_style","regions":[0] hoặc "all","fontFamily":"SANS|SERIF|CONDENSED|MONOSPACE","weight":"THIN|REGULAR|MEDIUM|BOLD|BLACK","italic":false,"fontSizePx":26,"autoFitSize":false,"lineSpacing":1.15,"rotationDeg":0,"alignment":"LEFT|CENTER|RIGHT","textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.1,"shadowEnabled":true,"opacity":1.0,"plateBg":"#FFFFFF","clearPlateBg":false,"plateShape":"ROUNDED|RECTANGLE|OVAL","autoContrast":true,"hidden":false,"locked":false}
+- {"type":"move_resize","regionId":0,"dx":0,"dy":0,"expandPx":8}
+- {"type":"add_region","x":100,"y":200,"width":220,"height":90,"text":"Thoại mới"}
+- {"type":"delete_regions","regions":[0]}
+- {"type":"merge_regions","firstId":0,"secondId":1} / {"type":"split_region","regionId":0}
+- {"type":"restore_original","regions":[0],"wholePage":false,"paddingPx":4} (khôi phục ảnh gốc ban đầu trước khi dịch)
+- {"type":"retranslate","regions":[0] hoặc "all","instruction":"phong cách dịch..."}
+- {"type":"find_replace","find":"cậu","replace":"ngươi"}
+- {"type":"image_fx","fx":"BRIGHTNESS_UP|BRIGHTNESS_DOWN|CONTRAST|SHARPEN|DENOISE|WHITEN_PAPER|GRAYSCALE|SEPIA|INVERT|MOSAIC|BLUR|CLEAN_FILL|SMART_INPAINT","regions":[0],"wholePage":false}
+- {"type":"apply_pronouns","pairs":[["tôi","ta"],["cậu","ngươi"]],"wholePage":true}
+- {"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"} / {"type":"history","redo":false,"steps":1}
 
-Danh sách 150 công cụ (#số:TÊN_ENUM):
-$toolIndex
+150 công cụ: $toolIndex
 """.trim()
         }
     }
@@ -296,16 +281,17 @@ object AiAssistantPlanParser {
     }
 
     private fun extractJsonObject(text: String): String? {
-        val fenced = Regex("""```(?:json)?\s*(\{.*?})\s*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            .find(text)?.groupValues?.getOrNull(1)
-        if (fenced != null) return fenced
-        val start = text.indexOf('{')
+        // Strip markdown code-fence labels without regex braces so Android ICU Regex never fails.
+        val normalized = text
+            .replace("```json", "", ignoreCase = true)
+            .replace("```", "")
+        val start = normalized.indexOf('{')
         if (start < 0) return null
         var depth = 0
         var inString = false
         var escape = false
-        for (i in start until text.length) {
-            val ch = text[i]
+        for (i in start until normalized.length) {
+            val ch = normalized[i]
             if (escape) {
                 escape = false
                 continue
@@ -322,7 +308,7 @@ object AiAssistantPlanParser {
                 if (ch == '{') depth++
                 else if (ch == '}') {
                     depth--
-                    if (depth == 0) return text.substring(start, i + 1)
+                    if (depth == 0) return normalized.substring(start, i + 1)
                 }
             }
         }
@@ -616,12 +602,12 @@ object OfflineRuleAiPlanner {
         Regex("""(tìm|đổi chữ|thay thế|replace)\s+['"“].+['"”]""").containsMatchIn(lower)
 
     private fun splitClauses(raw: String): List<String> =
-        raw.split(Regex("""(?i)\s*(?:;|\brồi\b|\bsau đó\b|\btiếp theo\b|\bvà\b)\s*"""))
+        raw.split(Regex("""(?i)\s*(?:;|(?<=^|\s)(?:rồi|sau đó|tiếp theo|và)(?=\s|$))\s*"""))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
     private fun parseSingleClause(clause: String, snapshot: AiPageSnapshot): Pair<List<AiCommandAction>, String>? {
-        val lower = clause.lowercase(Locale.ROOT)
+        val lower = normalizeVietnameseTone(clause.lowercase(Locale.ROOT))
         val actions = mutableListOf<AiCommandAction>()
         val notes = mutableListOf<String>()
 
@@ -707,7 +693,13 @@ object OfflineRuleAiPlanner {
         if (lower.contains("xóa khung rỗng") || lower.contains("dọn khung rỗng") || lower.contains("xóa trống")) {
             actions += AiCommandAction.RunTool(EditorTool.DELETE_EMPTY_REGIONS)
             notes += "Xóa khung rỗng"
-        } else if (lower.contains("xóa khung") || lower.contains("xóa vùng")) {
+        } else if (
+            lower.contains("xóa khung") ||
+            lower.contains("xóa bỏ khung") ||
+            lower.contains("bỏ khung") ||
+            lower.contains("xóa vùng") ||
+            lower.contains("xóa bỏ vùng")
+        ) {
             actions += AiCommandAction.DeleteRegions(targetRegions)
             notes += "Xóa khung"
         }
@@ -1063,4 +1055,10 @@ object OfflineRuleAiPlanner {
 
     private fun extractFirstInt(lower: String): Int? =
         Regex("""\b(\d+)\b""").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    /** Normalizes classic vs modern Vietnamese tone-mark placement (e.g. xoá→xóa, hoà→hòa, thuỷ→thủy). */
+    private fun normalizeVietnameseTone(text: String): String = text
+        .replace("oà", "òa").replace("oá", "óa").replace("oả", "ỏa").replace("oã", "õa").replace("oạ", "ọa")
+        .replace("oè", "òe").replace("oé", "óe").replace("oẻ", "ỏe").replace("oẽ", "õe").replace("oẹ", "ọe")
+        .replace("uỳ", "ùy").replace("uý", "úy").replace("uỷ", "ủy").replace("uỹ", "ũy").replace("uỵ", "ụy")
 }

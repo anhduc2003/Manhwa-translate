@@ -33,6 +33,14 @@ internal object HttpJson {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    /** Longer budget for conversational AI reasoning / agent planning endpoints. */
+    val aiClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(105, TimeUnit.SECONDS)
+        .build()
+
     /**
      * The keyless public endpoints get a tighter budget: a free source that hangs must lose its
      * turn to the next one quickly instead of stalling the page for the full read timeout.
@@ -53,8 +61,25 @@ internal object HttpJson {
         url: String,
         body: String,
         headers: Map<String, String> = emptyMap(),
+    ): JsonObject = postWithClient(url, body, headers, client)
+
+    suspend fun postAi(
+        url: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+    ): JsonObject = postWithClient(url, body, headers, aiClient)
+
+    private suspend fun postWithClient(
+        url: String,
+        body: String,
+        headers: Map<String, String>,
+        httpClient: OkHttpClient,
     ): JsonObject = withContext(Dispatchers.IO) {
-        val raw = postRaw(url, body, headers)
+        val builder = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody(jsonMedia))
+        headers.forEach { (key, value) -> builder.header(key, value) }
+        val raw = execute(builder.build(), httpClient)
         runCatching { json.parseToJsonElement(raw).jsonObject }
             .getOrElse { throw TranslationException("Phản hồi không phải JSON hợp lệ") }
     }

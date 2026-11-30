@@ -2167,7 +2167,7 @@ private fun ApiKeySheet(
 
         if (settings.provider == TranslationProviderType.OPENAI_COMPATIBLE) {
             val apiPresets = listOf(
-                Triple("Kilo Free", "https://ai-gateway.kilo.ai/api/v1", "kilo-auto/free"),
+                Triple("Kilo Free", "https://api.kilo.ai/api/gateway", "kilo-auto/free"),
                 Triple("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free"),
                 Triple("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
                 Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),

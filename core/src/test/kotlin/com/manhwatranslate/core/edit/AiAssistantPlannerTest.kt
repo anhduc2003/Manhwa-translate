@@ -94,6 +94,15 @@ class AiAssistantPlannerTest {
     }
 
     @Test
+    fun `offline rule planner handles classic Vietnamese spelling and compound delete-restore`() {
+        val snap = sampleSnapshot()
+        val plan = OfflineRuleAiPlanner.plan("hãy xoá bỏ khung tôi đang chọn và khôi phục nó về gốc", snap)
+        assertNotNull(plan)
+        assertTrue(plan!!.actions.any { it is AiCommandAction.DeleteRegions })
+        assertTrue(plan.actions.any { it is AiCommandAction.RestoreOriginalRegions })
+    }
+
+    @Test
     fun `system prompt lists all 150 tools cleanly`() {
         val prompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
         assertTrue(prompt.contains("150:NEXT_PAGE"))

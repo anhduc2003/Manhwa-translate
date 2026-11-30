@@ -39,11 +39,14 @@ class AiAssistantService(
         hybridInstantOffline: Boolean = true,
     ): AiAssistantResponse {
         val started = System.currentTimeMillis()
-        val effectiveBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
+        val rawBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
+        val effectiveBase = if (preset == AiProviderPreset.KILO_FREE && rawBase.contains("ai-gateway.kilo.ai")) {
+            preset.defaultBaseUrl
+        } else rawBase
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }
 
-        // Instant zero-latency path for pure Offline NLU or Hybrid Offline-first when command maps cleanly.
-        if (preset == AiProviderPreset.LOCAL_INSTANT || (preset == AiProviderPreset.LOCAL_GGUF && hybridInstantOffline)) {
+        // Hybrid zero-latency path: clear tool directives execute in <5ms on-device without waiting for network.
+        if (preset == AiProviderPreset.LOCAL_INSTANT || hybridInstantOffline) {
             val instant = OfflineRuleAiPlanner.plan(userCommand, snapshot)
             if (instant != null) {
                 return AiAssistantResponse(
@@ -69,7 +72,7 @@ class AiAssistantService(
                         reply = "Lệnh này cần mô hình AI tạo sinh (hoặc bạn thử diễn đạt rõ hơn như: " +
                             "\"Tất cả khung cỡ 26 chữ đen viền trắng căn giữa\", \"Phục hồi vùng 1 về gốc\", " +
                             "\"Đổi giọng kiếm hiệp\", \"Tìm 'cậu' thay bằng 'ngươi'\"). " +
-                            "Bạn cũng có thể chọn **Kilo AI (Miễn phí)** hoặc tải model **GGUF ~398 MB** ngay ở nút **Đổi Model / API**!",
+                            "Bạn cũng có thể chọn **Kilo Free** hoặc tải model **GGUF ~398 MB** ngay ở tab **Model · API · Offline**!",
                         actions = emptyList(),
                         sourceLabel = "Offline 0ms",
                     ),
@@ -93,17 +96,35 @@ class AiAssistantService(
 
         val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false)
         val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand)
-        val rawText = if (preset == AiProviderPreset.GEMINI) {
-            callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt)
-        } else {
-            callOpenAiCompatible(
-                preset = preset,
-                baseUrl = effectiveBase,
-                apiKey = apiKey,
-                model = effectiveModel,
-                system = systemPrompt,
-                user = userPrompt,
-            )
+        var actualModelUsed = effectiveModel
+        val rawText = try {
+            if (preset == AiProviderPreset.GEMINI) {
+                callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt)
+            } else {
+                callOpenAiCompatible(
+                    preset = preset,
+                    baseUrl = effectiveBase,
+                    apiKey = apiKey,
+                    model = effectiveModel,
+                    system = systemPrompt,
+                    user = userPrompt,
+                )
+            }
+        } catch (primaryErr: Exception) {
+            // Fast automatic fallback on Kilo Free if router picked a slow/unavailable model
+            if (preset == AiProviderPreset.KILO_FREE && effectiveModel != "nvidia/nemotron-3.5-lightning:free") {
+                actualModelUsed = "nvidia/nemotron-3.5-lightning:free"
+                callOpenAiCompatible(
+                    preset = preset,
+                    baseUrl = preset.defaultBaseUrl,
+                    apiKey = apiKey,
+                    model = actualModelUsed,
+                    system = systemPrompt,
+                    user = userPrompt,
+                )
+            } else {
+                throw primaryErr
+            }
         }
 
         val parsed = AiAssistantPlanParser.parse(rawText, snapshot)
@@ -115,10 +136,10 @@ class AiAssistantService(
             )
 
         return AiAssistantResponse(
-            plan = parsed.copy(sourceLabel = "${preset.shortLabel} ($effectiveModel)"),
+            plan = parsed.copy(sourceLabel = "${preset.shortLabel} ($actualModelUsed)"),
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             backendBadge = preset.shortLabel,
-            modelUsed = effectiveModel,
+            modelUsed = actualModelUsed,
         )
     }
 
@@ -180,7 +201,7 @@ class AiAssistantService(
                 put("X-Title", "Manhwa Translate Studio")
             }
         }
-        val response = HttpJson.post(url = endpoint, body = payload.toString(), headers = headers)
+        val response = HttpJson.postAi(url = endpoint, body = payload.toString(), headers = headers)
         return response["choices"]
             ?.jsonArray
             ?.firstOrNull()
@@ -220,7 +241,7 @@ class AiAssistantService(
                 put("responseMimeType", "application/json")
             })
         }
-        val response = HttpJson.post(endpoint, payload.toString())
+        val response = HttpJson.postAi(endpoint, payload.toString())
         return response["candidates"]
             ?.jsonArray
             ?.firstOrNull()

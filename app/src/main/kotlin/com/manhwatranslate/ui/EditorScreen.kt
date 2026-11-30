@@ -204,7 +204,7 @@ internal fun EditorContent(
                 title = if (page != null && page.pageCount > 1) {
                     "Trang ${page.pageIndex + 1}/${page.pageCount}"
                 } else {
-                    "Canvas Studio"
+                    "Canvas"
                 },
                 subtitle = page?.let {
                     listOfNotNull(
@@ -215,32 +215,34 @@ internal fun EditorContent(
                 },
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { viewModel.setAiAssistantVisible(true) }) {
+                    IconButton(onClick = { viewModel.setAiAssistantVisible(true) }, modifier = Modifier.size(38.dp)) {
                         Icon(
                             Icons.Outlined.AutoAwesome,
                             contentDescription = "Trợ lý AI (150 công cụ)",
                             tint = if (state.showAiAssistantSheet || state.aiBusy) accents.heroButton else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo) {
-                        Icon(Icons.Outlined.Undo, contentDescription = "Hoàn tác")
+                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Outlined.Undo, contentDescription = "Hoàn tác", modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo) {
-                        Icon(Icons.Outlined.Redo, contentDescription = "Làm lại")
+                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Outlined.Redo, contentDescription = "Làm lại", modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { viewModel.toggleOriginal() }) {
+                    IconButton(onClick = { viewModel.toggleOriginal() }, modifier = Modifier.size(38.dp)) {
                         Icon(
                             Icons.Outlined.Compare,
                             contentDescription = if (state.showOriginal) "Xem bản dịch" else "Xem bản gốc",
                             tint = if (state.showOriginal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = onSave) {
-                        Icon(Icons.Outlined.SaveAlt, contentDescription = "Lưu ảnh")
+                    IconButton(onClick = onSave, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Outlined.SaveAlt, contentDescription = "Lưu ảnh", modifier = Modifier.size(20.dp))
                     }
                     Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "Thêm")
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Thêm", modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
