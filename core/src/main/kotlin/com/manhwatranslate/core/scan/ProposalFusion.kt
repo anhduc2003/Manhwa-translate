@@ -26,14 +26,42 @@ object ProposalFusion {
             if (kept.any { sameSpot(it.box, proposal.box) }) continue
             kept += proposal
         }
-        val level = ArrayList<RectI>()
+        val level = ArrayList<TextProposal>()
         for (proposal in proposals) {
             if (proposal.isTurned) continue
             if (kept.any { covers(it.box, proposal.box) }) continue
-            level += bubbles.firstOrNull { bubble -> covers(bubble, proposal.box) } ?: proposal.box
+            val bubble = bubbles.firstOrNull { candidate -> covers(candidate, proposal.box) }
+            level += proposal.copy(bubble = proposal.bubble ?: bubble)
         }
-        kept += HeatmapRegions.mergeOverlapping(level).map { TextProposal(it) }
+        kept += mergeLevel(level)
         return kept
+    }
+
+    /**
+     * Merges level proposals that describe the same place, keeping whichever bubble was attached:
+     * a line that already belongs to a bubble stays with it however its box grows.
+     */
+    private fun mergeLevel(proposals: List<TextProposal>): List<TextProposal> {
+        val merged = ArrayList<TextProposal>(proposals.size)
+        for (proposal in proposals) {
+            var current = proposal
+            var index = merged.size - 1
+            while (index >= 0) {
+                val other = merged[index]
+                val shared = current.box.intersection(other.box)?.area ?: 0L
+                val smaller = minOf(current.box.area, other.box.area).coerceAtLeast(1L)
+                if (shared > 0L && shared.toFloat() / smaller.toFloat() >= 0.35f) {
+                    current = current.copy(
+                        box = current.box.union(other.box),
+                        bubble = current.bubble ?: other.bubble,
+                    )
+                    merged.removeAt(index)
+                }
+                index--
+            }
+            merged += current
+        }
+        return merged
     }
 
     /** True when the two boxes describe the same lettering seen twice. */

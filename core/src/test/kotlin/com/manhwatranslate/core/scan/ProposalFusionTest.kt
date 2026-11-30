@@ -10,7 +10,7 @@ class ProposalFusionTest {
     private val bubble = RectI(100, 100, 400, 300)
 
     @Test
-    fun `a line inside a bubble is reported as the bubble`() {
+    fun `a line inside a bubble carries the bubble the reader should crop`() {
         val firstLine = RectI(140, 140, 360, 175)
         val secondLine = RectI(150, 200, 350, 235)
 
@@ -19,7 +19,10 @@ class ProposalFusionTest {
             bubbles = listOf(bubble),
         )
 
-        assertEquals(listOf(bubble), fused.map { it.box })
+        // The line's own box is what decides whether the page already read it; the bubble is what
+        // the reader crops and what the layout can put a sentence in.
+        assertEquals(listOf(firstLine, secondLine), fused.map { it.box })
+        assertEquals(listOf(bubble, bubble), fused.map { it.bubble })
     }
 
     @Test
@@ -29,6 +32,7 @@ class ProposalFusionTest {
         val fused = ProposalFusion.fuse(listOf(TextProposal(shout)), listOf(bubble))
 
         assertEquals(listOf(shout), fused.map { it.box })
+        assertEquals(listOf<RectI?>(null), fused.map { it.bubble })
     }
 
     @Test
@@ -55,7 +59,7 @@ class ProposalFusionTest {
             bubbles = listOf(left, right),
         )
 
-        assertEquals(listOf(left, right), fused.map { it.box })
+        assertEquals(listOf<RectI?>(left, right), fused.map { it.bubble })
     }
 
     @Test
@@ -65,5 +69,6 @@ class ProposalFusionTest {
         val fused = ProposalFusion.fuse(listOf(TextProposal(straddling)), listOf(bubble))
 
         assertTrue(fused.any { it.box == straddling }, "got $fused")
+        assertTrue(fused.all { it.bubble == null }, "a half-covered line is not inside the bubble: $fused")
     }
 }

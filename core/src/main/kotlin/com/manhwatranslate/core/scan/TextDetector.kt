@@ -21,6 +21,12 @@ data class TextProposal(
      * and can be read as it stands.
      */
     val angleDegrees: Float = 0f,
+    /**
+     * The bubble this lettering sits in, when a detector named one. The reader crops the bubble
+     * instead of the line, and the layout gets a box that can hold a translation — a line's own
+     * box is a strip one line tall, and a sentence laid out in it overflows.
+     */
+    val bubble: RectI? = null,
 ) {
     /** True when the lettering is turned far enough that a level read would miss it. */
     val isTurned: Boolean get() = kotlin.math.abs(angleDegrees) >= TURNED_DEGREES

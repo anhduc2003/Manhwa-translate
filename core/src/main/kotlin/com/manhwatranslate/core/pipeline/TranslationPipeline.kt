@@ -1031,7 +1031,17 @@ class TranslationPipeline(
         )
         val found = ArrayList<TextRegion>()
         proposals.forEachIndexed { index, proposal ->
-            val crop = proposal.box.expanded(EXTRA_PADDING).clamped(page.width, page.height)
+            // Lettering this small cannot be a line worth translating; the mask lights up on
+            // hair, rain and panel texture too, and reading every speck costs a model run each
+            // and turns into a page full of one-letter translations.
+            if (proposal.box.width < MIN_MISSED_SIDE || proposal.box.height < MIN_MISSED_SIDE) {
+                return@forEachIndexed
+            }
+            if (proposal.box.area < MIN_MISSED_AREA) return@forEachIndexed
+            // A line inside a bubble is read from the bubble, so the translation has a box that
+            // can hold it rather than a strip one line tall.
+            val target = proposal.bubble ?: proposal.box
+            val crop = target.expanded(EXTRA_PADDING).clamped(page.width, page.height)
                 ?: return@forEachIndexed
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
             val cropImage = page.crop(crop)
@@ -1041,7 +1051,9 @@ class TranslationPipeline(
                 if (error is CancellationException) throw error
                 emptyList()
             }
-            val usable = mapped.filter { it.letterCount >= options.minLetterCount.coerceAtLeast(1) }
+            val usable = mapped
+                .filter { it.letterCount >= maxOf(options.minLetterCount, MIN_MISSED_LETTERS) }
+                .filter { fillsTarget(it, target) }
             if (usable.isNotEmpty()) {
                 found += usable
             } else if (!proposal.isTurned && options.rotationAngles.isNotEmpty()) {
@@ -1053,6 +1065,20 @@ class TranslationPipeline(
             }
         }
         return found
+    }
+
+    /**
+     * True when the letters just read take up enough of the box they were proposed in. A speck of
+     * texture that the recogniser spelled into two characters covers almost none of its proposal,
+     * while a real line of lettering covers a good share of its own box.
+     */
+    private fun fillsTarget(region: TextRegion, target: RectI): Boolean {
+        val area = target.area.coerceAtLeast(1L)
+        val covered = region.lines
+            .map { it.box.intersection(target)?.area ?: 0L }
+            .sum()
+            .coerceAtMost(area)
+        return covered.toFloat() / area.toFloat() >= MIN_MISSED_FILL
     }
 
     /**
@@ -1122,6 +1148,18 @@ class TranslationPipeline(
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16
+
+        /** Shortest side a proposal may have and still be worth a read. */
+        const val MIN_MISSED_SIDE = 24
+
+        /** Smallest proposal area worth a read, in page pixels. */
+        const val MIN_MISSED_AREA = 900L
+
+        /** Letters a missed read needs before it is taken for lettering rather than texture. */
+        const val MIN_MISSED_LETTERS = 3
+
+        /** Share of its proposal a missed read's letters must cover. */
+        const val MIN_MISSED_FILL = 0.12f
     }
 
     private fun isFlat(image: ArgbImage): Boolean {
