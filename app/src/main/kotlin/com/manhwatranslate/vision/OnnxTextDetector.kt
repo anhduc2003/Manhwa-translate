@@ -9,6 +9,7 @@ import com.manhwatranslate.core.scan.ComicDetectorCodec
 import com.manhwatranslate.core.scan.ComicTextDetectorCodec
 import com.manhwatranslate.core.scan.CtdSegCodec
 import com.manhwatranslate.core.scan.HeatmapRegions
+import com.manhwatranslate.core.scan.ProposalFusion
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.scan.TextProposal
 import java.io.Closeable
@@ -65,6 +66,7 @@ class OnnxTextDetector(
     override fun detect(image: ArgbImage): List<TextProposal> {
         if (image.width <= 0 || image.height <= 0) return emptyList()
         val proposals = ArrayList<TextProposal>()
+        val bubbles = ArrayList<RectI>()
 
         synchronized(lock) {
             comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
@@ -78,7 +80,7 @@ class OnnxTextDetector(
             }
 
             comicDetSession?.let { session ->
-                proposals += detectComicDetector(session, image)
+                proposals += detectComicDetector(session, image, bubbles)
             }
             downloadedSession?.let { session ->
                 proposals += detectDownloaded(session, image)
@@ -95,40 +97,7 @@ class OnnxTextDetector(
             }
         }
 
-        return fuse(proposals)
-    }
-
-    /**
-     * One answer per place. A turned proposal wins the spot it covers, because it carries the
-     * slant the level detector cannot express; what is left is merged the way overlapping boxes
-     * from neighbouring windows always were.
-     */
-    private fun fuse(proposals: List<TextProposal>): List<TextProposal> {
-        val kept = ArrayList<TextProposal>(proposals.size)
-        for (proposal in proposals.filter { it.isTurned }.sortedByDescending { it.box.area }) {
-            if (kept.any { sameSpot(it.box, proposal.box) }) continue
-            kept += proposal
-        }
-        val level = ArrayList<RectI>()
-        for (proposal in proposals) {
-            if (proposal.isTurned) continue
-            if (kept.any { covers(it.box, proposal.box) }) continue
-            level += proposal.box
-        }
-        kept += HeatmapRegions.mergeOverlapping(level).map { TextProposal(it) }
-        return kept
-    }
-
-    private fun sameSpot(a: RectI, b: RectI): Boolean {
-        val shared = a.intersection(b)?.area ?: return false
-        val smaller = minOf(a.area, b.area).coerceAtLeast(1L)
-        return shared.toFloat() / smaller.toFloat() >= 0.55f
-    }
-
-    private fun covers(outer: RectI, inner: RectI): Boolean {
-        val shared = outer.intersection(inner)?.area ?: return false
-        val area = inner.area.coerceAtLeast(1L)
-        return shared.toFloat() / area.toFloat() >= 0.6f
+        return ProposalFusion.fuse(proposals, bubbles)
     }
 
     /**
@@ -223,6 +192,7 @@ class OnnxTextDetector(
     private fun detectComicDetector(
         opened: OnnxAccelerator.ManagedSession,
         image: ArgbImage,
+        bubbles: MutableList<RectI>,
     ): List<TextProposal> {
         val windows = verticalWindows(image.width, image.height, maxWindowHeight = maxOf(image.width, 960))
         val allBoxes = ArrayList<TextProposal>()
@@ -265,8 +235,11 @@ class OnnxTextDetector(
                                 imageWidth = slice.width,
                                 imageHeight = slice.height,
                             )
-                            for (box in found) {
+                            for (box in found.text) {
                                 allBoxes += TextProposal(box.translated(win.left, win.top))
+                            }
+                            for (bubble in found.bubbles) {
+                                bubbles += bubble.translated(win.left, win.top)
                             }
                         }
                     }

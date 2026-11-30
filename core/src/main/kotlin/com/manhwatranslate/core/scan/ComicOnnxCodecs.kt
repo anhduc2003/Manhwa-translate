@@ -62,10 +62,19 @@ object ComicDetectorCodec {
     fun origTargetSizes(image: ArgbImage): LongArray =
         longArrayOf(image.width.toLong(), image.height.toLong())
 
+    /** What the bubble detector answered: the text it found, and the bubbles those texts sit in. */
+    data class Boxes(
+        val text: List<RectI>,
+        val bubbles: List<RectI>,
+    )
+
     /**
      * Extracts text-bearing regions from `comic-detector.onnx` outputs (`labels`, `boxes`, `scores`).
      * Direct text predictions (`text_bubble`, `text_free`) are kept verbatim; an outer `bubble` box
      * is added (shrunk slightly inward) only when no inner text prediction falls inside it.
+     *
+     * The bubbles themselves come back too: a line of lettering inside a bubble is read as part of
+     * that bubble, and only the bubble's own box can hold the translation.
      */
     fun extractBoxes(
         labels: LongArray,
@@ -74,8 +83,8 @@ object ComicDetectorCodec {
         imageWidth: Int,
         imageHeight: Int,
         scoreThreshold: Float = 0.40f,
-    ): List<RectI> {
-        if (imageWidth <= 0 || imageHeight <= 0) return emptyList()
+    ): Boxes {
+        if (imageWidth <= 0 || imageHeight <= 0) return Boxes(emptyList(), emptyList())
         val count = minOf(labels.size, scores.size, boxes.size / 4)
         val textCandidates = ArrayList<Pair<RectI, Float>>()
         val bubbleCandidates = ArrayList<Pair<RectI, Float>>()
@@ -120,7 +129,7 @@ object ComicDetectorCodec {
                 if (inner.width >= 10 && inner.height >= 10) result += inner
             }
         }
-        return result
+        return Boxes(text = result, bubbles = keptBubbles)
     }
 
     private fun nms(candidates: List<Pair<RectI, Float>>, iouThreshold: Float): List<RectI> {
