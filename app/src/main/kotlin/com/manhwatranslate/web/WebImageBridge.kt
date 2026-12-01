@@ -367,7 +367,7 @@ class WebImageBridge(
         cookie: String?,
         referer: Boolean,
         agent: String,
-    ): Fetched? = runCatching {
+    ): Fetched = runCatching {
         val builder = Request.Builder().url(url).header("User-Agent", agent)
         if (referer && pageUrl.isNotBlank()) builder.header("Referer", pageUrl)
         cookie?.let { builder.header("Cookie", it) }
