@@ -163,6 +163,7 @@ fun WebReaderScreen(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var addressBar by rememberSaveable { mutableStateOf("") }
     var pageLoaded by remember { mutableStateOf(false) }
+    var lastPageUrl by remember { mutableStateOf("") }
     var pageLoadTick by remember { mutableIntStateOf(0) }
     // A manual clear stops the automatic pass for this page; the next load or press starts it again.
     var autoPaused by remember { mutableStateOf(false) }
@@ -529,16 +530,40 @@ fun WebReaderScreen(
 
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                 pageLoaded = false
+                                lastPageUrl = url.orEmpty()
                                 addressBar = url.orEmpty()
+                                viewModel.onUrlChanged(url.orEmpty())
                                 viewModel.onLoadStarted()
                             }
 
                             override fun onPageFinished(view: WebView, url: String?) {
+                                val loadedUrl = url.orEmpty()
                                 pageLoaded = true
+                                lastPageUrl = loadedUrl
+                                viewModel.onUrlChanged(loadedUrl)
                                 viewModel.onLoadFinished()
-                                viewModel.onPageUrl(url.orEmpty())
-                                injectReaderScripts(view, url.orEmpty(), viewModel, blocker, darkPage)
+                                viewModel.onPageUrl(loadedUrl)
+                                injectReaderScripts(view, loadedUrl, viewModel, blocker, darkPage)
                                 pageLoadTick += 1
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                super.doUpdateVisitedHistory(view, url, isReload)
+                                val nextUrl = url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: return
+                                if (!isReload && pageLoaded && nextUrl != lastPageUrl) {
+                                    lastPageUrl = nextUrl
+                                    addressBar = nextUrl
+                                    viewModel.onUrlChanged(nextUrl)
+                                    viewModel.onLoadStarted()
+                                    viewModel.onLoadFinished()
+                                    viewModel.onPageUrl(nextUrl)
+                                    view.evaluateJavascript(
+                                        "window.__mtReset && window.__mtReset(); window.__mtReader = false;",
+                                        null,
+                                    )
+                                    injectReaderScripts(view, nextUrl, viewModel, blocker, darkPage)
+                                    pageLoadTick += 1
+                                }
                             }
 
                             override fun shouldOverrideUrlLoading(
@@ -657,10 +682,10 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
  * How long the reader waits after a page reports itself loaded before it starts translating, and
  * how often it looks for strips that appeared afterwards.
  */
-private const val AUTO_START_PAUSE_MS = 1_500L
-private const val RESCAN_MS = 2_000L
+private const val AUTO_START_PAUSE_MS = 1_200L
+private const val RESCAN_MS = 1_500L
 private const val QUIET_SCANS_BEFORE_SLOWING = 10
-private const val SLOW_RESCAN_MS = 6_000L
+private const val SLOW_RESCAN_MS = 3_000L
 
 /** Asks the page for the strips it has not handed over yet. */
 private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->

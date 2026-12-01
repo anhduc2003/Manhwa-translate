@@ -68,6 +68,7 @@ internal object LlmPrompt {
             .replace(Regex("""(?is)<think>.*?</think>"""), "")
             .trim()
         BatchFormatter.parse(cleaned, expected)?.let { return it }
+        BatchFormatter.parseLenient(cleaned, expected)?.let { return it }
 
         val lines = cleaned.lines()
             .map { it.trim() }

@@ -15,6 +15,7 @@ import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -71,21 +72,22 @@ class WebImageBridge(
          * one to three megabytes each, so this holds a chapter or two without pinning an unbounded
          * amount of the heap a phone also needs for the page itself.
          */
-        private const val MAX_CACHED_BYTES = 96L * 1024 * 1024
+        private const val MAX_CACHED_BYTES = 144L * 1024 * 1024
         /**
-         * A page is decoded to at most this many pixels. Keeping up to ~10 MP preserves small
-         * dialogue clarity on tall strips while avoiding needless 12 MP buffer bloat.
+         * A page is decoded to at most this many pixels. Keeping 12 MP preserves full native 720px
+         * crispness on 15,000–16,000px webtoon strips without downscaling small dialogue.
          */
-        private const val MAX_IMAGE_PIXELS = 10_000_000
+        private const val MAX_IMAGE_PIXELS = 12_000_000
 
         /**
-         * Megapixel buffers the pipeline may hold at once. Allowing 72 units lets two strips run
-         * OCR/erasing concurrently while waiting strips only hold 1 buffer during network API calls.
+         * Megapixel buffers the pipeline may hold at once. Keeping 48 units (with 1 buffer held
+         * while waiting on network API calls) bounds heavy 12 MP OCR/erase work to one strip at
+         * a time so long chapters never OOM on mobile devices while the next page pre-downloads.
          */
-        private const val PIXEL_BUDGET_UNITS = 72
+        private const val PIXEL_BUDGET_UNITS = 48
         private const val READING_BUFFERS = 3
         private const val WAITING_BUFFERS = 1
-        private const val MAX_DOWNLOADS = 6
+        private const val MAX_DOWNLOADS = 4
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -97,6 +99,7 @@ class WebImageBridge(
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
@@ -333,13 +336,21 @@ class WebImageBridge(
         val cookie = withContext(Dispatchers.Main) {
             runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
         }
-        return withContext(Dispatchers.IO) {
-            downloadGate.withPermit {
-                fetch(url, cookie, referer = true, USER_AGENT)
-                    ?: fetch(url, cookie, referer = false, USER_AGENT)
-                    ?: fetch(url, cookie, referer = true, DESKTOP_USER_AGENT)
-                    ?: Fetched(null, "máy chủ ảnh từ chối tải (hotlink hoặc cần đăng nhập)")
+        return downloadGate.withPermit {
+            val attempts = listOf(
+                Triple(true, USER_AGENT, 0L),
+                Triple(false, USER_AGENT, 350L),
+                Triple(true, DESKTOP_USER_AGENT, 600L),
+                Triple(true, USER_AGENT, 900L),
+            )
+            var lastFailure: Fetched? = null
+            for ((referer, agent, pauseMs) in attempts) {
+                if (pauseMs > 0L) delay(pauseMs)
+                val result = withContext(Dispatchers.IO) { fetch(url, cookie, referer, agent) }
+                if (result.bytes != null) return@withPermit result
+                lastFailure = result
             }
+            lastFailure ?: Fetched(null, "máy chủ ảnh từ chối tải (hotlink hoặc cần đăng nhập)")
         }
     }
 
@@ -459,7 +470,7 @@ class WebImageBridge(
         runCatching {
             val bitmap = imageStore.toBitmap(image)
             ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
                 bitmap.recycle()
                 out.toByteArray()
             }

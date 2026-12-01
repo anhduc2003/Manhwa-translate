@@ -77,6 +77,7 @@ class AdBlockerTest {
         assertFalse(cleaner.contains("rect.top < -50"), "scrolling past page 1 must not remove containers")
         assertFalse(bridge.contains("nh <= 700"), "wide short intro panels must not be dropped")
         assertTrue(bridge.contains("mtBestSrc"), "lazy/srcset/placeholder fallback should resolve page URLs")
-        assertTrue(bridge.contains("removeAttribute('loading')"), "applied translated images should load eagerly")
+        assertTrue(bridge.contains("setAttribute('loading', 'eager')"), "applied translated images should load eagerly")
+        assertTrue(bridge.contains("__mtDoneSrc"), "re-rendered chapter nodes should keep translated artwork")
     }
 }

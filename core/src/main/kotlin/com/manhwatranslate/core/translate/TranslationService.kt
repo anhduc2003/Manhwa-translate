@@ -33,7 +33,7 @@ data class TranslationBatchResult(
 class TranslationService(
     private val provider: TranslationProvider,
     private val backups: List<TranslationProvider> = emptyList(),
-    private val maxRetries: Int = 1,
+    private val maxRetries: Int = 2,
     /**
      * Cloud batches run in parallel up to this many at once. 1 keeps the old fully-sequential
      * behaviour; a higher value overlaps the per-batch network waits.
@@ -186,6 +186,6 @@ class TranslationService(
         return BatchAttempt(batch, false, warnings)
     }
 
-    /** 400 ms, then 800, then 1 600 — long enough for a rate limiter to reset, short enough to keep. */
-    private fun retryDelayMillis(attempt: Int): Long = (400L shl (attempt - 1).coerceAtMost(2)).coerceAtMost(1_600L)
+    /** 600 ms, then 1 200 — gives rate-limited endpoints time to recover between retries. */
+    private fun retryDelayMillis(attempt: Int): Long = (600L * attempt).coerceIn(600L, 2_400L)
 }

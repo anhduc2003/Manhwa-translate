@@ -72,4 +72,29 @@ object BatchFormatter {
         if (collected.any { it == null }) return null
         return collected.map { it!! }
     }
+
+    /**
+     * Lenient parser for LLM batch responses where one or two markers out of a large page may be
+     * omitted or formatted with single brackets `[n]`. Returns null only if fewer than half the
+     * expected slots were answered; missing slots are `""` so callers keep the original for those
+     * individual bubbles instead of failing the entire page.
+     */
+    fun parseLenient(raw: String, expected: Int): List<String>? {
+        if (expected <= 0) return emptyList()
+        val pattern = Regex("""\[?\[(\d+)]]?""")
+        val matches = pattern.findAll(raw).toList()
+        if (matches.isEmpty()) return null
+        val collected = arrayOfNulls<String>(expected)
+        matches.forEachIndexed { index, match ->
+            val number = match.groupValues[1].toIntOrNull()?.minus(1) ?: return@forEachIndexed
+            if (number < 0 || number >= expected) return@forEachIndexed
+            val start = match.range.last + 1
+            val end = if (index + 1 < matches.size) matches[index + 1].range.first else raw.length
+            val value = raw.substring(start, end).trim()
+            if (value.isNotEmpty() && collected[number] == null) collected[number] = value
+        }
+        val filled = collected.count { it != null }
+        if (filled * 2 < expected) return null
+        return collected.map { it.orEmpty() }
+    }
 }

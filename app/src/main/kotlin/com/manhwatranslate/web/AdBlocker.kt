@@ -261,6 +261,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           if (window.__mtReader) return 0;
           window.__mtReader = true;
           window.__mtImages = [];
+          window.__mtMeta = [];
+          window.__mtDoneSrc = window.__mtDoneSrc || {};
 
           function mtResolveUrl(raw) {
             if (!raw) return '';
@@ -311,8 +313,11 @@ class AdBlocker(private val assetReader: (String) -> String?) {
            */
           function mtWorthTranslating(img, src) {
             if (/\.(gif|svg)(\?|$)/i.test(src)) return false;
-            if (img.complete && img.naturalWidth === 0) return false;
             var rect = img.getBoundingClientRect();
+            var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
+            var colWidth = Math.max(rect.width || 0, parentRect.width || 0);
+            var hintText = (img.alt || '') + ' ' + (img.className || '') + ' ' + src;
+            var isUiAsset = /(^|[^a-z])(logo|avatar|icon|badge|emoji)([^a-z]|$)/i.test(hintText);
             if (rect.width > 0 && rect.height > 0 && rect.width < 150 && rect.height < 150) return false;
             var nw = img.naturalWidth || 0;
             var nh = img.naturalHeight || 0;
@@ -322,38 +327,23 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               if (rect.width > 0 && rect.height > 0 && rect.width * rect.height < 55000) return false;
               return true;
             }
-            // Not loaded yet: a lazy chapter page still spans the column width.
-            return rect.width >= 220;
+            if (img.complete && nw === 0) {
+              return colWidth >= 220 && !isUiAsset;
+            }
+            // Lazy images inside object-contain / w-full wrappers can report rect.width === 0 before
+            // entering the viewport while their wrapper already spans the reading column.
+            if (rect.width >= 220) return true;
+            var looksLikeChapter = img.getAttribute('loading') === 'lazy' ||
+              /(object-contain|w-full|chapter|page|comic|manga|manhwa)/i.test(hintText);
+            return looksLikeChapter && colWidth >= 220 && !isUiAsset;
           }
 
-          window.__mtScan = function () {
-            var found = [];
-            var images = document.querySelectorAll('img');
-            for (var i = 0; i < images.length; i++) {
-              var img = images[i];
-              if (img.__mtTranslated || img.__mtQueued) continue;
-              var src = mtBestSrc(img);
-              if (!src) continue;
-              if (!mtWorthTranslating(img, src)) continue;
-              var box = img.getBoundingClientRect();
-              found.push({
-                i: window.__mtImages.length,
-                src: src,
-                w: Math.round(box.width),
-                h: Math.round(box.height)
-              });
-              img.__mtQueued = true;
-              window.__mtImages.push(img);
-            }
-            return JSON.stringify(found);
-          };
-          window.__mtApply = function (index, url) {
-            var img = window.__mtImages[index];
-            if (!img) return false;
-            if (img.__mtOriginal === undefined) img.__mtOriginal = img.currentSrc || img.src;
+          function mtSwap(img, origSrc, url) {
+            if (img.__mtOriginal === undefined) img.__mtOriginal = origSrc || img.currentSrc || img.src;
             img.removeAttribute('srcset');
             img.removeAttribute('sizes');
-            img.removeAttribute('loading');
+            img.setAttribute('loading', 'eager');
+            img.loading = 'eager';
             img.removeAttribute('data-src');
             img.removeAttribute('data-srcset');
             img.removeAttribute('data-original');
@@ -381,6 +371,51 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             setTimeout(reveal, 600);
             img.src = url;
             img.__mtTranslated = true;
+            img.__mtQueued = true;
+          }
+
+          window.__mtScan = function () {
+            var found = [];
+            var images = document.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var img = images[i];
+              if (img.__mtTranslated || img.__mtQueued) continue;
+              var src = mtBestSrc(img);
+              if (!src) continue;
+              if (!mtWorthTranslating(img, src)) continue;
+              if (window.__mtDoneSrc && window.__mtDoneSrc[src]) {
+                mtSwap(img, src, window.__mtDoneSrc[src]);
+                continue;
+              }
+              var box = img.getBoundingClientRect();
+              found.push({
+                i: window.__mtImages.length,
+                src: src,
+                w: Math.round(box.width),
+                h: Math.round(box.height)
+              });
+              img.__mtQueued = true;
+              window.__mtImages.push(img);
+              window.__mtMeta.push(src);
+            }
+            return JSON.stringify(found);
+          };
+          window.__mtApply = function (index, url) {
+            var img = window.__mtImages[index];
+            var origSrc = window.__mtMeta[index];
+            if ((!img || !img.isConnected) && origSrc) {
+              var live = document.querySelectorAll('img');
+              for (var k = 0; k < live.length; k++) {
+                if (!live[k].__mtTranslated && mtBestSrc(live[k]) === origSrc) {
+                  img = live[k];
+                  window.__mtImages[index] = img;
+                  break;
+                }
+              }
+            }
+            if (!img) return false;
+            if (origSrc && window.__mtDoneSrc) window.__mtDoneSrc[origSrc] = url;
+            mtSwap(img, origSrc, url);
             return true;
           };
           window.__mtFail = function (index) {
@@ -403,6 +438,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               img.style.opacity = '1';
             }
             window.__mtImages = [];
+            window.__mtMeta = [];
+            window.__mtDoneSrc = {};
             return restored;
           };
         })();

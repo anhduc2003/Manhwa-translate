@@ -259,4 +259,15 @@ class BatchFormatterTest {
     fun `parse returns null without markers`() {
         assertEquals(null, BatchFormatter.parse("không có số", 2))
     }
+
+    @Test
+    fun `lenient parse keeps answered markers instead of dropping a whole page on one omission`() {
+        val raw = """
+            [[1]] Này, cậu làm gì thế?
+            [3] Dừng lại ngay!
+        """.trimIndent()
+        val parsed = BatchFormatter.parseLenient(raw, 3)
+        assertEquals(listOf("Này, cậu làm gì thế?", "", "Dừng lại ngay!"), parsed)
+        assertEquals(null, BatchFormatter.parseLenient("[[1]] only one", 4))
+    }
 }

@@ -2,6 +2,8 @@ package com.manhwatranslate.translate
 
 import com.manhwatranslate.core.translate.TranslationFailure
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -56,6 +58,9 @@ internal object HttpJson {
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    /** Limits concurrent translation API HTTP calls across web reader pages to prevent 429 bursts. */
+    private val translationGate = Semaphore(4)
 
     suspend fun post(
         url: String,
@@ -113,25 +118,27 @@ internal object HttpJson {
         execute(builder.build(), fastClient)
     }
 
-    private fun execute(request: Request, client: OkHttpClient): String {
-        val response = try {
-            client.newCall(request).execute()
-        } catch (error: Exception) {
-            throw TranslationException(
-                "Không kết nối được tới máy chủ dịch: ${error.message}",
-                error,
-                transient = true,
-            )
-        }
-        response.use { result ->
-            val raw = result.body?.string().orEmpty()
-            if (!result.isSuccessful) {
+    private suspend fun execute(request: Request, client: OkHttpClient): String = translationGate.withPermit {
+        withContext(Dispatchers.IO) {
+            val response = try {
+                client.newCall(request).execute()
+            } catch (error: Exception) {
                 throw TranslationException(
-                    messageFor(result.code, raw),
-                    transient = transientFor(result.code),
+                    "Không kết nối được tới máy chủ dịch: ${error.message}",
+                    error,
+                    transient = true,
                 )
             }
-            return raw
+            response.use { result ->
+                val raw = result.body?.string().orEmpty()
+                if (!result.isSuccessful) {
+                    throw TranslationException(
+                        messageFor(result.code, raw),
+                        transient = transientFor(result.code),
+                    )
+                }
+                return@withContext raw
+            }
         }
     }
 
