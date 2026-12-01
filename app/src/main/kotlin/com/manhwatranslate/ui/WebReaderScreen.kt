@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -104,6 +105,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -119,6 +121,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.manhwatranslate.core.web.WebAutoSkill
+import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.ui.components.AppTopBar
 import com.manhwatranslate.ui.components.IconTile
 import com.manhwatranslate.web.AdBlocker
@@ -171,6 +175,8 @@ fun WebReaderScreen(
     // The sheet answers the everyday toggles; the long list lives one tap away.
     var showAllSettings by remember { mutableStateOf(false) }
     var detailsOpen by remember { mutableStateOf(false) }
+    var skillsDialogOpen by remember { mutableStateOf(false) }
+    val currentPolicy by rememberUpdatedState(state.autoPolicy)
     // The reading page stays in view: the sheet opens at its half height and expands on a drag,
     // instead of covering the whole chapter the moment it is opened.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -200,7 +206,7 @@ fun WebReaderScreen(
         }
     }
 
-    LaunchedEffect(darkPage, state.readerMode) {
+    LaunchedEffect(darkPage, state.readerMode, state.autoPolicy) {
         webView?.let { view ->
             injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         }
@@ -293,7 +299,7 @@ fun WebReaderScreen(
         val view = webView ?: return@LaunchedEffect
         // Let the page settle: the first strips and the site's own scripts land just after
         // onPageFinished, and scanning before that finds the wrong images.
-        delay(AUTO_START_PAUSE_MS)
+        delay(currentPolicy.autoStartPauseMs)
         injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         var quietRounds = 0
         while (isActive) {
@@ -306,7 +312,10 @@ fun WebReaderScreen(
             }
             // A settled page is checked less often, but never stops: the next strip the reader
             // scrolls to still needs translating.
-            delay(if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) SLOW_RESCAN_MS else RESCAN_MS)
+            delay(
+                if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
+                else currentPolicy.rescanIntervalMs,
+            )
         }
     }
 
@@ -328,6 +337,15 @@ fun WebReaderScreen(
             confirmButton = {
                 TextButton(onClick = { detailsOpen = false }) { Text("Đóng") }
             },
+        )
+    }
+
+    if (skillsDialogOpen) {
+        WebAutoSkillsCatalogDialog(
+            state = state,
+            onToggleSkill = { viewModel.toggleAutoSkill(it) },
+            onEnableAll = { viewModel.enableAllAutoSkills() },
+            onDismiss = { skillsDialogOpen = false },
         )
     }
 
@@ -500,7 +518,11 @@ fun WebReaderScreen(
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.loadsImagesAutomatically = true
                         settings.blockNetworkImage = false
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        settings.offscreenPreRaster = true
                         settings.userAgentString = userAgentFor(viewModel.state.value.desktopMode)
+                        overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                         setBackgroundColor(pageBackground(darkPage))
 
                         CookieManager.getInstance().setAcceptCookie(true)
@@ -616,6 +638,9 @@ fun WebReaderScreen(
                     onToggleAds = { viewModel.toggleAdBlock() },
                     onToggleSource = { viewModel.toggleBlockerSource(it) },
                     onToggleAuto = { viewModel.setAutoTranslate(it) },
+                    onToggleSkill = { viewModel.toggleAutoSkill(it) },
+                    onEnableAllSkills = { viewModel.enableAllAutoSkills() },
+                    onInspectAllTools = { skillsDialogOpen = true },
                     onToggleReader = { viewModel.setReaderMode(it) },
                     onToggleDesktop = { viewModel.setDesktopMode(it) },
                     onToggleKeepAwake = { viewModel.setKeepAwake(it) },
@@ -638,6 +663,7 @@ fun WebReaderScreen(
                     onToggleReader = { viewModel.setReaderMode(it) },
                     onToggleDesktop = { viewModel.setDesktopMode(it) },
                     onToggleKeepAwake = { viewModel.setKeepAwake(it) },
+                    onInspectAllTools = { skillsDialogOpen = true },
                     onAllSettings = { showAllSettings = true },
                 )
             }
@@ -658,22 +684,23 @@ fun WebReaderScreen(
 }
 
 private fun subtitle(state: WebReaderUiState): String = when {
-    state.translating -> "Đang dịch ${state.translatedCount}/${state.totalImages} ảnh"
+    state.translating -> "Đang dịch ${state.translatedCount}/${state.totalImages} ảnh · ${state.autoPolicy.activeToolCount} công cụ"
     state.totalImages > 0 && state.elapsedSeconds > 0 ->
         "Đã dịch ${state.translatedCount} ảnh · ${state.elapsedSeconds}s"
     state.totalImages > 0 -> "Đã dịch ${state.translatedCount} ảnh"
+    state.autoTranslate -> "${state.autoPolicy.activeSkillCount} Skill · ${state.autoPolicy.activeToolCount} công cụ"
     state.adBlockEnabled -> "Chặn quảng cáo: bật"
     else -> "Chặn quảng cáo: tắt"
 }
 
 private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
-    state.translating -> "Giữ màn hình mở trong lúc dịch"
+    state.translating -> "Đang chạy ${state.autoPolicy.activeSkillCount} Skill đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
     state.totalImages > 0 && state.autoTranslate ->
         "Đã dịch ${state.totalImages} ảnh · tự dò thêm khi cuộn"
     state.totalImages > 0 && state.timing.isNotBlank() ->
         "Đã dịch xong · ${state.timing}"
     state.totalImages > 0 -> "Đã dịch xong · vuốt để đọc"
-    pageLoaded && state.autoTranslate -> "Sắp tự dịch ảnh trong trang"
+    pageLoaded && state.autoTranslate -> "6 Skill tự động (${state.autoPolicy.activeToolCount}/50 công cụ) đang chờ trang"
     pageLoaded -> "Dịch mọi ảnh trong trang"
     else -> "Dán link rồi bấm Mở"
 }
@@ -682,10 +709,7 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
  * How long the reader waits after a page reports itself loaded before it starts translating, and
  * how often it looks for strips that appeared afterwards.
  */
-private const val AUTO_START_PAUSE_MS = 1_200L
-private const val RESCAN_MS = 1_500L
 private const val QUIET_SCANS_BEFORE_SLOWING = 10
-private const val SLOW_RESCAN_MS = 3_000L
 
 /** Asks the page for the strips it has not handed over yet. */
 private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->
@@ -827,6 +851,7 @@ private fun ReaderQuickPanel(
     onToggleReader: (Boolean) -> Unit,
     onToggleDesktop: (Boolean) -> Unit,
     onToggleKeepAwake: (Boolean) -> Unit,
+    onInspectAllTools: () -> Unit,
     onAllSettings: () -> Unit,
 ) {
     val palette = ReaderSettingsPalette
@@ -873,6 +898,12 @@ private fun ReaderQuickPanel(
             QuickTile("Chặn quảng cáo", Icons.Rounded.Shield, state.adBlockEnabled) { onToggleAds() },
             QuickTile("Máy tính", Icons.Rounded.Computer, state.desktopMode) { onToggleDesktop(!state.desktopMode) },
             QuickTile("Sáng màn hình", Icons.Rounded.WbSunny, state.keepAwake) { onToggleKeepAwake(!state.keepAwake) },
+            QuickTile(
+                "${state.autoPolicy.activeToolCount}/50 Công cụ",
+                Icons.Rounded.AutoAwesome,
+                state.autoPolicy.activeSkillCount > 0,
+                onClick = onInspectAllTools,
+            ),
         )
         tiles.chunked(3).forEach { row ->
             Row(
@@ -950,6 +981,9 @@ private fun WebSettingsSheet(
     onToggleAds: () -> Unit,
     onToggleSource: (String) -> Unit,
     onToggleAuto: (Boolean) -> Unit,
+    onToggleSkill: (WebAutoSkill) -> Unit,
+    onEnableAllSkills: () -> Unit,
+    onInspectAllTools: () -> Unit,
     onToggleReader: (Boolean) -> Unit,
     onToggleDesktop: (Boolean) -> Unit,
     onToggleKeepAwake: (Boolean) -> Unit,
@@ -1109,7 +1143,50 @@ private fun WebSettingsSheet(
             }
         }
 
-        // 3. NHÓM TÁC VỤ TRANG & DỮ LIỆU
+        // 3. NHÓM 50 CÔNG CỤ & 6 SKILL TỰ ĐỘNG ĐỒNG BỘ
+        ReaderSettingsSectionHeader(
+            title = "50 Công cụ & Skill tự động",
+            badgeText = "${state.autoPolicy.activeSkillCount}/6 Skill · ${state.autoPolicy.activeToolCount}/50",
+            badgeActive = state.autoPolicy.activeSkillCount > 0,
+        )
+        ReaderSettingsGroupCard {
+            state.skillSummaries.forEachIndexed { index, summary ->
+                ReaderSettingsSwitchRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Skill ${summary.skill.number}: ${summary.skill.title}",
+                    subtitle = "${summary.activeToolCount}/${summary.totalToolCount} công cụ · ${summary.skill.summary}",
+                    checked = summary.enabled,
+                    onCheckedChange = { onToggleSkill(summary.skill) },
+                )
+                if (index < state.skillSummaries.lastIndex) {
+                    ReaderSettingsInsetDivider()
+                }
+            }
+            ReaderSettingsInsetDivider()
+            ReaderSettingsActionRow(
+                icon = Icons.Rounded.Tune,
+                title = "Xem chi tiết 50 công cụ đồng bộ",
+                subtitle = if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
+                    "Bấm để xem hoặc kích hoạt đồng bộ lại cả 6 Skill"
+                } else {
+                    "Tất cả 6 Skill & 50 công cụ đang phối hợp tự động"
+                },
+                isDestructive = false,
+                onClick = onInspectAllTools,
+            )
+            if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
+                ReaderSettingsInsetDivider()
+                ReaderSettingsActionRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Kích hoạt lại toàn bộ 50 công cụ",
+                    subtitle = "Đồng bộ đủ 6 nhóm Skill tự động dịch web",
+                    isDestructive = false,
+                    onClick = onEnableAllSkills,
+                )
+            }
+        }
+
+        // 4. NHÓM TÁC VỤ TRANG & DỮ LIỆU
         ReaderSettingsSectionHeader(title = "Tác vụ & Dữ liệu trang")
         ReaderSettingsGroupCard {
             ReaderSettingsActionRow(
@@ -1446,6 +1523,8 @@ private fun injectReaderScripts(
     dark: Boolean,
 ) {
     val state = viewModel.state.value
+    val configJson = state.autoPolicy.toDomConfigJson()
+    view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
     view.evaluateJavascript(blocker.imageBridgeScript, null)
     if (state.adBlockEnabled) {
         val css = JSONObject.quote(blocker.cssFor(url))
@@ -1479,12 +1558,12 @@ private fun userAgentFor(desktop: Boolean): String =
     if (desktop) DESKTOP_AGENT else MOBILE_AGENT
 
 private const val MOBILE_AGENT =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Chrome/124.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        "Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private const val DESKTOP_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Chrome/124.0.0.0 Safari/537.36"
+        "Chrome/131.0.0.0 Safari/537.36"
 
 private fun blockedResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -1501,4 +1580,104 @@ private fun normalizeUrl(input: String): String? {
         else -> return null
     }
     return withScheme.takeIf { runCatching { Uri.parse(it).host }.getOrNull() != null }
+}
+
+@Composable
+private fun WebAutoSkillsCatalogDialog(
+    state: WebReaderUiState,
+    onToggleSkill: (WebAutoSkill) -> Unit,
+    onEnableAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val policy = state.autoPolicy
+    val activeSet = remember(policy.activeTools) { policy.activeTools.toSet() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "50 Công cụ & 6 Skill tự động (${policy.activeToolCount}/50)",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "6 nhóm Skill tự động phối hợp xuyên suốt từ lúc quét DOM, giải cứu ảnh lazy, vượt hotlink, chia dải bộ nhớ đến kiểm định bản dịch AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.memoryPressureActive || state.rateLimitShieldActive) {
+                    Text(
+                        text = buildString {
+                            append("Trạng thái thích ứng: ")
+                            if (state.memoryPressureActive) append("Đang giảm tải RAM (<7.5MP) ")
+                            if (state.rateLimitShieldActive) append("Đang giới hạn luồng tải chống 429/403")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                WebAutoTools.ALL_SKILLS.forEach { skill ->
+                    val skillTools = remember(skill) { WebAutoTools.toolsForSkill(skill) }
+                    val skillOn = skill in policy.enabledSkills
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .clickable { onToggleSkill(skill) }
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Skill ${skill.number}: ${skill.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (skillOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (skillOn) "Đang bật (${skillTools.count { it in activeSet }}/${skillTools.size})" else "Đang tắt",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = skill.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        skillTools.forEach { tool ->
+                            val enabled = tool in activeSet
+                            Text(
+                                text = "${if (enabled) "●" else "○"} #${tool.number} ${tool.title} — ${tool.description}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = if (enabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Đóng") }
+        },
+        dismissButton = {
+            if (policy.activeToolCount < WebAutoTools.TOTAL_TOOLS) {
+                TextButton(onClick = onEnableAll) { Text("Bật cả 50 công cụ") }
+            }
+        },
+    )
 }

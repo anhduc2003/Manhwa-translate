@@ -3,6 +3,10 @@ package com.manhwatranslate.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.manhwatranslate.core.web.WebAutoExecutionPolicy
+import com.manhwatranslate.core.web.WebAutoSkill
+import com.manhwatranslate.core.web.WebAutoSkillSummary
+import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.web.PageImage
@@ -34,6 +38,11 @@ data class WebReaderUiState(
     val details: List<String> = emptyList(),
     val message: String? = null,
     val clearSignal: Int = 0,
+    val enabledAutoSkills: Set<WebAutoSkill> = WebAutoSkill.entries.toSet(),
+    val memoryPressureActive: Boolean = false,
+    val rateLimitShieldActive: Boolean = false,
+    val autoPolicy: WebAutoExecutionPolicy = WebAutoTools.buildPolicy(),
+    val skillSummaries: List<WebAutoSkillSummary> = WebAutoTools.summarizeSkills(autoPolicy),
 )
 
 class WebReaderViewModel(
@@ -59,6 +68,8 @@ class WebReaderViewModel(
         imageStore = container.imageStore,
         engine = container.engine,
         settingsProvider = { settings },
+        policyProvider = { _state.value.autoPolicy },
+        onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
         onTranslated = { index, token ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
             onApplyImage?.invoke(index, url)
@@ -108,14 +119,18 @@ class WebReaderViewModel(
             container.settingsRepository.settings.collect { value ->
                 settings = value
                 container.adBlocker.setEnabledSources(value.webBlockerSources)
-                _state.value = _state.value.copy(
-                    autoTranslate = value.webAutoTranslate,
-                    adBlockEnabled = value.webBlockAds,
-                    blockerSources = value.webBlockerSources,
-                    readerMode = value.webReaderMode,
-                    desktopMode = value.webDesktopMode,
-                    keepAwake = value.webKeepAwake,
-                )
+                _state.update { current ->
+                    rebuildPolicy(
+                        current.copy(
+                            autoTranslate = value.webAutoTranslate,
+                            adBlockEnabled = value.webBlockAds,
+                            blockerSources = value.webBlockerSources,
+                            readerMode = value.webReaderMode,
+                            desktopMode = value.webDesktopMode,
+                            keepAwake = value.webKeepAwake,
+                        ),
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -133,16 +148,22 @@ class WebReaderViewModel(
 
     fun onLoadStarted() {
         bridge.clear()
-        _state.value = _state.value.copy(
-            loading = true,
-            progress = 0,
-            translatedCount = 0,
-            totalImages = 0,
-            failedCount = 0,
-            elapsedSeconds = 0,
-            timing = "",
-            details = emptyList(),
-        )
+        _state.update { current ->
+            rebuildPolicy(
+                current.copy(
+                    loading = true,
+                    progress = 0,
+                    translatedCount = 0,
+                    totalImages = 0,
+                    failedCount = 0,
+                    elapsedSeconds = 0,
+                    timing = "",
+                    details = emptyList(),
+                    memoryPressureActive = false,
+                    rateLimitShieldActive = false,
+                ),
+            )
+        }
     }
 
     fun onProgress(progress: Int) {
@@ -181,7 +202,9 @@ class WebReaderViewModel(
         viewModelScope.launch {
             container.settingsRepository.update { it.copy(webBlockAds = enabled) }
         }
-        _state.value = _state.value.copy(adBlockEnabled = enabled, clearSignal = _state.value.clearSignal + 1)
+        _state.update { current ->
+            rebuildPolicy(current.copy(adBlockEnabled = enabled, clearSignal = current.clearSignal + 1))
+        }
     }
 
     fun clearTranslatedPages() {
@@ -210,12 +233,63 @@ class WebReaderViewModel(
 
     fun setAutoTranslate(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.update { it.copy(webAutoTranslate = enabled) } }
-        _state.value = _state.value.copy(autoTranslate = enabled)
+        _state.update { current -> rebuildPolicy(current.copy(autoTranslate = enabled)) }
     }
 
     fun setReaderMode(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.update { it.copy(webReaderMode = enabled) } }
-        _state.value = _state.value.copy(readerMode = enabled)
+        _state.update { current -> rebuildPolicy(current.copy(readerMode = enabled)) }
+    }
+
+    fun toggleAutoSkill(skill: WebAutoSkill) {
+        _state.update { current ->
+            val next = if (skill in current.enabledAutoSkills) {
+                current.enabledAutoSkills - skill
+            } else {
+                current.enabledAutoSkills + skill
+            }
+            rebuildPolicy(current.copy(enabledAutoSkills = next))
+        }
+    }
+
+    fun enableAllAutoSkills() {
+        _state.update { current ->
+            rebuildPolicy(
+                current.copy(
+                    autoTranslate = true,
+                    enabledAutoSkills = WebAutoSkill.entries.toSet(),
+                ),
+            )
+        }
+        viewModelScope.launch { container.settingsRepository.update { it.copy(webAutoTranslate = true) } }
+    }
+
+    private fun recordSkillFeedback(oom: Boolean, rateLimited: Boolean) {
+        if (!oom && !rateLimited) return
+        _state.update { current ->
+            rebuildPolicy(
+                current.copy(
+                    memoryPressureActive = current.memoryPressureActive || oom,
+                    rateLimitShieldActive = current.rateLimitShieldActive || rateLimited,
+                ),
+            )
+        }
+    }
+
+    private fun rebuildPolicy(state: WebReaderUiState): WebReaderUiState {
+        val policy = WebAutoTools.buildPolicy(
+            autoTranslateEnabled = state.autoTranslate,
+            adBlockEnabled = state.adBlockEnabled,
+            readerModeEnabled = state.readerMode,
+            enabledSkills = state.enabledAutoSkills,
+            memoryPressureMode = state.memoryPressureActive,
+            rateLimitDetected = state.rateLimitShieldActive,
+            preferredMaxPixels = settings.maxPagePixels,
+        )
+        return state.copy(
+            autoPolicy = policy,
+            skillSummaries = WebAutoTools.summarizeSkills(policy),
+        )
     }
 
     fun setDesktopMode(enabled: Boolean) {

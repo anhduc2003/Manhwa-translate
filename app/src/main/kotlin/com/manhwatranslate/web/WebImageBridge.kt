@@ -10,6 +10,8 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.translate.isRealTranslation
+import com.manhwatranslate.core.web.WebAutoExecutionPolicy
+import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
@@ -59,6 +61,8 @@ class WebImageBridge(
     private val imageStore: ImageStore,
     private val engine: TranslationEngine,
     private val settingsProvider: () -> AppSettings,
+    private val policyProvider: () -> WebAutoExecutionPolicy = { WebAutoTools.buildPolicy() },
+    private val onFeedback: (oom: Boolean, rateLimited: Boolean) -> Unit = { _, _ -> },
     private val onTranslated: (index: Int, token: String) -> Unit,
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
@@ -111,6 +115,7 @@ class WebImageBridge(
     private val completed = AtomicInteger(0)
     private val pixelBudget = PixelBudget(PIXEL_BUDGET_UNITS)
     private val downloadGate = Semaphore(MAX_DOWNLOADS)
+    private val rateLimitedGate = Semaphore(2)
 
     private val warnings = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val reports = ConcurrentHashMap<Int, String>()
@@ -181,16 +186,17 @@ class WebImageBridge(
     }
 
     private fun queue(image: PageImage, generation: Long) {
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             try {
                 if (sessionGeneration.get() != generation) return@launch
-                val fetched = download(image.src)
+                val policy = policyProvider()
+                val fetched = download(image.src, policy)
                 if (sessionGeneration.get() != generation) return@launch
                 val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
-                val budget = minOf(settingsProvider().maxPagePixels, MAX_IMAGE_PIXELS)
+                val budget = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, MAX_IMAGE_PIXELS)
                 val plan = plan(bytes, budget)
                     ?: throw IOException(
-                        "ảnh không đọc được (${bytes.size / 1024} KB, ${sniff(bytes)})",
+                        "ảnh không đọc được (${bytes.size / 1024} KB, ${if (policy.enableMagicSniffer) sniff(bytes) else "raw"})",
                     )
                 val megapixels = (plan.pixels + 999_999) / 1_000_000
                 var held = pixelBudget.acquire(megapixels * READING_BUFFERS)
@@ -209,14 +215,12 @@ class WebImageBridge(
                     }
                     // Translate directly with the user's selected provider (API AI, local, or free)
                     // in a single pass rather than running ML Kit locally first and overwriting it.
-                    val result = withContext(Dispatchers.Default) {
-                        engine.processPage(
-                            page,
-                            effectiveSettings,
-                            onTranslating = releaseReadingBuffers,
-                            onProgress = { progress -> clock.onProgress(progress) },
-                        )
-                    }
+                    val result = engine.processPage(
+                        page,
+                        effectiveSettings,
+                        onTranslating = releaseReadingBuffers,
+                        onProgress = { progress -> clock.onProgress(progress) },
+                    )
                     if (sessionGeneration.get() != generation) return@launch
                     clock.finish()
                     result.warnings.forEach { warnings.add(it) }
@@ -224,13 +228,14 @@ class WebImageBridge(
                         "WebImageBridge",
                         "ảnh ${image.index}: ${plan.pixels / 1000}K px, " +
                             "xử lý ${clock.deviceNanos / 1_000_000}ms, " +
-                            "dịch ${clock.translateNanos / 1_000_000}ms",
+                            "dịch ${clock.translateNanos / 1_000_000}ms, " +
+                            "skills=${policy.activeSkillCount}, tools=${policy.activeToolCount}",
                     )
                     detectNanos.addAndGet(clock.deviceNanos)
                     translateNanos.addAndGet(clock.translateNanos)
                     if (rawSettings.sourceScript.isAuto && chapterScript == null) {
                         val scripts = result.regions.map { it.script }.filter { !it.isAuto }
-                        if (scripts.size >= 3 && scripts.distinct().size == 1) {
+                        if (scripts.size >= policy.lockChapterScriptThreshold && scripts.distinct().size == 1) {
                             chapterScript = scripts.first()
                         }
                     }
@@ -238,17 +243,23 @@ class WebImageBridge(
                     describe(image, result)
                     // A page with nothing translated is left exactly as the site served it: erasing
                     // the lettering and drawing the Korean back is what made pages look untouched.
-                    if (translated > 0) publish(image.index, result.image)
+                    if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                        publish(image.index, result.image, policy.jpegQuality)
+                    }
                 } finally {
                     pixelBudget.release(held)
                 }
             } catch (error: OutOfMemoryError) {
                 if (sessionGeneration.get() != generation) return@launch
+                onFeedback(true, false)
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
                 onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
             } catch (error: Exception) {
                 if (sessionGeneration.get() != generation) return@launch
                 val reason = error.message ?: "lỗi dịch ảnh"
+                if (reason.contains("429") || reason.contains("403")) {
+                    onFeedback(false, true)
+                }
                 android.util.Log.d("WebImageBridge", "lỗi ảnh ${image.index}: ${image.src} — $reason")
                 reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
                 onFailed(image.index, reason)
@@ -272,9 +283,9 @@ class WebImageBridge(
     )
 
     /** Hands one rendered page to the WebView under a fresh token. */
-    private suspend fun publish(index: Int, image: ArgbImage) {
+    private suspend fun publish(index: Int, image: ArgbImage, jpegQuality: Int) {
         val token = "$index-${System.currentTimeMillis()}.jpg"
-        val jpeg = encodeJpeg(image) ?: throw IOException("Không mã hoá được ảnh")
+        val jpeg = encodeJpeg(image, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
         cache[token] = jpeg
         remember(token)
         withContext(Dispatchers.Main) { onTranslated(index, token) }
@@ -332,21 +343,17 @@ class WebImageBridge(
         }
     }
 
-    private suspend fun download(url: String): Fetched {
+    private suspend fun download(url: String, policy: WebAutoExecutionPolicy): Fetched {
         val cookie = withContext(Dispatchers.Main) {
             runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
         }
-        return downloadGate.withPermit {
-            val attempts = listOf(
-                Triple(true, USER_AGENT, 0L),
-                Triple(false, USER_AGENT, 350L),
-                Triple(true, DESKTOP_USER_AGENT, 600L),
-                Triple(true, USER_AGENT, 900L),
-            )
+        val gate = if (policy.maxConcurrentDownloads <= 2) rateLimitedGate else downloadGate
+        return gate.withPermit {
             var lastFailure: Fetched? = null
-            for ((referer, agent, pauseMs) in attempts) {
-                if (pauseMs > 0L) delay(pauseMs)
-                val result = withContext(Dispatchers.IO) { fetch(url, cookie, referer, agent) }
+            for (step in policy.retryAttempts) {
+                if (step.delayMs > 0L) delay(step.delayMs)
+                val agent = if (step.useDesktopAgent) DESKTOP_USER_AGENT else USER_AGENT
+                val result = withContext(Dispatchers.IO) { fetch(url, cookie, step.includeReferer, agent) }
                 if (result.bytes != null) return@withPermit result
                 lastFailure = result
             }
@@ -466,13 +473,16 @@ class WebImageBridge(
      * phone and holds the bytes for a whole chapter in memory, while text at quality 98 stays
      * crisp. The reader shows the result in a WebView, so nothing needs the lossless form.
      */
-    private suspend fun encodeJpeg(image: ArgbImage): ByteArray? = withContext(Dispatchers.Default) {
+    private suspend fun encodeJpeg(image: ArgbImage, quality: Int = 88): ByteArray? = withContext(Dispatchers.Default) {
         runCatching {
             val bitmap = imageStore.toBitmap(image)
-            ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            try {
+                ByteArrayOutputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 98), out)
+                    out.toByteArray()
+                }
+            } finally {
                 bitmap.recycle()
-                out.toByteArray()
             }
         }.getOrNull()
     }

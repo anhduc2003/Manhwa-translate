@@ -487,7 +487,7 @@ internal fun SettingsContent(
                                 palette = palette,
                                 icon = Icons.Outlined.Info,
                                 title = "Về ứng dụng",
-                                value = "v1.1.3",
+                                value = "v1.6.0 · AmodsubVN",
                                 boxedIcon = false,
                                 onClick = { activeSheet = SettingsSheet.ABOUT },
                             )
@@ -3035,18 +3035,38 @@ private fun AboutSheet(
     ) {
         SheetHeader(palette, "Về ứng dụng", onClose)
         MinimalSettingsCard(palette) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Manhwa Translate v1.1.3",
+                    text = "Manhwa Translate v1.6.0",
                     color = palette.textPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Nhận diện chữ bằng ML Kit ngay trên máy. Khi dùng bộ dịch đám mây, chỉ văn bản thoại được gửi đi — hình ảnh truyện luôn nằm trên thiết bị của bạn.",
+                    text = "Phát triển bởi Developer: AmodsubVN",
+                    color = palette.accent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Ứng dụng dịch & biên tập truyện tranh chuyên sâu tối ưu hiệu năng đa luồng và tăng tốc phần cứng trên thiết bị Android.",
                     color = palette.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
+                )
+                Text(
+                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, Paddle ONNX, Paddle Server, NMT nội bộ, LLM Offline (Qwen / GGUF với chế độ suy luận kiểm chứng) cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...).\n" +
+                        "• Xử lý ảnh & chữ sạch sẽ: Tự động khử nghiêng chữ, phân tách bóng thoại / SFX, xóa chữ nền mượt và tự động co giãn bố cục văn bản hợp lý.\n" +
+                        "• 150 công cụ Studio & 50 công cụ Dịch Web tự động (6 Skill đồng bộ): Bộ máy đọc web tự động hóa hoàn toàn từ quét DOM, cứu ảnh lazy/SPA, chặn quảng cáo đến bảo toàn bộ nhớ cuộn dài và hợp lực ngữ cảnh AI.",
+                    color = palette.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                )
+                Text(
+                    text = "Quyền riêng tư: Hình ảnh truyện được lưu và xử lý cục bộ trên thiết bị của bạn; khi dùng bộ dịch API, chỉ văn bản thoại đã trích xuất được gửi đi.",
+                    color = palette.textTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                 )
             }
         }

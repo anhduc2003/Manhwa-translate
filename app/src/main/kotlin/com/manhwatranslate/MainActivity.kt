@@ -93,7 +93,7 @@ private fun AppRoot(
     var showSplash by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
-        delay(1_600)
+        delay(350)
         showSplash = false
     }
     BackHandler(enabled = showSplash) { }

@@ -45,15 +45,25 @@ class ImageStore(private val context: Context) {
 
     fun encodePng(image: ArgbImage, file: File) {
         file.parentFile?.mkdirs()
-        FileOutputStream(file).use { output ->
-            toBitmap(image).compress(Bitmap.CompressFormat.PNG, 100, output)
+        val bitmap = toBitmap(image)
+        try {
+            FileOutputStream(file).use { output ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            }
+        } finally {
+            bitmap.recycle()
         }
     }
 
     fun encodeJpeg(image: ArgbImage, file: File, quality: Int = 92) {
         file.parentFile?.mkdirs()
-        FileOutputStream(file).use { output ->
-            toBitmap(image).compress(Bitmap.CompressFormat.JPEG, quality, output)
+        val bitmap = toBitmap(image)
+        try {
+            FileOutputStream(file).use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            }
+        } finally {
+            bitmap.recycle()
         }
     }
 

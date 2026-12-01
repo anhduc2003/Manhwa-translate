@@ -83,6 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -655,7 +656,7 @@ private fun InteractiveCanvasViewport(
     var previewRectEnd by remember { mutableStateOf<Offset?>(null) }
     var previewMoveDelta by remember { mutableStateOf(Offset.Zero) }
     var previewResizeBox by remember { mutableStateOf<RectI?>(null) }
-    var previewStroke by remember { mutableStateOf<List<PointF2>>(emptyList()) }
+    val previewStroke = remember { mutableStateListOf<PointF2>() }
 
     val accents = LocalAccents.current
     val currentRegions by rememberUpdatedState(regions)
@@ -788,8 +789,10 @@ private fun InteractiveCanvasViewport(
 
                     val strokeBuf = ArrayList<PointF2>()
                     if (mode == ToolInteractionMode.BRUSH_STROKE) {
-                        strokeBuf += PointF2(startImg.x, startImg.y)
-                        previewStroke = strokeBuf.toList()
+                        val pt = PointF2(startImg.x, startImg.y)
+                        strokeBuf += pt
+                        previewStroke.clear()
+                        previewStroke.add(pt)
                     } else if (mode == ToolInteractionMode.DRAG_RECT) {
                         previewRectStart = startImg
                         previewRectEnd = startImg
@@ -810,7 +813,7 @@ private fun InteractiveCanvasViewport(
                             previewRectEnd = null
                             previewMoveDelta = Offset.Zero
                             previewResizeBox = null
-                            previewStroke = emptyList()
+                            previewStroke.clear()
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = false)
@@ -832,8 +835,9 @@ private fun InteractiveCanvasViewport(
 
                         when (mode) {
                             ToolInteractionMode.BRUSH_STROKE -> {
-                                strokeBuf += PointF2(curImg.x, curImg.y)
-                                previewStroke = strokeBuf.toList()
+                                val pt = PointF2(curImg.x, curImg.y)
+                                strokeBuf += pt
+                                previewStroke.add(pt)
                                 change.consume()
                             }
                             ToolInteractionMode.DRAG_RECT -> {
@@ -874,7 +878,7 @@ private fun InteractiveCanvasViewport(
                         val wasTap = movedPx < 10f
                         when (mode) {
                             ToolInteractionMode.BRUSH_STROKE -> {
-                                previewStroke = emptyList()
+                                previewStroke.clear()
                                 if (currentTool == EditorTool.CLONE_STAMP && currentCloneAnchor == null) {
                                     onSetCloneAnchor(PointF2(startImg.x, startImg.y))
                                 } else if (strokeBuf.isNotEmpty()) {

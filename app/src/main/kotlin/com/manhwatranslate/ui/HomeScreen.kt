@@ -315,7 +315,10 @@ internal fun HomeContent(
                 if (state.pages.isEmpty()) {
                     item { EmptyLibrary(onPickImages = onPickImages) }
                 } else {
-                    items(pageRows.size) { rowIndex ->
+                    items(
+                        count = pageRows.size,
+                        key = { rowIndex -> pageRows[rowIndex].joinToString("-") { it.id } },
+                    ) { rowIndex ->
                         val rowPages = pageRows[rowIndex]
                         Row(
                             modifier = Modifier.animateItem(),

@@ -244,7 +244,14 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           };
           window.__mtCleaner();
           if (!window.__mtObserver) {
-            window.__mtObserver = new MutationObserver(function () { window.__mtCleaner(); });
+            window.__mtObserver = new MutationObserver(function () {
+              if (window.__mtCleanTimer) return;
+              var waitMs = (window.__mtAutoConfig && window.__mtAutoConfig.cleanerDebounceMs) || 240;
+              window.__mtCleanTimer = setTimeout(function () {
+                window.__mtCleanTimer = null;
+                window.__mtCleaner();
+              }, waitMs);
+            });
             window.__mtObserver.observe(document.documentElement, { childList: true, subtree: true });
           }
         })();
@@ -283,25 +290,29 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           }
 
           function mtBestSrc(img) {
+            var cfg = window.__mtAutoConfig || {};
+            var lazyRescue = cfg.lazyRescue !== false;
             var direct = mtResolveUrl(img.currentSrc || img.src || '');
             if (direct && !mtIsPlaceholder(direct)) return direct;
-            var attrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
-            for (var k = 0; k < attrs.length; k++) {
-              var candidate = mtResolveUrl(img.getAttribute(attrs[k]));
-              if (candidate && !mtIsPlaceholder(candidate)) return candidate;
-            }
-            var srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
-            if (!srcset && img.parentElement && img.parentElement.tagName === 'PICTURE') {
-              var sources = img.parentElement.querySelectorAll('source');
-              for (var s = 0; s < sources.length; s++) {
-                srcset = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
-                if (srcset) break;
+            if (lazyRescue) {
+              var attrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
+              for (var k = 0; k < attrs.length; k++) {
+                var candidate = mtResolveUrl(img.getAttribute(attrs[k]));
+                if (candidate && !mtIsPlaceholder(candidate)) return candidate;
               }
-            }
-            if (srcset) {
-              var firstSet = srcset.split(',')[0].trim().split(/\s+/)[0];
-              var fromSet = mtResolveUrl(firstSet);
-              if (fromSet && !mtIsPlaceholder(fromSet)) return fromSet;
+              var srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
+              if (!srcset && img.parentElement && img.parentElement.tagName === 'PICTURE') {
+                var sources = img.parentElement.querySelectorAll('source');
+                for (var s = 0; s < sources.length; s++) {
+                  srcset = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
+                  if (srcset) break;
+                }
+              }
+              if (srcset) {
+                var firstSet = srcset.split(',')[0].trim().split(/\s+/)[0];
+                var fromSet = mtResolveUrl(firstSet);
+                if (fromSet && !mtIsPlaceholder(fromSet)) return fromSet;
+              }
             }
             return direct && !/\.(gif|svg)(\?|$)/i.test(direct) ? direct : '';
           }
@@ -368,7 +379,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               img.__mtQueued = false;
               img.style.opacity = '1';
             }, { once: true });
-            setTimeout(reveal, 600);
+            var revealMs = (window.__mtAutoConfig && window.__mtAutoConfig.revealDelayMs) || 600;
+            setTimeout(reveal, revealMs);
             img.src = url;
             img.__mtTranslated = true;
             img.__mtQueued = true;

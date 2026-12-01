@@ -69,7 +69,7 @@ class AppContainer(context: Context) {
     val imageStore = ImageStore(appContext)
     val projectStore = ProjectStore(appContext, imageStore)
     val fontStore = FontStore(appContext)
-    val measurer = AndroidTextMeasurer(appContext.assets).apply { setCustomTypeface(fontStore.loadTypeface()) }
+    val measurer = AndroidTextMeasurer(appContext.assets)
 
     val onnxAccelerator = OnnxAccelerator()
     val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
@@ -94,6 +94,10 @@ class AppContainer(context: Context) {
 
     init {
         appScope.launch {
+            val customTypeface = withContext(Dispatchers.IO) { fontStore.loadTypeface() }
+            if (customTypeface != null) measurer.setCustomTypeface(customTypeface)
+        }
+        appScope.launch {
             val file = colorizeModelStore.ensure() ?: return@launch
             colorizeModel = withContext(Dispatchers.IO) {
                 runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
@@ -106,7 +110,7 @@ class AppContainer(context: Context) {
                 latestSettings = settings
                 onnxAccelerator.mode = settings.accelerationMode
                 val file = settings.bundledFont.takeIf { it.isNotBlank() }
-                measurer.setBundledTypeface(
+                val typeface = withContext(Dispatchers.IO) {
                     file?.let {
                         runCatching {
                             android.graphics.Typeface.createFromAsset(
@@ -114,8 +118,9 @@ class AppContainer(context: Context) {
                                 "${com.manhwatranslate.core.layout.FontLibrary.ASSET_DIR}/$it",
                             )
                         }.getOrNull()
-                    },
-                )
+                    }
+                }
+                measurer.setBundledTypeface(typeface)
             }
         }
     }

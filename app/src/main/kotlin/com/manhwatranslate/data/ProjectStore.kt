@@ -3,10 +3,19 @@ package com.manhwatranslate.data
 import android.content.Context
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -54,9 +63,31 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     }
 
     private val indexFile: File by lazy { File(root, "index.json") }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val storeMutex = Mutex()
+    private val indexReady = CompletableDeferred<Unit>()
 
-    private val _pages = MutableStateFlow(loadIndex())
+    private val _pages = MutableStateFlow<List<SavedPage>>(emptyList())
     val pages: StateFlow<List<SavedPage>> = _pages.asStateFlow()
+
+    init {
+        ioScope.launch {
+            val loaded = loadIndex()
+            storeMutex.withLock {
+                if (_pages.value.isEmpty()) {
+                    _pages.value = loaded
+                } else {
+                    val existingIds = _pages.value.mapTo(HashSet()) { it.id }
+                    _pages.value = _pages.value + loaded.filterNot { it.id in existingIds }
+                }
+            }
+            indexReady.complete(Unit)
+        }
+    }
+
+    private suspend fun awaitIndexLoaded() {
+        if (!indexReady.isCompleted) indexReady.await()
+    }
 
     suspend fun save(
         source: com.manhwatranslate.core.image.ArgbImage,
@@ -94,15 +125,22 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
             skippedCount = skippedCount,
         )
 
-        imageStore.encodeJpeg(source, File(dir, page.fileNameSource), quality = 92)
-        imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned))
-        writeThumbnail(cleaned, File(dir, page.fileNameThumb))
-        writeRecord(page)
+        coroutineScope {
+            awaitAll(
+                async { imageStore.encodeJpeg(source, File(dir, page.fileNameSource), quality = 92) },
+                async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) },
+                async { writeThumbnail(cleaned, File(dir, page.fileNameThumb)) },
+                async { writeRecord(page) },
+            )
+        }
 
-        val updated = listOf(page) + _pages.value.filterNot { it.id == id }
-        persistIndex(updated)
-        _pages.value = updated
-        pruneOldPages(updated)
+        awaitIndexLoaded()
+        storeMutex.withLock {
+            val updated = listOf(page) + _pages.value.filterNot { it.id == id }
+            persistIndex(updated)
+            _pages.value = updated
+            pruneOldPages(updated)
+        }
         page
     }
 
@@ -113,12 +151,19 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     ) =
         withContext(Dispatchers.IO) {
             val dir = directoryOf(page.id)
-            imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned))
-            writeThumbnail(preview, File(dir, page.fileNameThumb))
-            writeRecord(page)
-            val updated = _pages.value.map { if (it.id == page.id) page else it }
-            persistIndex(updated)
-            _pages.value = updated
+            coroutineScope {
+                awaitAll(
+                    async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) },
+                    async { writeThumbnail(preview, File(dir, page.fileNameThumb)) },
+                    async { writeRecord(page) },
+                )
+            }
+            awaitIndexLoaded()
+            storeMutex.withLock {
+                val updated = _pages.value.map { if (it.id == page.id) page else it }
+                persistIndex(updated)
+                _pages.value = updated
+            }
         }
 
     fun load(id: String): SavedPage? = _pages.value.firstOrNull { it.id == id }
@@ -138,19 +183,25 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     fun thumbnailFile(page: SavedPage): File = File(directoryOf(page.id), page.fileNameThumb)
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        awaitIndexLoaded()
         directoryOf(id).deleteRecursively()
-        val updated = _pages.value.filterNot { it.id == id }
-        persistIndex(updated)
-        _pages.value = updated
+        storeMutex.withLock {
+            val updated = _pages.value.filterNot { it.id == id }
+            persistIndex(updated)
+            _pages.value = updated
+        }
     }
 
     suspend fun deleteGroup(groupId: String) = withContext(Dispatchers.IO) {
-        _pages.value.filter { it.groupId == groupId }.forEach { page ->
-            directoryOf(page.id).deleteRecursively()
+        awaitIndexLoaded()
+        storeMutex.withLock {
+            _pages.value.filter { it.groupId == groupId }.forEach { page ->
+                directoryOf(page.id).deleteRecursively()
+            }
+            val updated = _pages.value.filterNot { it.groupId == groupId }
+            persistIndex(updated)
+            _pages.value = updated
         }
-        val updated = _pages.value.filterNot { it.groupId == groupId }
-        persistIndex(updated)
-        _pages.value = updated
     }
 
     private fun directoryOf(id: String): File = File(root, id)

@@ -97,8 +97,10 @@ class HomeViewModel(
                 )
                 try {
                     val source = container.imageStore.import(uri, settings.maxPagePixels)
-                    val result = container.engine.processPage(source, settings) { progress ->
-                        updateProgress(progress.toProcessing(title, index, total))
+                    val result = withContext(Dispatchers.Default) {
+                        container.engine.processPage(source, settings) { progress ->
+                            updateProgress(progress.toProcessing(title, index, total))
+                        }
                     }
                     val page = container.projectStore.save(
                         source = source,
