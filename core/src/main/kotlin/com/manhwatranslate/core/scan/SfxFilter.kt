@@ -87,7 +87,8 @@ object SfxFilter {
         // dialogue even when the letters are large and the bubble is drawn on the artwork, which
         // is exactly what a spiky speech balloon looks like from the outside.
         val words = region.text.split(' ').count { word -> word.any { it.isLetter() } }
-        if (words >= 2 && letters >= 8) {
+        val hasSentenceCue = region.text.contains("...") || region.text.endsWith("?") || region.text.endsWith("!")
+        if ((words >= 2 && letters >= 8) || (words >= 2 && letters >= 5 && (hasSentenceCue || surround.dominantShare >= 0.42f))) {
             reasons += "câu thoại, không phải hiệu ứng"
             return SfxAnalysis(false, 0, reasons)
         }

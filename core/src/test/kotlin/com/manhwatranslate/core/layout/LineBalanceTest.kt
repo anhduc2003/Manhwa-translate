@@ -72,4 +72,15 @@ class LineBalanceTest {
         val second = engine.layout(text, box, LayoutStyle(maxTextSizePx = 27f, preferredLines = 3))
         assertEquals(first, second)
     }
+
+    @Test
+    fun `balanced multi-line wrap avoids a column of one-word interior stub lines`() {
+        val text = "Theo mô tả, đây về cơ bản là thôi miên mục tiêu."
+        val layout = engine.layout(text, RectI(0, 0, 260, 180), LayoutStyle(maxTextSizePx = 22f, preferredLines = 3))
+        assertTrue(layout.lines.size <= 3, "expected balanced 2-3 lines, got ${layout.lines}")
+        val interiorStubs = layout.lines.dropLast(1).count { line ->
+            line.trim().split(Regex("\\s+")).size <= 1
+        }
+        assertEquals(0, interiorStubs, "unexpected single-word interior lines in ${layout.lines}")
+    }
 }

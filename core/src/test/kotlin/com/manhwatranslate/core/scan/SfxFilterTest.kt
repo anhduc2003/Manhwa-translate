@@ -188,4 +188,26 @@ class SfxFilterTest {
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
         assertFalse(analysis.isSoundEffect, "UI label dropped as SFX: ${analysis.score} ${analysis.reasons}")
     }
+
+    @Test
+    fun `short two-word dialogue headline inside white bubble is kept as dialogue`() {
+        val image = ArgbImage.filled(1000, 800, Colors.opaque(255, 255, 255))
+        for (y in 200 until 450) {
+            for (x in 150 until 850) image.set(x, y, Colors.opaque(255, 255, 255))
+        }
+        val box = RectI(260, 290, 620, 355)
+        for (y in box.top until box.bottom) {
+            for (x in box.left until box.right) {
+                if ((x - box.left) % 24 < 12) image.set(x, y, Colors.opaque(16, 16, 16))
+            }
+        }
+        val region = TextRegion(
+            id = 7,
+            box = box,
+            lines = listOf(TextLine(box, "ARE YOU...")),
+            text = "ARE YOU...",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+        assertFalse(analysis.isSoundEffect, "short dialogue dropped as SFX: ${analysis.score} ${analysis.reasons}")
+    }
 }

@@ -89,7 +89,13 @@ object RegionMerger {
             listOf(a.text, b.text).filter { it.isNotBlank() }.joinToString(" ").trim()
         }
         val confidence = listOfNotNull(a.confidence, b.confidence).average().takeIf { !it.isNaN() }
-        val dominant = if (a.letterCount >= b.letterCount) a else b
+        val dominant = when {
+            a.rotationDegrees == 0f && b.rotationDegrees != 0f -> a
+            b.rotationDegrees == 0f && a.rotationDegrees != 0f -> b
+            a.letterCount >= b.letterCount -> a
+            else -> b
+        }
+        val rot = if (a.rotationDegrees != 0f && b.rotationDegrees != 0f) dominant.rotationDegrees else 0f
         return TextRegion(
             id = a.id,
             box = box,
@@ -97,9 +103,9 @@ object RegionMerger {
             text = text,
             script = if (a.script == com.manhwatranslate.core.model.SourceScript.AUTO) b.script else a.script,
             confidence = confidence?.toFloat(),
-            rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = dominant.uprightWidthPx,
-            uprightHeightPx = dominant.uprightHeightPx,
+            rotationDegrees = rot,
+            uprightWidthPx = if (rot != 0f) box.width else 0,
+            uprightHeightPx = if (rot != 0f) box.height else 0,
             originalTextColorArgb = dominant.originalTextColorArgb,
         )
     }

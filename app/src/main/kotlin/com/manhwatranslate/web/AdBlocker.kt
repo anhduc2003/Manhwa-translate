@@ -212,8 +212,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               var style = window.getComputedStyle(anchor);
               var rect = anchor.getBoundingClientRect();
               var transparent = style.opacity === '0' || style.visibility === 'hidden';
-              var offscreen = rect.left < -50 || rect.top < -50;
-              var overlay = rect.width > 120 && rect.height > 120 && rect.left <= 2 && rect.top <= 2;
+              var offscreen = rect.right < -500 || (rect.width < 10 && rect.height < 10 && anchor.querySelectorAll('img').length === 0);
+              var overlay = rect.width > 120 && rect.height > 120 && rect.left <= 2 && rect.top <= 2 && style.position === 'fixed';
               if ((transparent || offscreen) && anchor.querySelectorAll('img,div').length > 0) {
                 anchor.remove();
                 removed++;
@@ -262,26 +262,68 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           window.__mtReader = true;
           window.__mtImages = [];
 
+          function mtResolveUrl(raw) {
+            if (!raw) return '';
+            raw = String(raw).trim();
+            if (!raw || raw.indexOf('data:') === 0 || raw.indexOf('blob:') === 0) return '';
+            try {
+              var resolved = new URL(raw, window.location.href).href;
+              return resolved.indexOf('http') === 0 ? resolved : '';
+            } catch (e) {
+              return raw.indexOf('http') === 0 ? raw : '';
+            }
+          }
+
+          function mtIsPlaceholder(url) {
+            if (!url) return true;
+            if (/\.(gif|svg)(\?|$)/i.test(url)) return true;
+            return /(placeholder|loading|spinner|blank|spacer|lazy-load)/i.test(url);
+          }
+
+          function mtBestSrc(img) {
+            var direct = mtResolveUrl(img.currentSrc || img.src || '');
+            if (direct && !mtIsPlaceholder(direct)) return direct;
+            var attrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
+            for (var k = 0; k < attrs.length; k++) {
+              var candidate = mtResolveUrl(img.getAttribute(attrs[k]));
+              if (candidate && !mtIsPlaceholder(candidate)) return candidate;
+            }
+            var srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
+            if (!srcset && img.parentElement && img.parentElement.tagName === 'PICTURE') {
+              var sources = img.parentElement.querySelectorAll('source');
+              for (var s = 0; s < sources.length; s++) {
+                srcset = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
+                if (srcset) break;
+              }
+            }
+            if (srcset) {
+              var firstSet = srcset.split(',')[0].trim().split(/\s+/)[0];
+              var fromSet = mtResolveUrl(firstSet);
+              if (fromSet && !mtIsPlaceholder(fromSet)) return fromSet;
+            }
+            return direct && !/\.(gif|svg)(\?|$)/i.test(direct) ? direct : '';
+          }
+
           /**
-           * A chapter page is a tall strip of artwork; the site's logo, its ad banners and the
-           * reaction GIFs in the comments are not. Queuing those cost a download, a decode and a
-           * full OCR pass each, and replacing an animated GIF with one still frame looked broken.
+           * A chapter page is a strip of artwork; the site's logo, flat ad banners and the
+           * reaction GIFs in the comments are not. Wide first/intro panels (e.g. 800x550) on
+           * narrow phone viewports are still real chapter pages and must never be skipped.
            */
           function mtWorthTranslating(img, src) {
-            if (/\.gif(\?|$)/i.test(src)) return false;
+            if (/\.(gif|svg)(\?|$)/i.test(src)) return false;
             if (img.complete && img.naturalWidth === 0) return false;
             var rect = img.getBoundingClientRect();
-            if (rect.width < 150 && rect.height < 150) return false;
+            if (rect.width > 0 && rect.height > 0 && rect.width < 150 && rect.height < 150) return false;
             var nw = img.naturalWidth || 0;
             var nh = img.naturalHeight || 0;
             if (nw > 0 && nh > 0) {
-              // Covers, comment pictures and ad slots are small boxes; a page is a tall one.
-              if (rect.width * rect.height < 120000) return false;
-              if (nw >= nh * 1.2 && nh <= 700) return false;
+              if (nw < 240 || nh < 180) return false;
+              if (nw >= nh * 2.6 && nh <= 280) return false;
+              if (rect.width > 0 && rect.height > 0 && rect.width * rect.height < 55000) return false;
               return true;
             }
-            // Not loaded yet: a lazy page still has its full-width box, a thumbnail does not.
-            return rect.width >= 250;
+            // Not loaded yet: a lazy chapter page still spans the column width.
+            return rect.width >= 220;
           }
 
           window.__mtScan = function () {
@@ -290,17 +332,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (img.__mtTranslated || img.__mtQueued) continue;
-              var src = img.currentSrc || img.src || '';
-              if (src.indexOf('data:') === 0 || src.indexOf('blob:') === 0) src = '';
-              if (!src) {
-                var lazy = img.getAttribute('data-src') ||
-                  img.getAttribute('data-original') ||
-                  img.getAttribute('data-lazy-src') ||
-                  img.getAttribute('data-url');
-                if (lazy && lazy.indexOf('http') === 0) src = lazy;
-              }
+              var src = mtBestSrc(img);
               if (!src) continue;
-              if (/\.svg(\?|$)/i.test(src)) continue;
               if (!mtWorthTranslating(img, src)) continue;
               var box = img.getBoundingClientRect();
               found.push({
@@ -320,21 +353,32 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             if (img.__mtOriginal === undefined) img.__mtOriginal = img.currentSrc || img.src;
             img.removeAttribute('srcset');
             img.removeAttribute('sizes');
+            img.removeAttribute('loading');
             img.removeAttribute('data-src');
+            img.removeAttribute('data-srcset');
             img.removeAttribute('data-original');
             img.removeAttribute('data-lazy-src');
             img.removeAttribute('data-url');
-            img.style.transition = 'opacity .25s ease';
-            img.style.opacity = '0.35';
-            img.addEventListener('load', function () { img.style.opacity = '1'; }, { once: true });
+            img.removeAttribute('data-cfsrc');
+            img.style.transition = 'opacity .2s ease';
+            img.style.opacity = '0.65';
+            var revealed = false;
+            var reveal = function () {
+              if (revealed) return;
+              revealed = true;
+              img.style.opacity = '1';
+            };
+            img.addEventListener('load', reveal, { once: true });
             // A page whose bytes are gone must not leave a broken or half-faded frame: put the
             // site's own image back and let the next press try again.
             img.addEventListener('error', function () {
+              revealed = true;
               if (img.__mtOriginal) img.src = img.__mtOriginal;
               img.__mtTranslated = false;
               img.__mtQueued = false;
               img.style.opacity = '1';
             }, { once: true });
+            setTimeout(reveal, 600);
             img.src = url;
             img.__mtTranslated = true;
             return true;

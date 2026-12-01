@@ -101,7 +101,7 @@ data class PipelineOptions(
  * How much larger than the measured original a translation may be drawn. A little room keeps a
  * short translation from looking squeezed, while still letting a whisper stay a whisper.
  */
-private const val ORIGINAL_SIZE_ALLOWANCE = 1.15f
+private const val ORIGINAL_SIZE_ALLOWANCE = 1.24f
 
 private const val LOW_CONFIDENCE = 0.7f
 private const val REREAD_MIN_PADDING = 8
@@ -111,7 +111,7 @@ private const val REREAD_MIN_PADDING = 8
  * lettering end up the same size, but a whisper or a shout keeps its own scale.
  */
 private const val PAGE_SIZE_PULL_MIN = 0.9f
-private const val PAGE_SIZE_PULL_MAX = 1.1f
+private const val PAGE_SIZE_PULL_MAX = 1.22f
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -157,7 +157,7 @@ class TranslationPipeline(
     private var activeRecognizer: TileRecognizer = recognizer
     private var pageScript: SourceScript? = null
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
-        linePadding = 5,
+        linePadding = 6,
         globalTolerance = 26f,
         inkAffinity = 1.15f,
         closingRadius = 2,
@@ -816,7 +816,7 @@ class TranslationPipeline(
                     other.letterCount <= 2 &&
                     region.lines.size <= 1 &&
                     region.uprightWidthPx >= other.box.width * 2 &&
-                    region.letterCount >= maxOf(4, other.letterCount * 3)
+                    region.letterCount >= maxOf(6, other.letterCount * 4)
                 val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
                     region.letterCount > other.letterCount
                 if (replaceLevelFragment || fullerSameOrientation) {
@@ -1155,7 +1155,7 @@ class TranslationPipeline(
      * artwork backgrounds are skipped so non-letter details do not trigger an aggressive wipe.
      */
     private fun residualInkRatio(image: ArgbImage, mask: TextMask): Float {
-        if (mask.surfaceError > 14f || mask.backgroundContrast > 12f) return 0f
+        if (mask.surfaceError > 18f || mask.backgroundContrast > 18f) return 0f
         val surface = mask.surface
         val roi = mask.roiMask
         var total = 0
@@ -1163,12 +1163,12 @@ class TranslationPipeline(
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
                 val idx = y * mask.width + x
-                if (roi != null && roi[idx].toInt() == 0) continue
+                if (roi != null && roi[idx].toInt() == 0 && !nearRoiBorder(roi, x, y, mask.width, mask.height)) continue
                 val pixel = image.get(mask.left + x, mask.top + y)
                 val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
                 total++
                 val paperDistance = Colors.distance(pixel, paper)
-                if (paperDistance <= 64f) continue
+                if (paperDistance <= 56f) continue
                 val matchesPrimary = Colors.distance(pixel, mask.inkArgb) < paperDistance ||
                     Colors.isOnColorAxis(pixel, paper, mask.inkArgb, residualLimit = 56f, minBlend = 0.35f)
                 val matchesSecondary = mask.secondaryInkArgb != 0 && (
@@ -1180,6 +1180,20 @@ class TranslationPipeline(
         }
         if (total == 0) return 0f
         return leftover.toFloat() / total.toFloat()
+    }
+
+    private fun nearRoiBorder(roi: ByteArray, x: Int, y: Int, width: Int, height: Int): Boolean {
+        val x0 = maxOf(0, x - 2)
+        val x1 = minOf(width - 1, x + 2)
+        val y0 = maxOf(0, y - 2)
+        val y1 = minOf(height - 1, y + 2)
+        for (ny in y0..y1) {
+            val row = ny * width
+            for (nx in x0..x1) {
+                if (roi[row + nx].toInt() != 0) return true
+            }
+        }
+        return false
     }
 
     /** Lettering measured off the artwork: face, size, and how its outline and shadow were drawn. */

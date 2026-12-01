@@ -132,6 +132,7 @@ class WebReaderViewModel(
     }
 
     fun onLoadStarted() {
+        bridge.clear()
         _state.value = _state.value.copy(
             loading = true,
             progress = 0,

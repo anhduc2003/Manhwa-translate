@@ -254,12 +254,38 @@ object BubbleLayoutAnalyzer {
         val semiX = across[(across.size * FIT_QUANTILE).toInt().coerceAtMost(across.lastIndex)] / QUANTILE_COS
         val semiY = down[(down.size * FIT_QUANTILE).toInt().coerceAtMost(down.lastIndex)] / QUANTILE_COS
         if (semiX < 4f || semiY < 4f) return null
+
+        // Detect rectangular narration/caption boxes whose corners extend past an inscribed ellipse
+        // so we preserve full line width near top and bottom instead of clipping corners.
+        var diagCount = 0
+        var rectDiagCount = 0
+        for (index in found) {
+            val theta = angle(index)
+            val absCos = abs(cos(theta)).toFloat()
+            val absSin = abs(sin(theta)).toFloat()
+            if (absCos < 0.35f || absSin < 0.35f) continue
+            diagCount++
+            val ellipseDist = (1.0 / kotlin.math.sqrt(
+                (absCos / semiX).let { it * it } + (absSin / semiY).let { it * it },
+            )).toFloat()
+            if (walls[index] > ellipseDist * 1.14f) rectDiagCount++
+        }
+        val isRectangular = diagCount >= 4 && rectDiagCount * 2 >= diagCount
+        val rectHalfX = if (isRectangular) across[(across.size * 0.85).toInt().coerceAtMost(across.lastIndex)] else semiX
+        val rectHalfY = if (isRectangular) down[(down.size * 0.85).toInt().coerceAtMost(down.lastIndex)] else semiY
+
         val radius = FloatArray(RAY_COUNT)
         for (index in 0 until RAY_COUNT) {
             val theta = angle(index)
-            val expected = (1.0 / kotlin.math.sqrt(
-                (cos(theta) / semiX).let { it * it } + (sin(theta) / semiY).let { it * it },
-            )).toFloat()
+            val expected = if (isRectangular) {
+                val c = abs(cos(theta)).toFloat().coerceAtLeast(1e-4f)
+                val s = abs(sin(theta)).toFloat().coerceAtLeast(1e-4f)
+                min(rectHalfX / c, rectHalfY / s)
+            } else {
+                (1.0 / kotlin.math.sqrt(
+                    (cos(theta) / semiX).let { it * it } + (sin(theta) / semiY).let { it * it },
+                )).toFloat()
+            }
             if (expected <= 0f) return null
             val measured = walls[index]
             radius[index] = if (measured > 0f) min(measured, expected * FIT_CAP) else expected

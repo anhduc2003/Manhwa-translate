@@ -110,17 +110,24 @@ object RegionGrouper {
         maxOf(first.bottom, second.bottom) - minOf(first.top, second.top)
 
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
+        val unionBox = first.box.union(second.box)
         val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
-        val dominant = if (first.box.height >= second.box.height) first else second
+        val dominant = when {
+            first.rotationDegrees == 0f && second.rotationDegrees != 0f -> first
+            second.rotationDegrees == 0f && first.rotationDegrees != 0f -> second
+            first.box.height >= second.box.height -> first
+            else -> second
+        }
+        val rot = if (first.rotationDegrees != 0f && second.rotationDegrees != 0f) dominant.rotationDegrees else 0f
         return first.copy(
-            box = first.box.union(second.box),
+            box = unionBox,
             lines = lines,
             text = listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" "),
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
             font = dominant.font,
-            rotationDegrees = dominant.rotationDegrees,
-            uprightWidthPx = if (dominant.rotationDegrees != 0f) dominant.uprightWidthPx else 0,
-            uprightHeightPx = if (dominant.rotationDegrees != 0f) dominant.uprightHeightPx else 0,
+            rotationDegrees = rot,
+            uprightWidthPx = if (rot != 0f) unionBox.width else 0,
+            uprightHeightPx = if (rot != 0f) unionBox.height else 0,
         )
     }
 }

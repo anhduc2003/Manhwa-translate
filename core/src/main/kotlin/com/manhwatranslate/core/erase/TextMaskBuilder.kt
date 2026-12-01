@@ -128,7 +128,7 @@ class TextMaskBuilder(
         val pixels = crop.pixels
 
         val roi = buildRoi(region, bounds, width, height, options.linePadding)
-        val paper = estimatePaperColor(image, pixels, roi, width, height, context, medianLineHeight(region))
+        val paper = estimatePaperColor(image, pixels, roi, width, height, bounds, context, region, medianLineHeight(region))
         val inks = estimateInkColors(pixels, roi, width, height, paper, options.globalTolerance)
         val primaryInk = inks.primary
         val secondaryInk = inks.secondary
@@ -152,6 +152,10 @@ class TextMaskBuilder(
         val splitError = if (hasSecondaryBackgroundInCollar(pixels, roi, paper)) 40f else 0f
         val surfaceError = maxOf(surface?.fitError ?: 0f, splitError)
         val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region))
+        val segmentLineHeight = maxOf(
+            medianLineHeight(region),
+            ((region.lineBoxes.maxOfOrNull { it.height } ?: 0) * 0.75f).toInt(),
+        )
         val segmented = segmenter.segment(
             pixels = pixels,
             width = width,
@@ -161,7 +165,7 @@ class TextMaskBuilder(
             paper = paper,
             surface = surface,
             texture = texture,
-            lineHeight = medianLineHeight(region).toFloat(),
+            lineHeight = segmentLineHeight.toFloat(),
             primaryInk = primaryInk,
             secondaryInk = secondaryInk,
             // One ink measured on the page and a collar the flat colour explains: clustering the
@@ -668,8 +672,10 @@ class TextMaskBuilder(
         linePadding: Int,
     ): ByteArray {
         val roi = ByteArray(width * height)
+        var anySet = false
         // Rotated regions carry an axis-aligned box whose corners reach onto the bubble outline;
-        // masking against the oriented upright rectangle keeps those corners out of the erase ROI.
+        // masking against the oriented upright rectangle keeps those corners out of the erase ROI,
+        // while also unioning any explicit line boxes so grouped multi-line text is never clipped out.
         if (region.rotationDegrees != 0f && region.uprightWidthPx > 0 && region.uprightHeightPx > 0) {
             val radians = Math.toRadians(region.rotationDegrees.toDouble())
             val cos = kotlin.math.cos(radians)
@@ -687,14 +693,17 @@ class TextMaskBuilder(
                     val localY = -sin * px + cos * py
                     if (kotlin.math.abs(localX) <= halfW && kotlin.math.abs(localY) <= halfH) {
                         roi[rowOffset + x] = 1
+                        anySet = true
                     }
                 }
             }
-            if (roiHasArea(roi)) return roi
+            if (anySet && (region.lineBoxes.size <= 1 || region.lineBoxes.any { it.area * 1.0f >= region.box.area * 0.85f })) {
+                return roi
+            }
         }
         val lineRects = region.lineBoxes
         if (lineRects.isEmpty()) {
-            java.util.Arrays.fill(roi, 1)
+            if (!anySet) java.util.Arrays.fill(roi, 1)
             return roi
         }
         for (line in lineRects) {
@@ -705,10 +714,13 @@ class TextMaskBuilder(
                 ?: continue
             for (y in rect.top until rect.bottom) {
                 val offset = y * width
-                for (x in rect.left until rect.right) roi[offset + x] = 1
+                for (x in rect.left until rect.right) {
+                    roi[offset + x] = 1
+                    anySet = true
+                }
             }
         }
-        if (!roiHasArea(roi)) java.util.Arrays.fill(roi, 1)
+        if (!anySet) java.util.Arrays.fill(roi, 1)
         return roi
     }
 
@@ -789,7 +801,9 @@ class TextMaskBuilder(
         roi: ByteArray,
         width: Int,
         height: Int,
+        bounds: RectI,
         contextRect: RectI,
+        region: TextRegion,
         lineHeight: Int,
     ): Int {
         // The paper the letters sit on is the colour in the collar right around them: a bubble
@@ -797,16 +811,45 @@ class TextMaskBuilder(
         // rejected when it reads as the lettering's own colour, which happens when the lines fill
         // the crop and there is no collar at all; then the outer ring is the better sample.
         val lineColour = dominantColourInside(cropPixels, roi)
-        var radius = maxOf(4, lineHeight / 2)
+        var radius = maxOf(4, lineHeight / 3)
         repeat(3) {
             val collar = dominantCollarColor(cropPixels, nearCollar(roi, width, height, radius))
             if (collar != null && collar.second >= 48 && collar.third >= 0.30f) {
-                if (lineColour == null || Colors.distance(collar.first, lineColour) > 40f) return collar.first
+                val acceptCloseCollar = lineColour == null ||
+                    Colors.distance(collar.first, lineColour) > 40f ||
+                    (collar.third >= 0.58f && hasContrastingInkInLines(cropPixels, width, height, bounds, region, collar.first))
+                if (acceptCloseCollar) {
+                    return collar.first
+                }
                 return dominantRingColor(image, contextRect)
             }
             radius *= 2
         }
         return dominantRingColor(image, contextRect)
+    }
+
+    private fun hasContrastingInkInLines(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        bounds: RectI,
+        region: TextRegion,
+        paper: Int,
+    ): Boolean {
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        var total = 0
+        var contrasting = 0
+        for (line in boxes) {
+            val rect = line.intersection(bounds)?.translated(-bounds.left, -bounds.top) ?: continue
+            for (y in rect.top until rect.bottom) {
+                val row = y * width
+                for (x in rect.left until rect.right) {
+                    total++
+                    if (Colors.distance(pixels[row + x], paper) > 48f) contrasting++
+                }
+            }
+        }
+        return total > 0 && contrasting * 10 >= total
     }
 
     private fun dominantColourInside(pixels: IntArray, roi: ByteArray): Int? {

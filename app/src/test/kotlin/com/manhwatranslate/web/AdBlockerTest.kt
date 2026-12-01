@@ -69,4 +69,14 @@ class AdBlockerTest {
         assertTrue(AdBlocker.SOURCES.size >= 4)
         assertTrue(AdBlocker.SOURCES.all { it.label.isNotBlank() && it.id.isNotBlank() })
     }
+
+    @Test
+    fun `reader scripts do not discard wide first pages or scrolled containers`() {
+        val cleaner = AdBlocker { null }.pageScript
+        val bridge = AdBlocker { null }.imageBridgeScript
+        assertFalse(cleaner.contains("rect.top < -50"), "scrolling past page 1 must not remove containers")
+        assertFalse(bridge.contains("nh <= 700"), "wide short intro panels must not be dropped")
+        assertTrue(bridge.contains("mtBestSrc"), "lazy/srcset/placeholder fallback should resolve page URLs")
+        assertTrue(bridge.contains("removeAttribute('loading')"), "applied translated images should load eagerly")
+    }
 }

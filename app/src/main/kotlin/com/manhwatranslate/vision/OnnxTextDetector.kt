@@ -57,15 +57,15 @@ class OnnxTextDetector(
 
         synchronized(lock) {
             comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
-            ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
-
             comicDetSession?.let { session ->
                 proposals += detectComicDetector(session, image)
             }
-            ctdSegSession?.let { session ->
-                proposals += detectCtdSeg(session, image)
+            if (comicDetSession == null || proposals.isEmpty()) {
+                ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
+                ctdSegSession?.let { session ->
+                    proposals += detectCtdSeg(session, image)
+                }
             }
-
             if (comicDetSession == null && ctdSegSession == null) {
                 textNetSession = openAssetSession(textNetSession, TEXTNET_ASSET, "Detection (TextNet)")
                 textNetSession?.let { session ->

@@ -138,6 +138,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         const val LINE_COST = 0.08f
         const val LAST_LINE_WEIGHT = 0.55f
         const val WIDOW_PENALTY = 0.45f
+        const val INTERIOR_STUB_PENALTY = 0.65f
         const val ORPHAN_PENALTY = 0.6f
         const val SHORT_LAST_PENALTY = 0.35f
         const val HYPHEN_PENALTY = 1.2f
@@ -205,8 +206,24 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             return out
         }
 
-        fun score(lines: Int, size: Float): Float =
-            ((ideal - size) / ideal).coerceAtLeast(0f) + SHAPE_WEIGHT * kotlin.math.abs(lines - targetLines)
+        fun balancePenalty(solution: Solution): Float {
+            if (solution.lines.size <= 1) return 0f
+            var penalty = 0f
+            for (i in solution.lines.indices) {
+                val spanW = solution.spans.getOrNull(i)?.width ?: continue
+                if (spanW <= 1f) continue
+                val ratio = (solution.lines[i].width / spanW).coerceIn(0f, 1f)
+                val isLast = i == solution.lines.lastIndex
+                if (!isLast && ratio < 0.36f) penalty += 0.45f
+                else if (isLast && ratio < 0.28f) penalty += 0.25f
+            }
+            return penalty
+        }
+
+        fun score(lines: Int, solution: Solution): Float =
+            ((ideal - solution.size) / ideal).coerceAtLeast(0f) +
+                SHAPE_WEIGHT * kotlin.math.abs(lines - targetLines) +
+                balancePenalty(solution)
 
         // A word cut across two lines reads as a typo, so a smaller size that keeps every word
         // whole wins over a larger one that has to break one.
@@ -219,7 +236,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             val close = candidates.filterValues { it.size >= ideal * SHAPE_MATCH_SCALE }
             val ranked = if (close.isNotEmpty()) close else candidates
             val shaped = ranked.entries.minWith(
-                compareBy({ score(it.key, it.value.size) }, { it.value.size }),
+                compareBy({ score(it.key, it.value) }, { it.value.size }),
             ).value
             // A block that cannot hold the original's line count is already set smaller than the
             // lettering around it. When breaking it further buys a quarter more size, that is the
@@ -748,6 +765,8 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             cost += LINE_COST
             val piecesInLine = end - start
             if (last && line > 1 && piecesInLine == 1) cost += WIDOW_PENALTY
+            if (!last && line > 1 && piecesInLine == 1 && lineWidth < spanWidth * 0.55f) cost += INTERIOR_STUB_PENALTY
+            if (!last && lineWidth < spanWidth * 0.35f) cost += 0.35f
             if (last && line > 1 && lineWidth < spanWidth * 0.45f) cost += SHORT_LAST_PENALTY
             if (piecesInLine == 1 && pieces[start].text.length == 1) cost += ORPHAN_PENALTY
             if (insertedHyphenAfter(end - 1)) cost += HYPHEN_PENALTY

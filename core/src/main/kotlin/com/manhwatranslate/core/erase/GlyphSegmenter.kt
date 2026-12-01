@@ -287,15 +287,15 @@ class GlyphSegmenter(private val options: Options = Options()) {
             val area = componentArea[id]
             if (area <= 0) continue
             if (componentSeeds[id] <= 0) continue
-            if (area > areaCap) continue
+            val roiShare = insideRoi(id, labels, roi, width)
+            if (area > areaCap && roiShare < 0.55f) continue
+            if (area > areaCap * 2) continue
             val boxHeight = componentBottom[id] - componentTop[id] + 1
             val boxWidth = componentRight[id] - componentLeft[id] + 1
             // Lettering whose lines touch merges into one tall component, so height alone cannot
             // disqualify it. What is not lettering is a blob that is both far larger than a glyph
             // in every direction and mostly outside the detected lines: a drawing, a border, a tail.
-            if (boxHeight > glyphHeight * 2f && boxWidth > glyphWidth * 2f &&
-                insideRoi(id, labels, roi, width) < 0.35f
-            ) {
+            if (boxHeight > glyphHeight * 2f && boxWidth > glyphWidth * 2f && roiShare < 0.35f) {
                 continue
             }
             // A container wall: a thin stroke far longer than a glyph that crosses each row once,

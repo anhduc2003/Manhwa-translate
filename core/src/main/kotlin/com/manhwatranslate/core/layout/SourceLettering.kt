@@ -37,18 +37,18 @@ object SourceLetteringEstimator {
     private const val MAX_MEASURED_OUTLINE = 0.12f
 
     /** Below this the angle is measurement noise on level lettering, not a slant. */
-    const val MIN_LINE_ANGLE_DEGREES = 2.5f
+    const val MIN_LINE_ANGLE_DEGREES = 5.0f
 
     /** How far the two edges of a line's strokes may disagree before the angle is disbelieved. */
     private const val MAX_EDGE_DISAGREEMENT_DEGREES = 3f
     private const val MAX_LINE_ANGLE_DEGREES = 15f
 
     /** Minimum vertical climb/drop across a line before a tilt is accepted as real geometry. */
-    private const val MIN_LINE_RISE_PX = 5f
-    private const val MIN_LINE_RISE_HEIGHT_SHARE = 0.22f
+    private const val MIN_LINE_RISE_PX = 8f
+    private const val MIN_LINE_RISE_HEIGHT_SHARE = 0.25f
 
     /** Minimum share of vertical variance a real tilt must explain, vs glyph-shape scatter. */
-    private const val MIN_LINE_R_SQUARED = 0.65f
+    private const val MIN_LINE_R_SQUARED = 0.78f
     private const val MIN_LINE_SPAN_SHARE = 0.45f
 
     /**
@@ -92,13 +92,20 @@ object SourceLetteringEstimator {
         val block = region.rotationDegrees
         val angles = region.lines.map { lineAngle(mask, lineAnchor(region, it.box)) }
         if (block == 0f) {
-            return angles.map { angle ->
+            val mapped = angles.map { angle ->
                 if (angle == null || abs(angle) < MIN_LINE_ANGLE_DEGREES) {
                     0f
                 } else {
                     angle.coerceIn(-MAX_LINE_ANGLE_DEGREES, MAX_LINE_ANGLE_DEGREES)
                 }
             }
+            if (mapped.size >= 2) {
+                val nonZero = mapped.filter { it != 0f }
+                if (nonZero.size == 1 && abs(nonZero.first()) < 8f) {
+                    return List(mapped.size) { 0f }
+                }
+            }
+            return mapped
         }
         if (angles.all { it == null }) return emptyList()
         return angles.map { angle ->

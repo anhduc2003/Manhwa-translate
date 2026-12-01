@@ -7,7 +7,6 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.ImagePlan
 import com.manhwatranslate.core.image.planImage
 import com.manhwatranslate.core.model.PageProcessingResult
-import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.translate.isRealTranslation
@@ -26,7 +25,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -73,25 +71,21 @@ class WebImageBridge(
          * one to three megabytes each, so this holds a chapter or two without pinning an unbounded
          * amount of the heap a phone also needs for the page itself.
          */
-        private const val MAX_CACHED_BYTES = 48L * 1024 * 1024
+        private const val MAX_CACHED_BYTES = 96L * 1024 * 1024
         /**
-         * A page is decoded to at most this many pixels. The pipeline needs three page-sized
-         * buffers plus a bitmap, so a single oversized page is processed alone (the pixel budget
-         * below keeps the rest of the chapter waiting); raising this keeps the site's original
-         * resolution on the strips a chapter is built from instead of sampling them down.
+         * A page is decoded to at most this many pixels. Keeping up to ~10 MP preserves small
+         * dialogue clarity on tall strips while avoiding needless 12 MP buffer bloat.
          */
-        private const val MAX_IMAGE_PIXELS = 12_000_000
+        private const val MAX_IMAGE_PIXELS = 10_000_000
 
         /**
-         * Megapixel buffers the pipeline may hold at once. A page holds three buffers while it is
-         * read and erased, and two while it waits for the translation, so a 16 MP budget of pages
-         * is 48 units; a page that is only waiting on the network leaves room for the next strip
-         * to be read.
+         * Megapixel buffers the pipeline may hold at once. Allowing 72 units lets two strips run
+         * OCR/erasing concurrently while waiting strips only hold 1 buffer during network API calls.
          */
-        private const val PIXEL_BUDGET_UNITS = 48
+        private const val PIXEL_BUDGET_UNITS = 72
         private const val READING_BUFFERS = 3
-        private const val WAITING_BUFFERS = 2
-        private const val MAX_DOWNLOADS = 4
+        private const val WAITING_BUFFERS = 1
+        private const val MAX_DOWNLOADS = 6
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -120,13 +114,19 @@ class WebImageBridge(
     private val startedAt = AtomicLong(0)
     private val detectNanos = AtomicLong(0)
     private val translateNanos = AtomicLong(0)
-    private val refineFailureShown = AtomicBoolean(false)
+    private val sessionGeneration = AtomicLong(0)
+
+    @Volatile
+    private var chapterScript: com.manhwatranslate.core.model.SourceScript? = null
 
     @Volatile
     private var pageUrl: String = ""
 
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
+        if (url != pageUrl) {
+            chapterScript = null
+        }
         pageUrl = url
     }
 
@@ -170,18 +170,19 @@ class WebImageBridge(
             translateNanos.set(0)
             warnings.clear()
             reports.clear()
-            refineFailureShown.set(false)
         }
+        val gen = sessionGeneration.get()
         pending.addAndGet(images.size)
         onProgress(completed.get(), pending.get())
-        images.forEach(::queue)
+        images.forEach { queue(it, gen) }
     }
 
-    private fun queue(image: PageImage) {
+    private fun queue(image: PageImage, generation: Long) {
         scope.launch {
-            var refine: (suspend () -> Unit)? = null
             try {
+                if (sessionGeneration.get() != generation) return@launch
                 val fetched = download(image.src)
+                if (sessionGeneration.get() != generation) return@launch
                 val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
                 val budget = minOf(settingsProvider().maxPagePixels, MAX_IMAGE_PIXELS)
                 val plan = plan(bytes, budget)
@@ -191,37 +192,29 @@ class WebImageBridge(
                 val megapixels = (plan.pixels + 999_999) / 1_000_000
                 var held = pixelBudget.acquire(megapixels * READING_BUFFERS)
                 try {
+                    if (sessionGeneration.get() != generation) return@launch
                     val page = decode(bytes, plan)
                         ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
-                    val settings = settingsProvider()
+                    val rawSettings = settingsProvider()
+                    val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
+                    val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
                     val clock = StageClock()
-                    val fast = settings.onDeviceFirst()
                     val releaseReadingBuffers: suspend () -> Unit = {
                         val keep = minOf(held, megapixels * WAITING_BUFFERS)
                         pixelBudget.release(held - keep)
                         held = keep
                     }
-                    val result = try {
-                        withContext(Dispatchers.Default) {
-                            engine.processPage(
-                                page,
-                                fast,
-                                onTranslating = releaseReadingBuffers,
-                                onProgress = { progress -> clock.onProgress(progress) },
-                            )
-                        }
-                    } catch (error: Throwable) {
-                        if (error is kotlinx.coroutines.CancellationException) throw error
-                        if (fast === settings) throw error
-                        withContext(Dispatchers.Default) {
-                            engine.processPage(
-                                page,
-                                settings,
-                                onTranslating = releaseReadingBuffers,
-                                onProgress = { progress -> clock.onProgress(progress) },
-                            )
-                        }
+                    // Translate directly with the user's selected provider (API AI, local, or free)
+                    // in a single pass rather than running ML Kit locally first and overwriting it.
+                    val result = withContext(Dispatchers.Default) {
+                        engine.processPage(
+                            page,
+                            effectiveSettings,
+                            onTranslating = releaseReadingBuffers,
+                            onProgress = { progress -> clock.onProgress(progress) },
+                        )
                     }
+                    if (sessionGeneration.get() != generation) return@launch
                     clock.finish()
                     result.warnings.forEach { warnings.add(it) }
                     android.util.Log.d(
@@ -232,73 +225,37 @@ class WebImageBridge(
                     )
                     detectNanos.addAndGet(clock.deviceNanos)
                     translateNanos.addAndGet(clock.translateNanos)
+                    if (rawSettings.sourceScript.isAuto && chapterScript == null) {
+                        val scripts = result.regions.map { it.script }.filter { !it.isAuto }
+                        if (scripts.size >= 3 && scripts.distinct().size == 1) {
+                            chapterScript = scripts.first()
+                        }
+                    }
                     val translated = result.translations.count { it.isRealTranslation() }
                     describe(image, result)
                     // A page with nothing translated is left exactly as the site served it: erasing
                     // the lettering and drawing the Korean back is what made pages look untouched.
                     if (translated > 0) publish(image.index, result.image)
-                    // Only a page drawn by the on-device model is worth a second pass: when the
-                    // chosen backend already ran, refining would translate the same strip twice
-                    // and draw it twice for the same text.
-                    if (fast !== settings && result.regions.isNotEmpty()) {
-                        refine = { refinePage(image, result, settings) }
-                    }
                 } finally {
                     pixelBudget.release(held)
                 }
             } catch (error: OutOfMemoryError) {
+                if (sessionGeneration.get() != generation) return@launch
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
                 onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
             } catch (error: Exception) {
+                if (sessionGeneration.get() != generation) return@launch
                 val reason = error.message ?: "lỗi dịch ảnh"
                 android.util.Log.d("WebImageBridge", "lỗi ảnh ${image.index}: ${image.src} — $reason")
                 reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
                 onFailed(image.index, reason)
             } finally {
-                val done = completed.incrementAndGet()
-                onProgress(done, pending.get())
-                if (done >= pending.get()) onFinished(report())
-            }
-            // The cloud pass runs outside the pixel gate: the page is already readable, and the
-            // slower model must not hold a slot the next page needs.
-            runCatching { refine?.invoke() }
-        }
-    }
-
-    /**
-     * Replaces an on-device translation with the backend the reader picked. A pass that yields no
-     * new translation leaves the page it already published alone, and a failure is reported
-     * instead of silently keeping the weaker page.
-     */
-    private suspend fun refinePage(
-        image: PageImage,
-        result: PageProcessingResult,
-        settings: AppSettings,
-    ) {
-        val started = System.currentTimeMillis()
-        try {
-            val better = engine.refineTranslation(result, settings)
-            val before = result.translations.associate { it.regionId to it.translatedText }
-            val changed = better.translations.any { before[it.regionId] != it.translatedText }
-            when {
-                changed -> {
-                    reports.remove(image.index)
-                    publish(image.index, better.image)
+                if (sessionGeneration.get() == generation) {
+                    val done = completed.incrementAndGet()
+                    onProgress(done, pending.get())
+                    if (done >= pending.get()) onFinished(report())
                 }
-                better.translations.none { it.isRealTranslation() } -> reports[image.index] =
-                    "máy chủ dịch không trả về bản dịch nào, giữ ảnh gốc của trang"
             }
-        } catch (error: Throwable) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            val reason = error.message ?: error.javaClass.simpleName
-            android.util.Log.d("WebImageBridge", "dịch lại ảnh ${image.index} lỗi: $reason")
-            reports[image.index] = "bản dịch API lỗi, giữ bản dịch trên máy: $reason"
-            if (refineFailureShown.compareAndSet(false, true)) {
-                warnings.add("Bản dịch API lỗi ($reason), trang giữ bản dịch trên máy")
-                onFinished(report())
-            }
-        } finally {
-            translateNanos.addAndGet(System.currentTimeMillis() - started)
         }
     }
 
@@ -318,31 +275,6 @@ class WebImageBridge(
         cache[token] = jpeg
         remember(token)
         withContext(Dispatchers.Main) { onTranslated(index, token) }
-    }
-
-    /**
-     * Reads and draws the page with the on-device model first, so a page becomes readable in a
-     * second or two instead of waiting a cloud round trip; a configured cloud backend then
-     * replaces it with the better translation.
-     *
-     * The keyless sources answer a whole page in one round trip, so they are faster than that
-     * two-pass dance — and passing through them once means each strip is drawn once instead of
-     * flipping to the on-device text and flipping again a moment later.
-     */
-    private fun AppSettings.onDeviceFirst(): AppSettings = when (provider) {
-        // Everything that already runs on the device (ML Kit, ONNX NMT, local GGUF) and the
-        // keyless sources that answer a whole page in one round trip translate in a single pass:
-        // running the on-device model first and then refining would OCR and draw the same strip
-        // twice. Only a genuinely remote cloud backend is worth the two-pass dance.
-        TranslationProviderType.ON_DEVICE,
-        TranslationProviderType.ONNX_NMT,
-        TranslationProviderType.LOCAL_LLM,
-        TranslationProviderType.FREE_AUTO,
-        TranslationProviderType.MYMEMORY,
-        TranslationProviderType.GOOGLE_FREE,
-        TranslationProviderType.LIBRE_TRANSLATE,
-        -> this
-        else -> copy(provider = TranslationProviderType.ON_DEVICE)
     }
 
     /** Notes what happened to an image, so a page that comes back untranslated says why. */
@@ -368,7 +300,10 @@ class WebImageBridge(
 
     fun serve(token: String): ByteArray? = cache[token]
 
+    /** Clears cached results and invalidates any in-flight jobs from the previous page/session. */
     fun clear() {
+        sessionGeneration.incrementAndGet()
+        chapterScript = null
         cache.clear()
         synchronized(orderLock) {
             order.clear()
@@ -524,7 +459,7 @@ class WebImageBridge(
         runCatching {
             val bitmap = imageStore.toBitmap(image)
             ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                 bitmap.recycle()
                 out.toByteArray()
             }

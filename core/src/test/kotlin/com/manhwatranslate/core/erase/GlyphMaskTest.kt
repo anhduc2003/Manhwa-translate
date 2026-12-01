@@ -193,4 +193,18 @@ class GlyphMaskTest {
         assertTrue(!mask.masks(74, 120), "the plate must not be erased")
         assertTrue(!mask.masks(246, 120), "the plate must not be erased")
     }
+
+    @Test
+    fun `white lettering over dark hair beside a bright bubble still erases the white letters`() {
+        val image = ArgbImage.filled(page, page, Colors.opaque(38, 26, 26))
+        // Bright white speech bubble right below the line inside contextPadding reach.
+        paint(image, RectI(40, 154, 280, 310), Colors.opaque(255, 255, 255))
+        val box = RectI(80, 104, 240, 134)
+        // Thin white strokes scattered over the dark hair (hair remains >60% of box + collar).
+        for (x in 90 until 230 step 14) {
+            paint(image, RectI(x, 110, x + 5, 128), Colors.opaque(250, 250, 250))
+        }
+        val mask = requireNotNull(builder.build(image, region(box)))
+        assertTrue(mask.masks(92, 118), "white lettering over dark hair near white bubble must be masked")
+    }
 }

@@ -122,6 +122,27 @@ class BubbleInteriorTest {
         )
     }
 
+    @Test
+    fun `rectangular narration box keeps wide top and bottom rows instead of oval clipping`() {
+        val image = ArgbImage.filled(420, 260, Colors.opaque(20, 40, 80))
+        // White rectangular box from (40, 40) to (380, 220) with a 4px black border.
+        for (y in 40 until 220) {
+            for (x in 40 until 380) {
+                val onBorder = x < 44 || x >= 376 || y < 44 || y >= 216
+                image.set(x, y, if (onBorder) Colors.opaque(12, 12, 12) else Colors.opaque(255, 255, 255))
+            }
+        }
+        val box = RectI(70, 70, 350, 190)
+        val container = BubbleAnalyzerHelper.interior(image, box)
+        assertTrue(container.foundOutline)
+        val upperRowY = container.bounds.top + container.bounds.height * 0.15f
+        val topSpan = container.spanAt(upperRowY)
+        assertTrue(
+            container.interiorShare >= 0.90f && topSpan.width >= 260f,
+            "top row of rectangular box clipped too narrow (${topSpan.width}, share=${container.interiorShare}), bounds=${container.bounds}",
+        )
+    }
+
     private fun assertEveryLineInside(container: TextContainer, layout: TextLayout) {
         for ((index, line) in layout.lines.withIndex()) {
             val width = measurer.measureWidth(line, layout.textSizePx, layout.font)
