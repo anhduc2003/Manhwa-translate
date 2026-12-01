@@ -280,6 +280,58 @@ object CanvasRetouch {
         return ImagePatch(bounds, before, snapshot(target, bounds))
     }
 
+    /** Soft ordered halftone-grain blend for smoothing gradient/screentone seams (#108). */
+    fun sprayHalftoneStroke(
+        target: ArgbImage,
+        points: List<PointF2>,
+        radiusPx: Float,
+        strength: Float = 0.85f,
+    ): ImagePatch? {
+        val bounds = strokeBounds(points, radiusPx, target.width, target.height) ?: return null
+        val before = snapshot(target, bounds)
+        val sourceCopy = target.copy()
+        val aMask = FloatArray(bounds.width * bounds.height)
+        stampStrokeCoverage(points, bounds, radiusPx.coerceAtLeast(1f), 0.45f, aMask)
+        val bayer4 = intArrayOf(
+            0, 8, 2, 10,
+            12, 4, 14, 6,
+            3, 11, 1, 9,
+            15, 7, 13, 5,
+        )
+        val kernel = 4
+        val str = strength.coerceIn(0.15f, 1f)
+        for (y in 0 until bounds.height) {
+            val py = bounds.top + y
+            for (x in 0 until bounds.width) {
+                val alpha = aMask[y * bounds.width + x] * str
+                if (alpha <= 0f) continue
+                val threshold = (bayer4[(py and 3) * 4 + (pxOffset(bounds.left + x) and 3)] + 0.5f) / 16f
+                val px = bounds.left + x
+                var r = 0
+                var g = 0
+                var b = 0
+                var count = 0
+                for (ky in (py - kernel).coerceAtLeast(0)..(py + kernel).coerceAtMost(target.height - 1) step 2) {
+                    for (kx in (px - kernel).coerceAtLeast(0)..(px + kernel).coerceAtMost(target.width - 1) step 2) {
+                        val c = sourceCopy.get(kx, ky)
+                        r += Colors.red(c)
+                        g += Colors.green(c)
+                        b += Colors.blue(c)
+                        count++
+                    }
+                }
+                if (count > 0) {
+                    val soft = Colors.opaque(r / count, g / count, b / count)
+                    val grainAlpha = if (alpha >= threshold) alpha else alpha * 0.45f
+                    target.set(px, py, Colors.blend(target.get(px, py), soft, grainAlpha))
+                }
+            }
+        }
+        return ImagePatch(bounds, before, snapshot(target, bounds))
+    }
+
+    private fun pxOffset(x: Int): Int = if (x >= 0) x else 0
+
     fun smartInpaintStroke(
         target: ArgbImage,
         points: List<PointF2>,

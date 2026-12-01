@@ -142,7 +142,13 @@ object RenderPalette {
         lettering: LetteringStyle? = null,
         sourceTextSizePx: Float = 0f,
     ): TextPalette {
-        val paper = measurePaper(page, box)
+        val measuredPaper = measurePaper(page, box)
+        val plateAlpha = (style.plateColorArgb ushr 24) and 0xFF
+        val paper = if (style.plateColorArgb != 0 && plateAlpha >= 96) {
+            Paper(Colors.blend(measuredPaper.argb, style.plateColorArgb or 0xFF000000.toInt(), plateAlpha / 255f))
+        } else {
+            measuredPaper
+        }
         val measured = lettering?.takeIf { it.ink != 0 || it.gradient != null }
         if (!style.autoContrast) return asPicked(style, paper, measured)
 
@@ -227,10 +233,14 @@ object RenderPalette {
         fellBackToAutoContrast: Boolean = false,
         usedStandardInk: Boolean = false,
     ): TextPalette {
-        val ring = LetteringStyler.usableOutline(
-            LetteringStyle(ink = ink, outline = measured?.outline ?: 0),
-            paper.argb,
-        )
+        val ring = if (style.explicitStroke) {
+            style.strokeColor.takeIf { it != 0 && Colors.distance(it, ink) >= 12f } ?: 0
+        } else {
+            LetteringStyler.usableOutline(
+                LetteringStyle(ink = ink, outline = measured?.outline ?: 0),
+                paper.argb,
+            )
+        }
         return TextPalette(
             text = ink,
             stroke = ring,
@@ -256,6 +266,10 @@ object RenderPalette {
      * dropped rather than drawn.
      */
     private fun shadowFor(measured: LetteringStyle?, style: RenderStyle, ink: Int): Int {
+        if (style.explicitShadow) {
+            if (!style.shadowEnabled) return 0
+            return style.shadowColor.takeIf { it != 0 } ?: 0x88000000.toInt()
+        }
         measured?.shadow?.argb?.let { return it }
         if (measured != null || !style.shadowEnabled) return 0
         val shadow = style.shadowColor
@@ -271,10 +285,14 @@ object RenderPalette {
      * adds its width to every letter — and one the colour of the paper is invisible either way.
      */
     private fun asPicked(style: RenderStyle, paper: Paper, measured: LetteringStyle?): TextPalette {
-        val stroke = LetteringStyler.usableOutline(
-            LetteringStyle(ink = style.textColor, outline = style.strokeColor),
-            paper.argb,
-        )
+        val stroke = if (style.explicitStroke) {
+            style.strokeColor.takeIf { it != 0 && Colors.distance(it, style.textColor) >= 8f } ?: 0
+        } else {
+            LetteringStyler.usableOutline(
+                LetteringStyle(ink = style.textColor, outline = style.strokeColor),
+                paper.argb,
+            )
+        }
         return TextPalette(
             text = style.textColor,
             stroke = stroke,
@@ -299,7 +317,7 @@ object RenderPalette {
      * does not drag the block into being light on light.
      */
     private fun standardInk(style: RenderStyle, paper: Paper, measured: LetteringStyle?): Int {
-        val dark = if (style.textColor != 0) style.textColor else STANDARD_INK
+        val dark = if (style.textColor != 0 && Colors.isDark(style.textColor)) style.textColor else STANDARD_INK
         val best = if (Colors.contrastRatio(dark, paper.argb) >= Colors.contrastRatio(LIGHT_INK, paper.argb)) {
             dark
         } else {

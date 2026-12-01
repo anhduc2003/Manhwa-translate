@@ -29,6 +29,12 @@ data class RenderStyle(
      * draw, since [FontMode.CUSTOM] names no face of its own.
      */
     val facePath: String? = null,
+    /** True when the canvas editor explicitly set stroke color or stroke width > 0. */
+    val explicitStroke: Boolean = false,
+    /** True when the canvas editor explicitly configured drop shadow state/geometry. */
+    val explicitShadow: Boolean = false,
+    /** Backdrop plate ARGB drawn behind this text block (0 = none), factored into contrast checks. */
+    val plateColorArgb: Int = 0,
 )
 
 /** One laid-out block waiting to be drawn. */

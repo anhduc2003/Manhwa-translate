@@ -408,7 +408,8 @@ internal fun CategoryToolStrip(
                 EditorTool.ALIGN_CENTER -> override.alignment == TextAlignment.CENTER
                 EditorTool.ALIGN_RIGHT -> override.alignment == TextAlignment.RIGHT
                 EditorTool.AUTO_WRAP -> !override.autoWrap
-                EditorTool.AUTO_CONTRAST -> override.autoContrast == false
+                EditorTool.AUTO_CONTRAST -> override.autoContrast ?: true
+                EditorTool.MERGE_REGIONS -> state.pendingMergeSourceId != null || tool == activeTool
                 EditorTool.TOGGLE_GRID_OVERLAY -> state.showGrid
                 EditorTool.TOGGLE_BOXES_OVERLAY -> state.showBoxes
                 EditorTool.COMPARE_ORIGINAL_TOGGLE -> state.showOriginal
@@ -488,6 +489,9 @@ internal fun ToolControlContent(
     onPasteStyle: () -> Unit,
     onApplyStyleAll: () -> Unit,
     onSetRetouchParams: (Int?, Float?, Float?, Float?, Float?, Float?, Int?, Boolean?, Boolean?) -> Unit,
+    onResizeDelta: (Int, Int) -> Unit,
+    onMergeNext: () -> Unit,
+    onCancelMerge: () -> Unit,
     onClearCloneAnchor: () -> Unit,
     onDoneInteractiveMode: () -> Unit,
 ) {
@@ -502,7 +506,56 @@ internal fun ToolControlContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (state.pendingMergeSourceId != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Chạm khung thứ 2 để gộp với #${state.pendingMergeSourceId + 1}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onMergeNext, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                        Text("Gộp kế tiếp")
+                    }
+                    TextButton(onClick = onCancelMerge, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                        Text("Hủy")
+                    }
+                }
+            }
+        }
+
         when (state.activeTool) {
+            EditorTool.RESIZE_BOX -> {
+                if (region == null) {
+                    PromptSelectRegion()
+                } else {
+                    Text(
+                        text = "Cỡ khung #${region.id + 1}: ${region.box.width} × ${region.box.height}px (kéo 4 góc trên ảnh hoặc chỉnh nhanh):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(onClick = { onResizeDelta(10, 0) }) { Text("Rộng +10") }
+                        OutlinedButton(onClick = { onResizeDelta(-10, 0) }) { Text("Rộng -10") }
+                        OutlinedButton(onClick = { onResizeDelta(0, 10) }) { Text("Cao +10") }
+                        OutlinedButton(onClick = { onResizeDelta(0, -10) }) { Text("Cao -10") }
+                        OutlinedButton(onClick = { onResizeDelta(12, 12) }) { Text("Nới đều") }
+                        OutlinedButton(onClick = { onResizeDelta(-12, -12) }) { Text("Thu đều") }
+                    }
+                }
+            }
+
             EditorTool.NUDGE_UP, EditorTool.NUDGE_DOWN, EditorTool.NUDGE_LEFT, EditorTool.NUDGE_RIGHT -> {
                 Text("Bước dịch chuyển (pixel):", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -626,7 +679,10 @@ internal fun ToolControlContent(
                 if (region == null) {
                     PromptSelectRegion()
                 } else {
-                    val currentSize = override.fontSizePx ?: region.originalTextSizePx.takeIf { it > 0f } ?: 24f
+                    val currentSize = override.fontSizePx
+                        ?: state.renderedFontSizes[region.id]
+                        ?: region.originalTextSizePx.takeIf { it > 0f }
+                        ?: 24f
                     SliderControlRow(
                         label = { v -> "Cỡ chữ: ${v.roundToInt()}px" + if (override.fontSizePx == null) " (Tự động)" else "" },
                         value = currentSize.coerceIn(8f, 120f),
@@ -635,8 +691,16 @@ internal fun ToolControlContent(
                         onReset = { onSetFontSize(null) },
                         resetLabel = "Tự co giãn",
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Bước +/-:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.align(Alignment.CenterVertically))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { onSetFontSize((currentSize - state.fontSizeStepPx).coerceIn(8f, 120f)) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) { Text("-${state.fontSizeStepPx.toInt()}px") }
+                        OutlinedButton(
+                            onClick = { onSetFontSize((currentSize + state.fontSizeStepPx).coerceIn(8f, 120f)) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) { Text("+${state.fontSizeStepPx.toInt()}px") }
+                        Text("Bước:", style = MaterialTheme.typography.labelMedium)
                         listOf(1f, 2f, 4f).forEach { step ->
                             FilterChip(
                                 selected = state.fontSizeStepPx == step,
@@ -1109,6 +1173,16 @@ internal fun ToolControlContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val noteText = page.translations.firstOrNull { it.regionId == region.id }?.note
+                    if (!noteText.isNullOrBlank()) {
+                        Text(
+                            text = "Ghi chú PR: $noteText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1201,7 +1275,13 @@ private fun SliderControlRow(
     resetLabel: String = "Mặc định",
 ) {
     val clamped = value.coerceIn(range.start, range.endInclusive)
-    var draftValue by remember(clamped) { mutableFloatStateOf(clamped) }
+    var draftValue by remember { mutableFloatStateOf(clamped) }
+    var isDragging by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(clamped) {
+        if (!isDragging) {
+            draftValue = clamped
+        }
+    }
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1210,15 +1290,27 @@ private fun SliderControlRow(
         ) {
             Text(label(draftValue), style = MaterialTheme.typography.labelLarge)
             if (onReset != null) {
-                TextButton(onClick = onReset, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                TextButton(
+                    onClick = {
+                        isDragging = false
+                        onReset()
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
                     Text(resetLabel)
                 }
             }
         }
         Slider(
-            value = draftValue,
-            onValueChange = { draftValue = it },
-            onValueChangeFinished = { onValueChange(draftValue) },
+            value = draftValue.coerceIn(range.start, range.endInclusive),
+            onValueChange = {
+                isDragging = true
+                draftValue = it
+            },
+            onValueChangeFinished = {
+                isDragging = false
+                onValueChange(draftValue)
+            },
             valueRange = range,
         )
     }

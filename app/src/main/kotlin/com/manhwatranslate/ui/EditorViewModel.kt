@@ -117,6 +117,7 @@ data class EditorUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val hasCopiedStyle: Boolean = false,
+    val renderedFontSizes: Map<Int, Float> = emptyMap(),
     val pendingMergeSourceId: Int? = null,
     val eyedropperTarget: EyedropperTarget = EyedropperTarget.TEXT_COLOR,
     val sampledColorArgb: Int = 0xFF101010.toInt(),
@@ -192,6 +193,7 @@ class EditorViewModel(
     private var zoomNonce = 0
     private var aiMsgSeq = 0L
     private var aiChatJob: Job? = null
+    private var renderJob: Job? = null
 
     init {
         load()
@@ -282,6 +284,7 @@ class EditorViewModel(
                     loading = false,
                     page = page,
                     faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
+                    renderedFontSizes = result.fontSizes,
                     groupPages = container.projectStore.groupOf(page.groupId),
                     image = result.image.toImageBitmap(),
                     imageVersion = _state.value.imageVersion + 1,
@@ -324,11 +327,30 @@ class EditorViewModel(
     }
 
     fun activateTool(tool: EditorTool) {
-        _state.value = _state.value.copy(showAllToolsSheet = false)
+        if (tool == EditorTool.UNDO) {
+            _state.value = _state.value.copy(showAllToolsSheet = false)
+            undo()
+            return
+        }
+        if (tool == EditorTool.REDO) {
+            _state.value = _state.value.copy(showAllToolsSheet = false)
+            redo()
+            return
+        }
+
+        val cur = _state.value
+        val keepDockCollapsed = tool == EditorTool.TOGGLE_CANVAS_MAX
+        _state.value = cur.copy(
+            showAllToolsSheet = false,
+            activeCategory = tool.category,
+            activeTool = tool,
+            dockCollapsed = if (keepDockCollapsed) cur.dockCollapsed else false,
+            lockSingleFingerPan = if (tool == EditorTool.SELECT_MOVE || tool == EditorTool.RESIZE_BOX) false else cur.lockSingleFingerPan,
+            pendingMergeSourceId = if (tool == EditorTool.MERGE_REGIONS) cur.pendingMergeSourceId else null,
+        )
+
         when (tool) {
             // Instant actions across categories
-            EditorTool.UNDO -> undo()
-            EditorTool.REDO -> redo()
             EditorTool.DUPLICATE_REGION -> duplicateSelected()
             EditorTool.DELETE_REGION -> deleteSelected()
             EditorTool.MERGE_REGIONS -> startOrApplyMerge()
@@ -368,11 +390,7 @@ class EditorViewModel(
             EditorTool.CASE_TITLE -> transformSelectedText { TextEditOperations.toTitleCase(it) }
             EditorTool.AUTO_WRAP -> toggleAutoWrapSelected()
             EditorTool.CLEAN_PUNCTUATION -> transformSelectedText { TextEditOperations.cleanManhwaPunctuation(it) }
-            EditorTool.FIND_REPLACE -> _state.value = _state.value.copy(
-                activeCategory = tool.category,
-                activeTool = tool,
-                showFindReplaceDialog = true,
-            )
+            EditorTool.FIND_REPLACE -> _state.value = _state.value.copy(showFindReplaceDialog = true)
             EditorTool.INSERT_DASH_DIALOGUE -> transformSelectedText { TextEditOperations.insertDialogueDash(it) }
             EditorTool.SWAP_COMMA_DOT -> transformSelectedText { TextEditOperations.cycleEndingPunctuation(it) }
             EditorTool.WRAP_BALANCED_2_LINES -> wrapSelectedBalanced(2)
@@ -468,19 +486,11 @@ class EditorViewModel(
             EditorTool.PREV_PAGE -> navigateRelativePage(-1)
             EditorTool.NEXT_PAGE -> navigateRelativePage(1)
 
-            // Interactive / Panel tools that open their panel or switch canvas pointer mode
+            // Interactive / Panel tools
             else -> {
-                _state.value = _state.value.copy(
-                    activeCategory = tool.category,
-                    activeTool = tool,
-                    dockCollapsed = false,
-                    pendingMergeSourceId = null,
-                    message = if (tool == EditorTool.CLONE_STAMP && _state.value.cloneAnchor == null) {
-                        "Chạm vào điểm mẫu trên ảnh rồi kéo tô để nhân bản"
-                    } else {
-                        null
-                    },
-                )
+                if (tool == EditorTool.CLONE_STAMP && _state.value.cloneAnchor == null) {
+                    _state.value = _state.value.copy(message = "Chạm vào điểm mẫu trên ảnh rồi kéo tô để nhân bản")
+                }
             }
         }
     }
@@ -507,12 +517,28 @@ class EditorViewModel(
 
     fun saveSelectedNote() {
         val page = _state.value.page ?: return
-        val regionId = _state.value.selectedRegionId ?: return
+        val region = _state.value.selectedRegion ?: return
+        val regionId = region.id
         val noteText = _state.value.editingNote.trim().ifBlank { null }
-        val updatedTranslations = page.translations.map { tr ->
-            if (tr.regionId == regionId) tr.copy(note = noteText) else tr
+        val exists = page.translations.any { it.regionId == regionId }
+        val updatedTranslations = if (exists) {
+            page.translations.map { tr ->
+                if (tr.regionId == regionId) tr.copy(note = noteText) else tr
+            }
+        } else {
+            val fallbackText = _state.value.editingText.ifBlank { region.text }
+            page.translations + RegionTranslation(
+                regionId = regionId,
+                sourceText = region.text,
+                translatedText = fallbackText,
+                status = TranslationStatus.DONE,
+                note = noteText,
+            )
         }
-        _state.value = _state.value.copy(showNoteDialog = false, message = "Đã lưu ghi chú cho khung #${regionId + 1}")
+        _state.value = _state.value.copy(
+            showNoteDialog = false,
+            message = if (noteText != null) "Đã lưu ghi chú cho khung #${regionId + 1}" else "Đã xóa ghi chú khung #${regionId + 1}",
+        )
         commitPageChange(page, page.copy(translations = updatedTranslations, edited = true), label = "Lưu ghi chú")
     }
 
@@ -669,20 +695,21 @@ class EditorViewModel(
             activeCategory = ToolCategory.TEXT,
             activeTool = EditorTool.EDIT_TEXT,
             dockCollapsed = false,
-            message = "Đã đưa text gốc vào ô chỉnh sửa",
+            message = "Đã đưa text gốc vào ô sửa — bấm Áp dụng để cập nhật ảnh",
         )
     }
 
     private fun transformSelectedText(transform: (String) -> String) {
         val page = _state.value.page ?: return
-        val regionId = _state.value.selectedRegionId ?: run {
+        val region = _state.value.selectedRegion ?: run {
             notifySelectRegionFirst()
             return
         }
+        val regionId = region.id
         if (isSelectedLocked(page, regionId)) return
         val currentText = _state.value.editingText.ifBlank {
             page.translations.firstOrNull { it.regionId == regionId }?.translatedText.orEmpty()
-        }
+        }.ifBlank { region.text }
         val nextText = transform(currentText)
         val updated = upsertTranslation(page, regionId, nextText)
         _state.value = _state.value.copy(editingText = nextText)
@@ -791,12 +818,21 @@ class EditorViewModel(
         }
         if (isSelectedLocked(page, regionId)) return
         val region = page.regions.firstOrNull { it.id == regionId } ?: return
+        val queryText = region.text.ifBlank {
+            _state.value.editingText.ifBlank {
+                page.translations.firstOrNull { it.regionId == regionId }?.translatedText.orEmpty()
+            }
+        }
+        if (queryText.isBlank()) {
+            _state.value = _state.value.copy(message = "Khung chưa có văn bản để dịch lại")
+            return
+        }
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch lại")
             try {
                 val provider = container.providerFor(settings)
                 val result = provider.translate(
-                    texts = listOf(region.text),
+                    texts = listOf(queryText),
                     sourceLanguage = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript,
                     target = settings.target,
                 ).firstOrNull().orEmpty()
@@ -819,7 +855,11 @@ class EditorViewModel(
             if (region.styleOverride?.locked == true || region.text.isBlank()) return@filter false
             if (!onlyFailed) return@filter true
             val tr = page.translations.firstOrNull { it.regionId == region.id }
-            tr == null || tr.translatedText.isBlank() || tr.status == TranslationStatus.FAILED || tr.status == TranslationStatus.SKIPPED
+            tr == null ||
+                tr.translatedText.isBlank() ||
+                tr.status == TranslationStatus.FAILED ||
+                tr.status == TranslationStatus.SKIPPED ||
+                tr.translatedText.trim().equals(region.text.trim(), ignoreCase = true)
         }
         if (targets.isEmpty()) {
             _state.value = _state.value.copy(message = "Không có khung nào cần dịch lại")
@@ -838,8 +878,9 @@ class EditorViewModel(
                 targets.forEachIndexed { idx, region ->
                     val ans = results.getOrNull(idx).orEmpty()
                     if (ans.isNotBlank()) {
+                        val prevNote = updatedTranslations.firstOrNull { it.regionId == region.id }?.note
                         updatedTranslations = updatedTranslations.filterNot { it.regionId == region.id } +
-                            RegionTranslation(region.id, region.text, ans, TranslationStatus.EDITED)
+                            RegionTranslation(region.id, region.text, ans, TranslationStatus.EDITED, note = prevNote)
                     }
                 }
                 val selText = _state.value.selectedRegionId?.let { id ->
@@ -896,6 +937,27 @@ class EditorViewModel(
         if (isSelectedLocked(page, region.id)) return
         val updated = TextEditOperations.expandOrShrinkRegion(region, deltaPx, page.width, page.height)
         val updatedRegions = page.regions.map { if (it.id == region.id) updated else it }
+        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
+    }
+
+    fun resizeSelectedRegionByDelta(dWidthPx: Int, dHeightPx: Int) {
+        val page = _state.value.page ?: return
+        val region = _state.value.selectedRegion ?: run {
+            notifySelectRegionFirst()
+            return
+        }
+        if (isSelectedLocked(page, region.id)) return
+        val b = region.box
+        val dwHalf = dWidthPx / 2
+        val dhHalf = dHeightPx / 2
+        val target = RectI(
+            left = b.left - dwHalf,
+            top = b.top - dhHalf,
+            right = b.right + (dWidthPx - dwHalf),
+            bottom = b.bottom + (dHeightPx - dhHalf),
+        )
+        val resized = TextEditOperations.resizeRegion(region, target, page.width, page.height)
+        val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
     }
 
@@ -969,6 +1031,11 @@ class EditorViewModel(
 
     private fun startOrApplyMerge() {
         val page = _state.value.page ?: return
+        val existingSource = _state.value.pendingMergeSourceId
+        if (existingSource != null) {
+            mergeWithNextRegion()
+            return
+        }
         val region = _state.value.selectedRegion ?: run {
             notifySelectRegionFirst()
             return
@@ -979,9 +1046,24 @@ class EditorViewModel(
         }
         _state.value = _state.value.copy(
             pendingMergeSourceId = region.id,
-            activeTool = EditorTool.SELECT_MOVE,
-            message = "Chạm vào khung thứ 2 để gộp với #${region.id + 1}",
+            message = "Chạm vào khung thứ 2 trên ảnh để gộp với #${region.id + 1} (hoặc bấm Gộp lại để gộp khung kế tiếp)",
         )
+    }
+
+    fun mergeWithNextRegion() {
+        val page = _state.value.page ?: return
+        val sourceId = _state.value.pendingMergeSourceId ?: _state.value.selectedRegionId ?: return
+        val idx = page.regions.indexOfFirst { it.id == sourceId }
+        val next = page.regions.getOrNull(idx + 1) ?: page.regions.firstOrNull { it.id != sourceId }
+        if (next == null) {
+            _state.value = _state.value.copy(pendingMergeSourceId = null, message = "Không tìm thấy khung thứ 2 để gộp")
+            return
+        }
+        mergeRegions(sourceId, next.id)
+    }
+
+    fun cancelMerge() {
+        _state.value = _state.value.copy(pendingMergeSourceId = null, activeTool = EditorTool.SELECT_MOVE)
     }
 
     private fun mergeRegions(firstId: Int, secondId: Int) {
@@ -1086,8 +1168,12 @@ class EditorViewModel(
         }
         if (isSelectedLocked(page, region.id)) return
         val idx = page.regions.indexOfFirst { it.id == region.id }
-        val prev = page.regions.getOrNull(idx - 1) ?: page.regions.firstOrNull { it.id != region.id } ?: return
+        val prev = page.regions.getOrNull(idx - 1) ?: page.regions.firstOrNull { it.id != region.id } ?: run {
+            _state.value = _state.value.copy(message = "Cần ít nhất 2 khung để đồng bộ kích thước")
+            return
+        }
         val updated = TextEditOperations.matchSizeOf(region, prev, page.width, page.height)
+        _state.value = _state.value.copy(message = "Đã đặt cỡ khung #${region.id + 1} giống #${prev.id + 1}")
         commitPageChange(
             page,
             page.copy(regions = page.regions.map { if (it.id == region.id) updated else it }, edited = true),
@@ -1103,8 +1189,12 @@ class EditorViewModel(
         }
         if (isSelectedLocked(page, region.id)) return
         val idx = page.regions.indexOfFirst { it.id == region.id }
-        val prev = page.regions.getOrNull(idx - 1) ?: page.regions.firstOrNull { it.id != region.id } ?: return
+        val prev = page.regions.getOrNull(idx - 1) ?: page.regions.firstOrNull { it.id != region.id } ?: run {
+            _state.value = _state.value.copy(message = "Cần ít nhất 2 khung để căn thẳng tâm")
+            return
+        }
         val updated = TextEditOperations.snapCenterXTo(region, prev, page.width, page.height)
+        _state.value = _state.value.copy(message = "Đã căn thẳng tâm #${region.id + 1} theo #${prev.id + 1}")
         commitPageChange(
             page,
             page.copy(regions = page.regions.map { if (it.id == region.id) updated else it }, edited = true),
@@ -1123,12 +1213,18 @@ class EditorViewModel(
         } else {
             (page.regions.minOfOrNull { it.styleOverride?.zOrder ?: 0 } ?: 0) - 1
         }
+        _state.value = _state.value.copy(
+            message = if (toFront) "Đã đưa khung #${region.id + 1} lên lớp trên cùng" else "Đã đẩy khung #${region.id + 1} xuống lớp dưới cùng",
+        )
         updateSelectedOverride { it.copy(zOrder = targetZ) }
     }
 
     private fun selectRelativeRegion(delta: Int) {
         val page = _state.value.page ?: return
-        if (page.regions.isEmpty()) return
+        if (page.regions.isEmpty()) {
+            _state.value = _state.value.copy(message = "Trang hiện chưa có khung chữ nào")
+            return
+        }
         val currentIdx = page.regions.indexOfFirst { it.id == _state.value.selectedRegionId }
         val nextIdx = if (currentIdx < 0) 0 else (currentIdx + delta + page.regions.size) % page.regions.size
         selectRegion(page.regions[nextIdx].id)
@@ -1153,21 +1249,31 @@ class EditorViewModel(
 
     private fun unlockAllRegions() {
         val page = _state.value.page ?: return
+        val lockedCount = page.regions.count { it.styleOverride?.locked == true }
+        if (lockedCount == 0) {
+            _state.value = _state.value.copy(message = "Không có khung nào đang bị khóa")
+            return
+        }
         val updated = page.regions.map { r ->
             val ov = r.styleOverride
             if (ov?.locked == true) r.copy(styleOverride = ov.copy(locked = false)) else r
         }
-        _state.value = _state.value.copy(message = "Đã mở khóa toàn bộ khung")
+        _state.value = _state.value.copy(message = "Đã mở khóa $lockedCount khung")
         commitPageChange(page, page.copy(regions = updated, edited = true), label = "Mở khóa hết")
     }
 
     private fun showAllRegions() {
         val page = _state.value.page ?: return
+        val hiddenCount = page.regions.count { it.styleOverride?.hidden == true }
+        if (hiddenCount == 0) {
+            _state.value = _state.value.copy(message = "Tất cả khung đang hiển thị sẵn")
+            return
+        }
         val updated = page.regions.map { r ->
             val ov = r.styleOverride
             if (ov?.hidden == true) r.copy(styleOverride = ov.copy(hidden = false)) else r
         }
-        _state.value = _state.value.copy(message = "Đã hiện lại mọi khung ẩn")
+        _state.value = _state.value.copy(message = "Đã hiện lại $hiddenCount khung ẩn")
         commitPageChange(page, page.copy(regions = updated, edited = true), label = "Hiện hết khung")
     }
 
@@ -1241,13 +1347,14 @@ class EditorViewModel(
             return
         }
         val current = region.styleOverride?.fontSizePx
+            ?: _state.value.renderedFontSizes[region.id]
             ?: region.originalTextSizePx.takeIf { it > 0f }
             ?: 24f
         setSelectedFontSize((current + delta).coerceIn(8f, 140f))
     }
 
     fun setSelectedWeight(weight: FontWeightLevel) {
-        updateSelectedOverride { it.copy(fontWeight = weight, customAssetPath = null) }
+        updateSelectedOverride { it.copy(fontWeight = weight) }
     }
 
     fun toggleBoldSelected() {
@@ -1261,7 +1368,7 @@ class EditorViewModel(
         } else {
             FontWeightLevel.BOLD
         }
-        updateSelectedOverride { it.copy(fontWeight = nextWeight, customAssetPath = null) }
+        updateSelectedOverride { it.copy(fontWeight = nextWeight) }
     }
 
     fun toggleItalicSelected() {
@@ -1270,7 +1377,7 @@ class EditorViewModel(
             return
         }
         val currentItalic = region.styleOverride?.italic ?: region.font.italic
-        updateSelectedOverride { it.copy(italic = !currentItalic, customAssetPath = null) }
+        updateSelectedOverride { it.copy(italic = !currentItalic) }
     }
 
     fun setSelectedAlignment(alignment: TextAlignment) {
@@ -1297,9 +1404,9 @@ class EditorViewModel(
             if (it.id == region.id) {
                 it.copy(
                     rotationDegrees = clamped,
-                    uprightWidthPx = if (clamped == 0f) 0 else it.box.width,
-                    uprightHeightPx = if (clamped == 0f) 0 else it.box.height,
-                    lineAnglesDegrees = if (clamped == 0f) emptyList() else it.lineAnglesDegrees,
+                    uprightWidthPx = if (clamped == 0f) 0 else it.uprightWidthPx.takeIf { w -> w > 0 } ?: it.box.width,
+                    uprightHeightPx = if (clamped == 0f) 0 else it.uprightHeightPx.takeIf { h -> h > 0 } ?: it.box.height,
+                    lineAnglesDegrees = emptyList(),
                 )
             } else it
         }
@@ -1394,12 +1501,16 @@ class EditorViewModel(
             return
         }
         if (isSelectedLocked(page, region.id)) return
-        val text = TextEditOperations.toUpperCase(_state.value.editingText)
+        val raw = _state.value.editingText.ifBlank {
+            page.translations.firstOrNull { it.regionId == region.id }?.translatedText.orEmpty()
+        }.ifBlank { region.text }
+        val text = TextEditOperations.toUpperCase(raw)
         val updatedTr = upsertTranslation(page, region.id, text)
         val updatedRegion = region.copy(
             rotationDegrees = -10f,
-            uprightWidthPx = region.box.width,
-            uprightHeightPx = region.box.height,
+            uprightWidthPx = region.uprightWidthPx.takeIf { it > 0 } ?: region.box.width,
+            uprightHeightPx = region.uprightHeightPx.takeIf { it > 0 } ?: region.box.height,
+            lineAnglesDegrees = emptyList(),
             styleOverride = (region.styleOverride ?: RegionStyleOverride.Empty).copy(
                 fontFamily = FontFamilyKind.CONDENSED,
                 fontWeight = FontWeightLevel.BLACK,
@@ -1594,9 +1705,12 @@ class EditorViewModel(
         }
         val current = region.styleOverride?.autoContrast ?: true
         val next = !current
-        updateSelectedOverride { it.copy(autoContrast = next) }
+        updateSelectedOverride {
+            if (next) it.copy(autoContrast = true, textColorArgb = null)
+            else it.copy(autoContrast = false)
+        }
         _state.value = _state.value.copy(
-            message = if (next) "Đã bật tự động tương phản" else "Đã tắt tự động tương phản",
+            message = if (next) "Đã bật tự động tương phản Đen/Trắng theo nền" else "Đã tắt tự động tương phản",
         )
     }
 
@@ -1662,10 +1776,14 @@ class EditorViewModel(
     }
 
     private fun copyOrPasteStyle() {
-        if (copiedStyle == null) copySelectedStyle()
-        else {
-            _state.value = _state.value.copy(activeCategory = ToolCategory.STYLE, activeTool = EditorTool.COPY_PASTE_STYLE)
-            pasteStyleToSelected()
+        if (copiedStyle == null && _state.value.selectedRegion != null) {
+            copySelectedStyle()
+        } else if (copiedStyle == null) {
+            notifySelectRegionFirst()
+        } else {
+            _state.value = _state.value.copy(
+                message = "Đã mở Copy/Paste Style — chọn Sao chép mới hoặc Dán Style vào khung đang chọn",
+            )
         }
     }
 
@@ -1731,7 +1849,10 @@ class EditorViewModel(
                 CanvasRetouch.floodFillBucket(cleanedImage, imageX, imageY, color, tol)
             }
             if (patch == null) {
-                _state.value = _state.value.copy(busy = false)
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Vùng chạm gần trùng màu đang chọn — hãy chọn màu thùng sơn khác",
+                )
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, "Thùng sơn"))
@@ -1767,7 +1888,7 @@ class EditorViewModel(
                     EditorTool.BLUR_BRUSH ->
                         CanvasRetouch.blurStroke(cleanedImage, points, radius)
                     EditorTool.SPRAY_HALFTONE_BRUSH ->
-                        CanvasRetouch.blurStroke(cleanedImage, points, radius, kernel = 4)
+                        CanvasRetouch.sprayHalftoneStroke(cleanedImage, points, radius, s.brushStrength)
                     EditorTool.PIXELATE_BRUSH ->
                         CanvasRetouch.pixelateStroke(cleanedImage, points, radius, s.mosaicBlockSize)
                     EditorTool.DARKEN_BRUSH ->
@@ -1780,9 +1901,13 @@ class EditorViewModel(
             if (patch == null) {
                 _state.value = _state.value.copy(
                     busy = false,
-                    message = if (tool == EditorTool.CLONE_STAMP && s.cloneAnchor == null) {
-                        "Hãy chạm chọn điểm lấy mẫu trước khi kéo tô"
-                    } else null,
+                    message = when {
+                        tool == EditorTool.CLONE_STAMP && s.cloneAnchor == null ->
+                            "Hãy chạm chọn điểm lấy mẫu trước khi kéo tô"
+                        tool == EditorTool.RESTORE_ORIGINAL_BRUSH ->
+                            "Không mở được ảnh gốc để khôi phục"
+                        else -> null
+                    },
                 )
                 return@launch
             }
@@ -1856,7 +1981,10 @@ class EditorViewModel(
                 }
             }
             if (patch == null) {
-                _state.value = _state.value.copy(busy = false)
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Vùng kéo quá nhỏ hoặc nằm ngoài ảnh — hãy kéo rộng hơn",
+                )
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, tool.shortLabel))
@@ -1867,7 +1995,9 @@ class EditorViewModel(
     private fun applyImageFx(tool: EditorTool, op: (ArgbImage, RectI?) -> ImagePatch?) {
         val page = _state.value.page ?: return
         val cleanedImage = cleaned ?: return
-        val targetRect = if (_state.value.fxApplyWholePage) null else _state.value.selectedRegion?.box
+        val selected = if (_state.value.fxApplyWholePage) null else _state.value.selectedRegion
+        val targetRect = selected?.box
+        val scopeLabel = if (selected != null) "khung #${selected.id + 1}" else "cả trang"
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang áp dụng ${tool.shortLabel}")
             val patch = withContext(Dispatchers.Default) { op(cleanedImage, targetRect) }
@@ -1876,6 +2006,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, tool.shortLabel))
+            _state.value = _state.value.copy(message = "Đã áp dụng ${tool.shortLabel} ($scopeLabel)")
             renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
         }
     }
@@ -1933,23 +2064,38 @@ class EditorViewModel(
             return
         }
         viewModelScope.launch {
-            val original = sourceImage(page) ?: return@launch
-            _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc lại OCR")
-            val reading = runCatching {
-                withContext(Dispatchers.Default) {
-                    container.engine.readArea(original, region.box.expanded(10), settings)
-                }
-            }.getOrNull()
-            val freshText = reading?.regions?.joinToString(" ") { it.text }?.trim().orEmpty()
-            val freshTr = reading?.translations?.joinToString(" ") { it.translatedText }?.trim().orEmpty()
-            if (freshText.isBlank()) {
-                _state.value = _state.value.copy(busy = false, message = "Không đọc được chữ mới trong khung")
+            val original = sourceImage(page) ?: run {
+                _state.value = _state.value.copy(message = "Không mở được ảnh gốc")
                 return@launch
             }
-            val updatedRegions = page.regions.map { if (it.id == region.id) it.copy(text = freshText) else it }
-            val updatedTr = upsertTranslation(page, region.id, freshTr.ifBlank { freshText })
-            _state.value = _state.value.copy(editingText = freshTr.ifBlank { freshText })
-            commitPageChange(page, page.copy(regions = updatedRegions, translations = updatedTr, edited = true), label = "Đang vẽ lại")
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc lại OCR")
+            try {
+                val reading = withContext(Dispatchers.Default) {
+                    container.engine.readArea(original, region.box.expanded(24), settings)
+                }
+                val overlapping = reading.regions.filter { overlapShare(it.box, region.box.expanded(12)) > 0.15f }
+                val chosen = overlapping.ifEmpty { reading.regions }
+                val freshText = chosen.joinToString(" ") { it.text }.trim()
+                val chosenIds = chosen.map { it.id }.toSet()
+                val freshTr = reading.translations
+                    .filter { it.regionId in chosenIds }
+                    .joinToString(" ") { it.translatedText }
+                    .ifBlank { reading.translations.joinToString(" ") { it.translatedText } }
+                    .trim()
+                if (freshText.isBlank()) {
+                    _state.value = _state.value.copy(busy = false, message = "Không đọc được chữ mới trong khung")
+                    return@launch
+                }
+                val updatedRegions = page.regions.map { if (it.id == region.id) it.copy(text = freshText) else it }
+                val updatedTr = upsertTranslation(page, region.id, freshTr.ifBlank { freshText })
+                _state.value = _state.value.copy(
+                    editingText = freshTr.ifBlank { freshText },
+                    message = "Đã đọc lại OCR cho khung #${region.id + 1}",
+                )
+                commitPageChange(page, page.copy(regions = updatedRegions, translations = updatedTr, edited = true), label = "Đang vẽ lại")
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(busy = false, message = error.message ?: "Đọc lại OCR thất bại")
+            }
         }
     }
 
@@ -2100,8 +2246,15 @@ class EditorViewModel(
 
     private fun renderAndPersist(page: SavedPage, label: String) {
         val cleanedImage = cleaned ?: return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, busyLabel = label)
+        _state.value = _state.value.copy(
+            page = page,
+            canUndo = history.canUndo,
+            canRedo = history.canRedo,
+            busy = true,
+            busyLabel = label,
+        )
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { composeResult(page, cleanedImage) }
             val composedImage = result.image
             composed = composedImage
@@ -2117,6 +2270,7 @@ class EditorViewModel(
                 busy = false,
                 page = page,
                 faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
+                renderedFontSizes = result.fontSizes,
                 image = display,
                 imageVersion = _state.value.imageVersion + 1,
                 canUndo = history.canUndo,

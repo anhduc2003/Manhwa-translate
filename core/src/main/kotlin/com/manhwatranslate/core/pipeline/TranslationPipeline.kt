@@ -546,8 +546,9 @@ class TranslationPipeline(
         options: PipelineOptions,
     ): PageRender {
         val faces = LinkedHashMap<Int, String?>()
-        val items = planItems(cleaned, regions, translations, options, faces)
-        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces)
+        val fontSizes = LinkedHashMap<Int, Float>()
+        val items = planItems(cleaned, regions, translations, options, faces, fontSizes)
+        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces, fontSizes = fontSizes)
     }
 
     fun layoutFor(
@@ -1246,10 +1247,11 @@ class TranslationPipeline(
         return compositor.compose(cleaned.copy(), items)
     }
 
-    /** The drawn page and the face each block was set in, keyed by region id. */
+    /** The drawn page and the face + measured size each block was set in, keyed by region id. */
     data class PageRender(
         val image: ArgbImage,
         val faces: Map<Int, String?>,
+        val fontSizes: Map<Int, Float> = emptyMap(),
     )
 
     /**
@@ -1270,6 +1272,7 @@ class TranslationPipeline(
         translations: List<RegionTranslation>,
         options: PipelineOptions,
         faces: MutableMap<Int, String?>? = null,
+        fontSizes: MutableMap<Int, Float>? = null,
     ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
@@ -1290,10 +1293,15 @@ class TranslationPipeline(
             if (text.isBlank()) continue
             val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
             faces?.put(region.id, layout.facePath)
+            fontSizes?.put(region.id, layout.textSizePx)
             val effectiveStyle = if (override == null) {
                 options.render
             } else {
                 val hasExplicitColor = override.textColorArgb != null || override.strokeColorArgb != null
+                val hasExplicitStroke = override.strokeColorArgb != null ||
+                    (override.strokeWidthFactor != null && override.strokeWidthFactor > 0f)
+                val hasExplicitShadow = override.shadowEnabled != null || override.shadowColorArgb != null ||
+                    override.shadowOffsetX != null || override.shadowOffsetY != null || override.shadowSpreadPx != null
                 options.render.copy(
                     autoContrast = override.autoContrast ?: if (hasExplicitColor) false else options.render.autoContrast,
                     textColor = override.textColorArgb ?: options.render.textColor,
@@ -1304,6 +1312,9 @@ class TranslationPipeline(
                     opacity = override.opacity ?: options.render.opacity,
                     lineSpacing = override.lineSpacing ?: options.render.lineSpacing,
                     facePath = override.customAssetPath ?: options.render.facePath,
+                    explicitStroke = hasExplicitStroke,
+                    explicitShadow = hasExplicitShadow,
+                    plateColorArgb = override.backgroundColorArgb ?: 0,
                 )
             }
             val effectiveLettering = when {

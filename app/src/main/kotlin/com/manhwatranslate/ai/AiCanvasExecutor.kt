@@ -610,7 +610,13 @@ object AiCanvasExecutor {
                 EditorTool.TRANSLATE_ALL_FAILED -> {
                     val missing = regions.filter { r ->
                         val tr = translations.firstOrNull { it.regionId == r.id }
-                        r.styleOverride?.locked != true && (tr == null || tr.translatedText.isBlank())
+                        r.styleOverride?.locked != true && (
+                            tr == null ||
+                                tr.translatedText.isBlank() ||
+                                tr.status == TranslationStatus.FAILED ||
+                                tr.status == TranslationStatus.SKIPPED ||
+                                tr.translatedText.trim().equals(r.text.trim(), ignoreCase = true)
+                            )
                     }.map { it.id }
                     if (missing.isNotEmpty()) retranslateRequests += (missing to null)
                 }
@@ -638,6 +644,7 @@ object AiCanvasExecutor {
                 EditorTool.COMPARE_ORIGINAL_TOGGLE,
                 EditorTool.PEEK_CLEANED_ONLY,
                 EditorTool.LOCK_PAN_SINGLE_FINGER,
+                EditorTool.ADD_TRANSLATION_NOTE,
                 EditorTool.EXPORT_CLEAN_NO_TEXT,
                 EditorTool.EXPORT_PNG_HQ,
                 EditorTool.SHARE_PAGE,

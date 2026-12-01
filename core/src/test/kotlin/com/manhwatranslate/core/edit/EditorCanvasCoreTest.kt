@@ -19,6 +19,8 @@ import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
+import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
@@ -269,5 +271,55 @@ class EditorCanvasCoreTest {
         assertEquals(0.65f, item.style.opacity)
         assertEquals(Colors.opaque(200, 20, 20), item.style.textColor)
         assertEquals(Colors.opaque(255, 245, 200), item.plateColorArgb)
+    }
+
+    @Test
+    fun `vietnamese accented pronouns, halftone spray, explicit stroke and shadow, and dark plate contrast all work`() {
+        val swapped = TextEditOperations.applyPronounPairs(
+            "Tại hạ khuyên đệ đừng tin tớ, anh sẽ giúp em.",
+            listOf("tại hạ" to "bổn tọa", "đệ" to "ngươi", "tớ" to "ta", "anh" to "em", "em" to "anh"),
+        )
+        assertEquals("Bổn tọa khuyên ngươi đừng tin ta, em sẽ giúp anh.", swapped)
+
+        val img = ArgbImage.filled(80, 80, Colors.opaque(240, 240, 240))
+        img.set(40, 40, Colors.opaque(20, 20, 20))
+        val halftonePatch = CanvasRetouch.sprayHalftoneStroke(img, listOf(PointF2(40f, 40f)), radiusPx = 8f)
+        assertNotNull(halftonePatch)
+        assertNotEquals(Colors.opaque(20, 20, 20), img.get(40, 40))
+        halftonePatch!!.applyBefore(img)
+        assertEquals(Colors.opaque(20, 20, 20), img.get(40, 40))
+
+        val whitePage = ArgbImage.filled(120, 80, Colors.opaque(255, 255, 255))
+        val redStrokePalette = RenderPalette.forBox(
+            page = whitePage,
+            box = RectI(10, 10, 110, 70),
+            textSizePx = 22f,
+            style = RenderStyle(
+                autoContrast = true,
+                strokeColor = Colors.opaque(220, 38, 38),
+                strokeWidthFactor = 0.14f,
+                shadowEnabled = true,
+                explicitStroke = true,
+                explicitShadow = true,
+            ),
+            originalTextColorArgb = 0,
+            lettering = null,
+        )
+        assertEquals(Colors.opaque(220, 38, 38), redStrokePalette.stroke)
+        assertNotEquals(0, redStrokePalette.shadow)
+
+        val darkPlatePalette = RenderPalette.forBox(
+            page = whitePage,
+            box = RectI(10, 10, 110, 70),
+            textSizePx = 22f,
+            style = RenderStyle(
+                autoContrast = true,
+                textColor = Colors.opaque(255, 255, 255),
+                plateColorArgb = Colors.opaque(15, 23, 42),
+            ),
+            originalTextColorArgb = 0,
+            lettering = null,
+        )
+        assertTrue(Colors.luminance(darkPlatePalette.text) > 200f, "white or light ink expected over dark plate")
     }
 }

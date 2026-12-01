@@ -129,21 +129,27 @@ object TextEditOperations {
     }
 
     fun applyPronounPairs(text: String, pairs: List<Pair<String, String>>): String {
-        var out = text
-        for ((from, to) in pairs) {
-            if (from.isBlank()) continue
-            val regex = Regex("\\b${Regex.escape(from)}\\b", RegexOption.IGNORE_CASE)
-            out = regex.replace(out) { match ->
-                val src = match.value
-                when {
-                    src.all { it.isUpperCase() } -> to.uppercase(vietnameseLocale)
-                    src.firstOrNull()?.isUpperCase() == true ->
-                        to.replaceFirstChar { it.uppercase(vietnameseLocale) }
-                    else -> to.lowercase(vietnameseLocale)
-                }
+        val valid = pairs
+            .mapNotNull { (from, to) -> from.trim().takeIf { it.isNotEmpty() }?.let { it to to } }
+            .sortedByDescending { it.first.length }
+        if (valid.isEmpty()) return text
+        val replacementMap = LinkedHashMap<String, String>(valid.size)
+        for ((from, to) in valid) {
+            replacementMap.putIfAbsent(from.lowercase(vietnameseLocale), to)
+        }
+        val pattern = valid.joinToString("|") { Regex.escape(it.first) }
+        val regex = Regex("(?<!\\p{L})(?:$pattern)(?!\\p{L})", RegexOption.IGNORE_CASE)
+        return regex.replace(text) { match ->
+            val src = match.value
+            val to = replacementMap[src.lowercase(vietnameseLocale)] ?: return@replace src
+            when {
+                src.all { !it.isLetter() || it.isUpperCase() } && src.any { it.isLetter() } ->
+                    to.uppercase(vietnameseLocale)
+                src.firstOrNull { it.isLetter() }?.isUpperCase() == true ->
+                    to.replaceFirstChar { it.uppercase(vietnameseLocale) }
+                else -> to.lowercase(vietnameseLocale)
             }
         }
-        return out
     }
 
     /** Normalizes common OCR/translation punctuation quirks for clean Manhwa lettering. */

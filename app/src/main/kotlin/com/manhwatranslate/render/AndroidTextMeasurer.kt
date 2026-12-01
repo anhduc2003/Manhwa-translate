@@ -51,21 +51,43 @@ class AndroidTextMeasurer(
                 }
             }
             if (customAsset != null) {
-                return@getOrPut customAsset
+                return@getOrPut applyTypefaceStyle(customAsset, font, style)
             }
             val base = when (font.family) {
                 FontFamilyKind.CUSTOM ->
-                    return@getOrPut bundledTypeface ?: customTypeface ?: manhwa(font) ?: Typeface.SANS_SERIF
+                    bundledTypeface ?: customTypeface ?: manhwa(font) ?: Typeface.SANS_SERIF
                 FontFamilyKind.MONOSPACE -> Typeface.create("monospace", style)
                 else -> manhwa(font) ?: Typeface.create(systemFamily(font.family), style)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                Typeface.create(base, font.weight.androidWeight, font.italic)
-            } else {
-                val bold = font.weight.androidWeight >= FontWeightLevel.BOLD.androidWeight
-                Typeface.create(base, if (bold) style or Typeface.BOLD else style)
-            }
+            applyTypefaceStyle(base, font, style)
         }
+    }
+
+    private fun applyTypefaceStyle(base: Typeface, font: FontSpec, style: Int): Typeface =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(base, font.weight.androidWeight, font.italic)
+        } else {
+            val bold = font.weight.androidWeight >= FontWeightLevel.BOLD.androidWeight
+            Typeface.create(base, if (bold) style or Typeface.BOLD else style)
+        }
+
+    fun needsFakeBold(font: FontSpec): Boolean {
+        if (font.weight.androidWeight < FontWeightLevel.BOLD.androidWeight) return false
+        if (font.customFacePath != null) return true
+        if (font.family == FontFamilyKind.SERIF || font.family == FontFamilyKind.CONDENSED || font.family == FontFamilyKind.CUSTOM) {
+            return true
+        }
+        return font.family == FontFamilyKind.SANS && font.weight == FontWeightLevel.BLACK && font.italic
+    }
+
+    fun needsFakeItalic(font: FontSpec): Boolean {
+        if (!font.italic) return false
+        val customPath = font.customFacePath
+        if (customPath != null) {
+            val lower = customPath.lowercase()
+            return !lower.contains("italic") && !lower.contains("oblique")
+        }
+        return font.family == FontFamilyKind.CONDENSED || font.family == FontFamilyKind.CUSTOM
     }
 
     /** The bundled manhwa face for [font], or null when the family has none. */
@@ -89,6 +111,8 @@ class AndroidTextMeasurer(
         typeface = typefaceFor(font)
         letterSpacing = font.tracking
         isSubpixelText = true
+        isFakeBoldText = needsFakeBold(font)
+        textSkewX = if (needsFakeItalic(font)) -0.2f else 0f
     }
 
     private fun paint(sizePx: Float, font: FontSpec): Paint {

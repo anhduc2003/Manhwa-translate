@@ -346,6 +346,7 @@ internal fun EditorContent(
                     bitmap = bitmap,
                     regions = page.regions,
                     selectedRegionId = state.selectedRegionId,
+                    pendingMergeSourceId = state.pendingMergeSourceId,
                     showBoxes = state.showBoxes && !state.showOriginal && !state.peekCleanedOnly,
                     showGrid = state.showGrid,
                     lockSingleFingerPan = state.lockSingleFingerPan,
@@ -361,10 +362,7 @@ internal fun EditorContent(
                     onDragRect = { rect ->
                         when (state.activeTool) {
                             EditorTool.ADD_TEXT_BOX -> viewModel.addManualTextBox(rect)
-                            EditorTool.OCR_AREA -> {
-                                viewModel.activateTool(EditorTool.SELECT_MOVE)
-                                viewModel.readArea(rect)
-                            }
+                            EditorTool.OCR_AREA -> viewModel.readArea(rect)
                             EditorTool.FILL_RECT,
                             EditorTool.DRAW_BUBBLE_OVAL,
                             EditorTool.DRAW_RECT_BOX_CLEAN,
@@ -629,6 +627,7 @@ private fun InteractiveCanvasViewport(
     bitmap: ImageBitmap,
     regions: List<TextRegion>,
     selectedRegionId: Int?,
+    pendingMergeSourceId: Int?,
     showBoxes: Boolean,
     showGrid: Boolean,
     lockSingleFingerPan: Boolean,
@@ -876,7 +875,7 @@ private fun InteractiveCanvasViewport(
                         when (mode) {
                             ToolInteractionMode.BRUSH_STROKE -> {
                                 previewStroke = emptyList()
-                                if (currentTool == EditorTool.CLONE_STAMP && (wasTap || currentCloneAnchor == null)) {
+                                if (currentTool == EditorTool.CLONE_STAMP && currentCloneAnchor == null) {
                                     onSetCloneAnchor(PointF2(startImg.x, startImg.y))
                                 } else if (strokeBuf.isNotEmpty()) {
                                     onBrushStroke(strokeBuf.toList())
@@ -911,9 +910,15 @@ private fun InteractiveCanvasViewport(
                                     resized != null -> onResizeRegion(resized)
                                     draggingMove && !wasTap -> onMoveRegion(moved.x.roundToInt(), moved.y.roundToInt())
                                     wasTap && !currentLockPan -> {
-                                        val hit = currentRegions.firstOrNull { region ->
-                                            region.box.expanded(12).contains(startImg.x.roundToInt(), startImg.y.roundToInt())
-                                        }
+                                        val ix = startImg.x.roundToInt()
+                                        val iy = startImg.y.roundToInt()
+                                        val hit = currentRegions
+                                            .filter { it.box.expanded(12).contains(ix, iy) }
+                                            .sortedWith(
+                                                compareByDescending<TextRegion> { it.styleOverride?.zOrder ?: 0 }
+                                                    .thenBy { it.box.area },
+                                            )
+                                            .firstOrNull()
                                         onSelectRegion(hit?.id)
                                     }
                                 }
@@ -978,6 +983,7 @@ private fun InteractiveCanvasViewport(
                             else -> region.box
                         }
                         val color = when {
+                            region.id == pendingMergeSourceId -> Color(0xFFEC4899)
                             selected -> accents.selection
                             isHidden -> Color(0x8894A3B8)
                             isLocked -> Color(0xFFF59E0B)
@@ -1016,13 +1022,37 @@ private fun InteractiveCanvasViewport(
                 val re = previewRectEnd
                 if (rs != null && re != null) {
                     if (isSegmentTool) {
-                        drawLine(
-                            color = if (activeTool == EditorTool.LINE_BRUSH) Color(brushColorArgb) else Color.White,
-                            start = rs,
-                            end = re,
-                            strokeWidth = max(2f, brushSizePx / 4f),
-                            cap = StrokeCap.Round,
-                        )
+                        if (activeTool == EditorTool.DRAW_SPEECH_TAIL) {
+                            val vx = re.x - rs.x
+                            val vy = re.y - rs.y
+                            val len = hypot(vx.toDouble(), vy.toDouble()).toFloat()
+                            if (len >= 6f) {
+                                val nx = -vy / len * 14f
+                                val ny = vx / len * 14f
+                                val tailPath = Path().apply {
+                                    moveTo(rs.x + nx, rs.y + ny)
+                                    lineTo(re.x, re.y)
+                                    lineTo(rs.x - nx, rs.y - ny)
+                                    close()
+                                }
+                                drawPath(tailPath, color = Color.White.copy(alpha = 0.72f))
+                                drawPath(
+                                    tailPath,
+                                    color = accents.selection,
+                                    style = Stroke(width = max(2f, 2.5f / scale), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                )
+                            } else {
+                                drawLine(accents.selection, rs, re, strokeWidth = max(2f, 2.5f / scale))
+                            }
+                        } else {
+                            drawLine(
+                                color = Color(brushColorArgb),
+                                start = rs,
+                                end = re,
+                                strokeWidth = max(2f, brushSizePx / 4f),
+                                cap = StrokeCap.Round,
+                            )
+                        }
                     } else {
                         val topLeft = Offset(min(rs.x, re.x), min(rs.y, re.y))
                         val size = Size(abs(re.x - rs.x), abs(re.y - rs.y))
@@ -1226,6 +1256,9 @@ private fun CanvasEditorDock(
                     onSetRetouchParams = { c, s, h, st, bw, tol, ms, fs, fx ->
                         viewModel.setRetouchParams(c, s, h, st, bw, tol, ms, fs, fx)
                     },
+                    onResizeDelta = { dw, dh -> viewModel.resizeSelectedRegionByDelta(dw, dh) },
+                    onMergeNext = { viewModel.mergeWithNextRegion() },
+                    onCancelMerge = { viewModel.cancelMerge() },
                     onClearCloneAnchor = { viewModel.clearCloneAnchor() },
                     onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
                 )
