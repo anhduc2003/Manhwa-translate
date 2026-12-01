@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -28,14 +29,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -200,6 +206,7 @@ internal fun EditorContent(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             AppTopBar(
                 title = if (page != null && page.pageCount > 1) {
@@ -216,34 +223,34 @@ internal fun EditorContent(
                 },
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { viewModel.setAiAssistantVisible(true) }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { viewModel.setAiAssistantVisible(true) }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             Icons.Outlined.AutoAwesome,
                             contentDescription = "Trợ lý AI (150 công cụ)",
-                            tint = if (state.showAiAssistantSheet || state.aiBusy) accents.heroButton else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
+                            tint = if (state.showAiAssistantSheet || state.aiBusy) accents.accentEnd else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
-                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Outlined.Undo, contentDescription = "Hoàn tác", modifier = Modifier.size(20.dp))
+                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Undo, contentDescription = "Hoàn tác", modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Outlined.Redo, contentDescription = "Làm lại", modifier = Modifier.size(20.dp))
+                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Redo, contentDescription = "Làm lại", modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = { viewModel.toggleOriginal() }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { viewModel.toggleOriginal() }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             Icons.Outlined.Compare,
                             contentDescription = if (state.showOriginal) "Xem bản dịch" else "Xem bản gốc",
                             tint = if (state.showOriginal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
-                    IconButton(onClick = onSave, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Outlined.SaveAlt, contentDescription = "Lưu ảnh", modifier = Modifier.size(20.dp))
+                    IconButton(onClick = onSave, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.SaveAlt, contentDescription = "Lưu ảnh", modifier = Modifier.size(19.dp))
                     }
                     Box {
-                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "Thêm", modifier = Modifier.size(20.dp))
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Thêm", modifier = Modifier.size(19.dp))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
@@ -1137,7 +1144,9 @@ private fun CanvasEditorDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                )
                 .padding(horizontal = 14.dp)
                 .padding(top = 6.dp, bottom = 8.dp)
                 .animateContentSize(tween(Motion.Panel, easing = Motion.Standard)),
@@ -1220,52 +1229,62 @@ private fun CanvasEditorDock(
                     onOpenAllTools = { viewModel.setAllToolsSheetVisible(true) },
                 )
 
-                CategoryToolStrip(
-                    category = state.activeCategory,
-                    activeTool = state.activeTool,
-                    state = state,
-                    onSelectTool = { viewModel.activateTool(it) },
-                )
-
-                ToolControlContent(
-                    page = page,
-                    state = state,
-                    onTextChange = { viewModel.updateEditingText(it) },
-                    onInsertSymbol = { viewModel.insertSymbol(it) },
-                    onApplyText = { viewModel.applyEdit() },
-                    onRetranslate = { viewModel.retranslateSelected() },
-                    onRestoreRegionOriginal = { viewModel.restoreSelectedRegionToOriginal() },
-                    onWrapBrackets = { op, cl -> viewModel.wrapSelectedWithBrackets(op, cl) },
-                    onApplyPronouns = { pairs, wholePage -> viewModel.applyPronounPairsToPageOrSelected(pairs, wholePage) },
-                    onSetNudgeStep = { viewModel.setNudgeStep(it) },
-                    onSetFontSizeStep = { viewModel.setFontSizeStep(it) },
-                    onSetFont = { f, p -> viewModel.setSelectedFont(f, p) },
-                    onSetWeight = { viewModel.setSelectedWeight(it) },
-                    onSetFontSize = { viewModel.setSelectedFontSize(it) },
-                    onSetLineSpacing = { viewModel.setSelectedLineSpacing(it) },
-                    onSetLetterSpacing = { viewModel.setSelectedLetterSpacing(it) },
-                    onSetRotation = { viewModel.setSelectedRotation(it) },
-                    onSetTextColor = { viewModel.setSelectedTextColor(it) },
-                    onSetStrokeColor = { viewModel.setSelectedStrokeColor(it) },
-                    onSetStrokeWidth = { viewModel.setSelectedStrokeWidth(it) },
-                    onSetShadow = { e, c -> viewModel.setSelectedShadow(e, c) },
-                    onSetShadowGeometry = { ox, oy, sp -> viewModel.setSelectedShadowGeometry(ox, oy, sp) },
-                    onSetOpacity = { viewModel.setSelectedOpacity(it) },
-                    onSetPlateBg = { viewModel.setSelectedPlateBackground(it) },
-                    onSetPlateStyle = { shape, pad -> viewModel.setSelectedPlateStyle(shape, pad) },
-                    onSetEyedropperTarget = { viewModel.setEyedropperTarget(it) },
-                    onCopyStyle = { viewModel.copySelectedStyle() },
-                    onPasteStyle = { viewModel.pasteStyleToSelected() },
-                    onApplyStyleAll = { viewModel.applySelectedStyleToAll() },
-                    onSetRetouchParams = { c, s, h, st, bw, tol, ms, fs, fx ->
-                        viewModel.setRetouchParams(c, s, h, st, bw, tol, ms, fs, fx)
+                AnimatedContent(
+                    targetState = state.activeCategory,
+                    transitionSpec = {
+                        Motion.horizontalTabSlide(forward = targetState.ordinal >= initialState.ordinal)
                     },
-                    onResizeDelta = { dw, dh -> viewModel.resizeSelectedRegionByDelta(dw, dh) },
-                    onMergeNext = { viewModel.mergeWithNextRegion() },
-                    onCancelMerge = { viewModel.cancelMerge() },
-                    onClearCloneAnchor = { viewModel.clearCloneAnchor() },
-                    onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
-                )
+                    label = "editorCategorySlide",
+                ) { category ->
+                    Column {
+                        CategoryToolStrip(
+                            category = category,
+                            activeTool = state.activeTool,
+                            state = state,
+                            onSelectTool = { viewModel.activateTool(it) },
+                        )
+
+                        ToolControlContent(
+                            page = page,
+                            state = state,
+                            onTextChange = { viewModel.updateEditingText(it) },
+                            onInsertSymbol = { viewModel.insertSymbol(it) },
+                            onApplyText = { viewModel.applyEdit() },
+                            onRetranslate = { viewModel.retranslateSelected() },
+                            onRestoreRegionOriginal = { viewModel.restoreSelectedRegionToOriginal() },
+                            onWrapBrackets = { op, cl -> viewModel.wrapSelectedWithBrackets(op, cl) },
+                            onApplyPronouns = { pairs, wholePage -> viewModel.applyPronounPairsToPageOrSelected(pairs, wholePage) },
+                            onSetNudgeStep = { viewModel.setNudgeStep(it) },
+                            onSetFontSizeStep = { viewModel.setFontSizeStep(it) },
+                            onSetFont = { f, p -> viewModel.setSelectedFont(f, p) },
+                            onSetWeight = { viewModel.setSelectedWeight(it) },
+                            onSetFontSize = { viewModel.setSelectedFontSize(it) },
+                            onSetLineSpacing = { viewModel.setSelectedLineSpacing(it) },
+                            onSetLetterSpacing = { viewModel.setSelectedLetterSpacing(it) },
+                            onSetRotation = { viewModel.setSelectedRotation(it) },
+                            onSetTextColor = { viewModel.setSelectedTextColor(it) },
+                            onSetStrokeColor = { viewModel.setSelectedStrokeColor(it) },
+                            onSetStrokeWidth = { viewModel.setSelectedStrokeWidth(it) },
+                            onSetShadow = { e, c -> viewModel.setSelectedShadow(e, c) },
+                            onSetShadowGeometry = { ox, oy, sp -> viewModel.setSelectedShadowGeometry(ox, oy, sp) },
+                            onSetOpacity = { viewModel.setSelectedOpacity(it) },
+                            onSetPlateBg = { viewModel.setSelectedPlateBackground(it) },
+                            onSetPlateStyle = { shape, pad -> viewModel.setSelectedPlateStyle(shape, pad) },
+                            onSetEyedropperTarget = { viewModel.setEyedropperTarget(it) },
+                            onCopyStyle = { viewModel.copySelectedStyle() },
+                            onPasteStyle = { viewModel.pasteStyleToSelected() },
+                            onApplyStyleAll = { viewModel.applySelectedStyleToAll() },
+                            onSetRetouchParams = { c, s, h, st, bw, tol, ms, fs, fx ->
+                                viewModel.setRetouchParams(c, s, h, st, bw, tol, ms, fs, fx)
+                            },
+                            onResizeDelta = { dw, dh -> viewModel.resizeSelectedRegionByDelta(dw, dh) },
+                            onMergeNext = { viewModel.mergeWithNextRegion() },
+                            onCancelMerge = { viewModel.cancelMerge() },
+                            onClearCloneAnchor = { viewModel.clearCloneAnchor() },
+                            onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
+                        )
+                    }
+                }
             }
         }
     }

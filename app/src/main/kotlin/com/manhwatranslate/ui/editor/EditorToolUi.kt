@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -156,6 +158,7 @@ import com.manhwatranslate.core.model.PlateShape
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.ui.EditorUiState
 import com.manhwatranslate.ui.EyedropperTarget
+import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.theme.LocalAccents
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -1388,10 +1391,12 @@ internal fun AllToolsStudioSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ManhwaModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1436,7 +1441,7 @@ internal fun AllToolsStudioSheet(
                 }
             }
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Adaptive(minSize = 154.dp),
                 modifier = Modifier.heightIn(max = 420.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

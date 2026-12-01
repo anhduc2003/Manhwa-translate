@@ -8,13 +8,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,28 +100,18 @@ private fun AppRoot(
     }
     BackHandler(enabled = showSplash) { }
 
-    Box {
+    Box(
+        modifier = androidx.compose.ui.Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         NavHost(
             navController = navController,
             startDestination = "home",
-            // A shared-axis slide: the screen you leave drifts a fifth of the way and fades, the
-            // one you open comes in a sixth, both on the same decelerating curve. Reversed on back.
-            enterTransition = {
-                slideInHorizontally(tween(Motion.Screen, easing = Motion.Emphasized)) { it / 6 } +
-                    fadeIn(tween(Motion.Fast, easing = Motion.Standard))
-            },
-            exitTransition = {
-                slideOutHorizontally(tween(Motion.Screen, easing = Motion.Emphasized)) { -it / 20 } +
-                    fadeOut(tween(Motion.Fast, easing = Motion.Standard))
-            },
-            popEnterTransition = {
-                slideInHorizontally(tween(Motion.Screen, easing = Motion.Emphasized)) { -it / 20 } +
-                    fadeIn(tween(Motion.Fast, easing = Motion.Standard))
-            },
-            popExitTransition = {
-                slideOutHorizontally(tween(Motion.Screen, easing = Motion.Emphasized)) { it / 6 } +
-                    fadeOut(tween(Motion.Fast, easing = Motion.Standard))
-            },
+            enterTransition = { Motion.screenEnter() },
+            exitTransition = { Motion.screenExit() },
+            popEnterTransition = { Motion.screenPopEnter() },
+            popExitTransition = { Motion.screenPopExit() },
         ) {
             composable("home") {
                 val factory = remember(container) {
@@ -217,8 +209,9 @@ private fun AppRoot(
 
         AnimatedVisibility(
             visible = showSplash,
-            enter = fadeIn(tween(250)),
-            exit = fadeOut(tween(350)),
+            enter = fadeIn(tween(Motion.Panel, easing = Motion.Standard)),
+            exit = slideOutVertically(tween(Motion.Screen, easing = Motion.Emphasized)) { -it / 16 } +
+                fadeOut(tween(Motion.Screen, easing = Motion.Standard)),
         ) {
             SplashScreen()
         }

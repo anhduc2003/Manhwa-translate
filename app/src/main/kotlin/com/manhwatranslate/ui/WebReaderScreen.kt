@@ -35,14 +35,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,6 +130,9 @@ import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.ui.components.AppTopBar
 import com.manhwatranslate.ui.components.IconTile
+import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
+import com.manhwatranslate.ui.theme.LocalAccents
+import com.manhwatranslate.ui.theme.Motion
 import com.manhwatranslate.web.AdBlocker
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.ReaderStyle
@@ -356,6 +364,7 @@ fun WebReaderScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             Column {
                 AppTopBar(
@@ -407,7 +416,9 @@ fun WebReaderScreen(
                         Modifier
                             .fillMaxWidth()
                             .imePadding()
-                            .navigationBarsPadding()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                            )
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                     AnimatedVisibility(
@@ -622,50 +633,53 @@ fun WebReaderScreen(
     }
 
     if (settingsOpen) {
-        ModalBottomSheet(
+        ManhwaModalBottomSheet(
             onDismissRequest = { settingsOpen = false },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { SheetHandle() },
         ) {
-            if (showAllSettings) {
-                WebSettingsSheet(
-                    state = state,
-                    onClose = { settingsOpen = false },
-                    onBack = { showAllSettings = false },
-                    onToggleAds = { viewModel.toggleAdBlock() },
-                    onToggleSource = { viewModel.toggleBlockerSource(it) },
-                    onToggleAuto = { viewModel.setAutoTranslate(it) },
-                    onToggleSkill = { viewModel.toggleAutoSkill(it) },
-                    onEnableAllSkills = { viewModel.enableAllAutoSkills() },
-                    onInspectAllTools = { skillsDialogOpen = true },
-                    onToggleReader = { viewModel.setReaderMode(it) },
-                    onToggleDesktop = { viewModel.setDesktopMode(it) },
-                    onToggleKeepAwake = { viewModel.setKeepAwake(it) },
-                    onClearTranslations = { viewModel.clearTranslated() },
-                    onClearCookies = { viewModel.clearCookies() },
-                    onOpenExternal = {
-                        val target = webView?.url ?: addressBar
-                        if (target.isNotBlank()) {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
-                        }
-                        settingsOpen = false
-                    },
-                )
-            } else {
-                ReaderQuickPanel(
-                    state = state,
-                    onClose = { settingsOpen = false },
-                    onToggleAds = { viewModel.toggleAdBlock() },
-                    onToggleAuto = { viewModel.setAutoTranslate(it) },
-                    onToggleReader = { viewModel.setReaderMode(it) },
-                    onToggleDesktop = { viewModel.setDesktopMode(it) },
-                    onToggleKeepAwake = { viewModel.setKeepAwake(it) },
-                    onInspectAllTools = { skillsDialogOpen = true },
-                    onAllSettings = { showAllSettings = true },
-                )
+            AnimatedContent(
+                targetState = showAllSettings,
+                transitionSpec = { Motion.horizontalTabSlide(forward = targetState) },
+                label = "readerSheetSlide",
+                modifier = Modifier.navigationBarsPadding(),
+            ) { all ->
+                if (all) {
+                    WebSettingsSheet(
+                        state = state,
+                        onClose = { settingsOpen = false },
+                        onBack = { showAllSettings = false },
+                        onToggleAds = { viewModel.toggleAdBlock() },
+                        onToggleSource = { viewModel.toggleBlockerSource(it) },
+                        onToggleAuto = { viewModel.setAutoTranslate(it) },
+                        onToggleSkill = { viewModel.toggleAutoSkill(it) },
+                        onEnableAllSkills = { viewModel.enableAllAutoSkills() },
+                        onInspectAllTools = { skillsDialogOpen = true },
+                        onToggleReader = { viewModel.setReaderMode(it) },
+                        onToggleDesktop = { viewModel.setDesktopMode(it) },
+                        onToggleKeepAwake = { viewModel.setKeepAwake(it) },
+                        onClearTranslations = { viewModel.clearTranslated() },
+                        onClearCookies = { viewModel.clearCookies() },
+                        onOpenExternal = {
+                            val target = webView?.url ?: addressBar
+                            if (target.isNotBlank()) {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                            }
+                            settingsOpen = false
+                        },
+                    )
+                } else {
+                    ReaderQuickPanel(
+                        state = state,
+                        onClose = { settingsOpen = false },
+                        onToggleAds = { viewModel.toggleAdBlock() },
+                        onToggleAuto = { viewModel.setAutoTranslate(it) },
+                        onToggleReader = { viewModel.setReaderMode(it) },
+                        onToggleDesktop = { viewModel.setDesktopMode(it) },
+                        onToggleKeepAwake = { viewModel.setKeepAwake(it) },
+                        onInspectAllTools = { skillsDialogOpen = true },
+                        onAllSettings = { showAllSettings = true },
+                    )
+                }
             }
         }
     }
@@ -781,6 +795,7 @@ private fun AddressBar(
         Row(
             Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -824,18 +839,40 @@ private fun AddressBar(
     }
 }
 
-// --- Bảng màu Dark Purple chuẩn Material 3 cho bảng cài đặt trình đọc ---
-private object ReaderSettingsPalette {
-    val Background = Color(0xFF0E0C14)
-    val CardSurface = Color(0xFF181523)
-    val CardBorder = Color(0xFF2C2540)
-    val Divider = Color(0x18FFFFFF)
-    val Primary = Color(0xFFA864FF)
-    val PrimaryContainer = Color(0x29A864FF)
-    val TextPrimary = Color(0xFFF3EFFA)
-    val TextSecondary = Color(0xFF9C94AD)
-    val Destructive = Color(0xFFFF6B81)
-    val DestructiveContainer = Color(0x22FF6B81)
+// --- Bảng màu thống nhất theo MaterialTheme & LocalAccents (Dark/Light Mode) ---
+private class ReaderSheetPalette(
+    val Background: Color,
+    val CardSurface: Color,
+    val CardBorder: Color,
+    val Divider: Color,
+    val IconBg: Color,
+    val Primary: Color,
+    val PrimaryContainer: Color,
+    val TextPrimary: Color,
+    val TextSecondary: Color,
+    val Destructive: Color,
+    val DestructiveContainer: Color,
+)
+
+@Composable
+private fun readerSheetPalette(): ReaderSheetPalette {
+    val scheme = MaterialTheme.colorScheme
+    val accents = LocalAccents.current
+    return remember(scheme, accents) {
+        ReaderSheetPalette(
+            Background = accents.sheetBg,
+            CardSurface = scheme.surface,
+            CardBorder = scheme.outlineVariant,
+            Divider = accents.hairline,
+            IconBg = accents.iconTileBg,
+            Primary = scheme.primary,
+            PrimaryContainer = scheme.primaryContainer,
+            TextPrimary = scheme.onSurface,
+            TextSecondary = scheme.onSurfaceVariant,
+            Destructive = scheme.error,
+            DestructiveContainer = scheme.errorContainer,
+        )
+    }
 }
 
 /**
@@ -854,7 +891,7 @@ private fun ReaderQuickPanel(
     onInspectAllTools: () -> Unit,
     onAllSettings: () -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -879,9 +916,9 @@ private fun ReaderQuickPanel(
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f)),
+                    .background(palette.IconBg),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -945,7 +982,7 @@ private data class QuickTile(
 
 @Composable
 private fun QuickTileButton(tile: QuickTile, modifier: Modifier) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
@@ -991,7 +1028,7 @@ private fun WebSettingsSheet(
     onClearCookies: () -> Unit,
     onOpenExternal: () -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     val filterSources = AdBlocker.SOURCES
     val activeFilterCount = remember(state.blockerSources) {
         filterSources.count { it.id in state.blockerSources }
@@ -1042,7 +1079,7 @@ private fun WebSettingsSheet(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f)),
+                    .background(palette.IconBg),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -1116,7 +1153,7 @@ private fun WebSettingsSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.16f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
                     HorizontalDivider(color = palette.Divider, thickness = 1.dp)
                     filterSources.forEachIndexed { index, source ->
@@ -1222,7 +1259,7 @@ private fun ReaderSettingsSectionHeader(
     badgeText: String? = null,
     badgeActive: Boolean = false,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1241,7 +1278,7 @@ private fun ReaderSettingsSectionHeader(
         if (badgeText != null) {
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (badgeActive) palette.PrimaryContainer else Color.White.copy(alpha = 0.06f),
+                color = if (badgeActive) palette.PrimaryContainer else palette.IconBg,
             ) {
                 Text(
                     text = badgeText,
@@ -1258,7 +1295,7 @@ private fun ReaderSettingsSectionHeader(
 private fun ReaderSettingsGroupCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -1280,7 +1317,7 @@ private fun ReaderSettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1294,7 +1331,7 @@ private fun ReaderSettingsSwitchRow(
                 .clip(RoundedCornerShape(11.dp))
                 .background(
                     if (checked) palette.PrimaryContainer
-                    else Color.White.copy(alpha = 0.05f),
+                    else palette.IconBg,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -1348,7 +1385,7 @@ private fun ReaderFilterSourceRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     val formattedCount = remember(domainCount) {
         domainCount?.let {
             NumberFormat.getNumberInstance(Locale("vi", "VN")).format(it)
@@ -1406,7 +1443,7 @@ private fun ReaderSettingsActionRow(
     isDestructive: Boolean,
     onClick: () -> Unit,
 ) {
-    val palette = ReaderSettingsPalette
+    val palette = readerSheetPalette()
     val accentColor = if (isDestructive) palette.Destructive else palette.Primary
     val containerColor = if (isDestructive) palette.DestructiveContainer else palette.PrimaryContainer
 
@@ -1467,35 +1504,27 @@ private fun ReaderSettingsSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val palette = readerSheetPalette()
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Color.White,
-            checkedTrackColor = ReaderSettingsPalette.Primary,
-            uncheckedThumbColor = Color(0xFF9C94AD),
-            uncheckedTrackColor = Color(0xFF252036),
-            uncheckedBorderColor = Color(0xFF473E63),
+            checkedTrackColor = palette.Primary,
+            uncheckedThumbColor = palette.TextSecondary,
+            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+            uncheckedBorderColor = palette.CardBorder,
         ),
     )
 }
 
 @Composable
 private fun ReaderSettingsInsetDivider() {
+    val palette = readerSheetPalette()
     HorizontalDivider(
         modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-        color = ReaderSettingsPalette.Divider,
+        color = palette.Divider,
         thickness = 0.8.dp,
-    )
-}
-
-@Composable
-private fun SheetHandle() {
-    Box(
-        Modifier
-            .padding(top = 10.dp, bottom = 6.dp)
-            .size(width = 36.dp, height = 4.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50)),
     )
 }
 

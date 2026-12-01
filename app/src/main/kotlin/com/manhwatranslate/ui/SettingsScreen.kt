@@ -1,5 +1,6 @@
 package com.manhwatranslate.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,15 +13,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -115,6 +119,10 @@ import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
+import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
+import com.manhwatranslate.ui.components.ResponsiveContentFrame
+import com.manhwatranslate.ui.theme.LocalAccents
+import com.manhwatranslate.ui.theme.Motion
 import java.util.Locale
 
 // --- Bảng màu tinh chỉnh cho màn hình Cài đặt tối giản ---
@@ -146,61 +154,35 @@ private data class SettingsPalette(
 
 @Composable
 private fun rememberSettingsPalette(): SettingsPalette {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return remember(dark) {
-        if (dark) {
-            SettingsPalette(
-                background = Color(0xFF0D0A11),
-                cardBg = Color(0xFF17121E),
-                cardBorder = Color(0x18FFFFFF),
-                divider = Color(0x12FFFFFF),
-                iconTileBg = Color(0xFF251E30),
-                iconTint = Color(0xFFECE4F5),
-                textPrimary = Color(0xFFF6F1F8),
-                textSecondary = Color(0xFF9C90A8),
-                heroStart = Color(0xFF2B1C47),
-                heroMid = Color(0xFF3E1C3F),
-                heroEnd = Color(0xFF4F2039),
-                heroBorder = Color(0x30C084FC),
-                heroPrimaryBg = Color(0xFFF7E4EA),
-                heroPrimaryText = Color(0xFF3B1325),
-                heroSecondaryBg = Color(0x22FFFFFF),
-                heroSecondaryBorder = Color(0x45FFFFFF),
-                accentPurple = Color(0xFF9355F6),
-                accentPink = Color(0xFFEC4899),
-                successBg = Color(0xFF143528),
-                successText = Color(0xFF4ADE80),
-                warningBg = Color(0xFF3D2714),
-                warningText = Color(0xFFFBBF24),
-                sheetBg = Color(0xFF14101A),
-            )
-        } else {
-            SettingsPalette(
-                background = Color(0xFFFAF6F3),
-                cardBg = Color(0xFFFFFFFF),
-                cardBorder = Color(0xFFE6DCEB),
-                divider = Color(0xFFEEE6F2),
-                iconTileBg = Color(0xFFF3ECFA),
-                iconTint = Color(0xFF4A2574),
-                textPrimary = Color(0xFF221C1A),
-                textSecondary = Color(0xFF6F625C),
-                heroStart = Color(0xFF4E2D87),
-                heroMid = Color(0xFF7B2C66),
-                heroEnd = Color(0xFFA93C66),
-                heroBorder = Color(0x44FFFFFF),
-                heroPrimaryBg = Color(0xFFFFF5F8),
-                heroPrimaryText = Color(0xFF4A152E),
-                heroSecondaryBg = Color(0x26FFFFFF),
-                heroSecondaryBorder = Color(0x66FFFFFF),
-                accentPurple = Color(0xFF7C3AED),
-                accentPink = Color(0xFFDB2777),
-                successBg = Color(0xFFDCFCE7),
-                successText = Color(0xFF15803D),
-                warningBg = Color(0xFFFEF3C7),
-                warningText = Color(0xFFB45309),
-                sheetBg = Color(0xFFFFFDFB),
-            )
-        }
+    val scheme = MaterialTheme.colorScheme
+    val accents = LocalAccents.current
+    val dark = scheme.background.luminance() < 0.5f
+    return remember(dark, scheme, accents) {
+        SettingsPalette(
+            background = scheme.background,
+            cardBg = scheme.surface,
+            cardBorder = scheme.outlineVariant,
+            divider = accents.hairline,
+            iconTileBg = accents.iconTileBg,
+            iconTint = accents.iconTint,
+            textPrimary = scheme.onBackground,
+            textSecondary = scheme.onSurfaceVariant,
+            heroStart = accents.heroStart,
+            heroMid = accents.heroMiddle,
+            heroEnd = accents.heroEnd,
+            heroBorder = if (dark) accents.glowStart else Color(0x44FFFFFF),
+            heroPrimaryBg = accents.heroButton,
+            heroPrimaryText = accents.onHeroButton,
+            heroSecondaryBg = if (dark) Color(0x22FFFFFF) else Color(0x26FFFFFF),
+            heroSecondaryBorder = if (dark) Color(0x45FFFFFF) else Color(0x66FFFFFF),
+            accentPurple = accents.accentStart,
+            accentPink = accents.accentPink,
+            successBg = accents.statusSuccessBg,
+            successText = accents.statusSuccessText,
+            warningBg = accents.statusWarningBg,
+            warningText = accents.statusWarningText,
+            sheetBg = accents.sheetBg,
+        )
     }
 }
 
@@ -342,17 +324,24 @@ internal fun SettingsContent(
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0),
             topBar = {
-                SettingsTopBar(palette = palette, onBack = onBack)
+                ResponsiveContentFrame(maxWidth = 760.dp) {
+                    SettingsTopBar(palette = palette, onBack = onBack)
+                }
             },
         ) { padding ->
-            LazyColumn(
+            ResponsiveContentFrame(
+                maxWidth = 760.dp,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 36.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                 // 1. Cặp ngôn ngữ Bento đối xứng
                 item {
                     BentoLanguageSelector(
@@ -495,28 +484,27 @@ internal fun SettingsContent(
                     }
                 }
             }
+            }
         }
     }
 
     // --- Các BottomSheet gọn gàng cho từng nhóm cài đặt ---
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    activeSheet?.let { sheet ->
-        ModalBottomSheet(
+    activeSheet?.let { currentSheet ->
+        ManhwaModalBottomSheet(
             onDismissRequest = { activeSheet = null },
             sheetState = sheetState,
-            containerColor = palette.sheetBg,
-            contentColor = palette.textPrimary,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = {
-                Box(
-                    Modifier
-                        .padding(top = 12.dp, bottom = 6.dp)
-                        .size(width = 38.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(palette.textSecondary.copy(alpha = 0.35f)),
-                )
-            },
         ) {
+            AnimatedContent(
+                targetState = currentSheet,
+                transitionSpec = {
+                    Motion.horizontalTabSlide(
+                        forward = targetState == SettingsSheet.FONT_LIBRARY || targetState.ordinal >= initialState.ordinal,
+                    )
+                },
+                label = "settingsSheetSlide",
+                modifier = Modifier.navigationBarsPadding().imePadding(),
+            ) { sheet ->
             when (sheet) {
                 SettingsSheet.SOURCE_LANG -> SelectionListSheet(
                     palette = palette,
@@ -650,6 +638,7 @@ internal fun SettingsContent(
                     onClose = { activeSheet = null },
                 )
             }
+            }
         }
     }
 }
@@ -666,7 +655,7 @@ private fun SettingsTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

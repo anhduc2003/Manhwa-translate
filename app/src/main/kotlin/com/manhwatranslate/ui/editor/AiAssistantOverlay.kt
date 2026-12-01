@@ -1,5 +1,6 @@
 package com.manhwatranslate.ui.editor
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,7 +83,9 @@ import com.manhwatranslate.ai.AiProviderPreset
 import com.manhwatranslate.ai.CuratedOfflineModels
 import com.manhwatranslate.ui.AiChatMessageUi
 import com.manhwatranslate.ui.EditorUiState
+import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.theme.LocalAccents
+import com.manhwatranslate.ui.theme.Motion
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,17 +113,17 @@ fun AiAssistantBottomSheet(
     var activeTab by remember { mutableIntStateOf(0) }
     val accents = LocalAccents.current
 
-    ModalBottomSheet(
+    ManhwaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = null,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.84f)
+                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Header
@@ -130,12 +134,12 @@ fun AiAssistantBottomSheet(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = accents.heroButton.copy(alpha = 0.16f),
+                    color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Icon(
                         Icons.Outlined.AutoAwesome,
                         contentDescription = null,
-                        tint = accents.heroButton,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(8.dp).size(18.dp),
                     )
                 }
@@ -176,32 +180,39 @@ fun AiAssistantBottomSheet(
                 )
             }
 
-            if (activeTab == 0) {
-                AiChatTabContent(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onUpdateInput = onUpdateInput,
-                    onSendPrompt = onSendPrompt,
-                    onCancelChat = onCancelChat,
-                    onApplyPendingPlan = onApplyPendingPlan,
-                    onUndoBatch = onUndoBatch,
-                    onOpenModelTab = { activeTab = 1 },
-                    onSetDeepThinking = onSetDeepThinking,
-                    onSetAutoExecute = onSetAutoExecute,
-                )
-            } else {
-                AiModelConfigTabContent(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onSelectPreset = onSelectPreset,
-                    onUpdateConfig = onUpdateConfig,
-                    onSaveApiKey = onSaveApiKey,
-                    onSetHybridInstant = onSetHybridInstant,
-                    onSetOfflineHardware = onSetOfflineHardware,
-                    onFetchLiveModels = onFetchLiveModels,
-                    onTestConnection = onTestConnection,
-                    onDownloadOfflineModel = onDownloadOfflineModel,
-                )
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { Motion.horizontalTabSlide(forward = targetState > initialState) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "aiTabSlide",
+            ) { tab ->
+                if (tab == 0) {
+                    AiChatTabContent(
+                        state = state,
+                        modifier = Modifier.fillMaxHeight(),
+                        onUpdateInput = onUpdateInput,
+                        onSendPrompt = onSendPrompt,
+                        onCancelChat = onCancelChat,
+                        onApplyPendingPlan = onApplyPendingPlan,
+                        onUndoBatch = onUndoBatch,
+                        onOpenModelTab = { activeTab = 1 },
+                        onSetDeepThinking = onSetDeepThinking,
+                        onSetAutoExecute = onSetAutoExecute,
+                    )
+                } else {
+                    AiModelConfigTabContent(
+                        state = state,
+                        modifier = Modifier.fillMaxHeight(),
+                        onSelectPreset = onSelectPreset,
+                        onUpdateConfig = onUpdateConfig,
+                        onSaveApiKey = onSaveApiKey,
+                        onSetHybridInstant = onSetHybridInstant,
+                        onSetOfflineHardware = onSetOfflineHardware,
+                        onFetchLiveModels = onFetchLiveModels,
+                        onTestConnection = onTestConnection,
+                        onDownloadOfflineModel = onDownloadOfflineModel,
+                    )
+                }
             }
         }
     }
