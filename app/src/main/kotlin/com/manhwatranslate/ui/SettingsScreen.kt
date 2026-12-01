@@ -3044,7 +3044,7 @@ private fun AboutSheet(
                 )
                 Text(
                     text = "Phát triển bởi Developer: AmodsubVN",
-                    color = palette.accent,
+                    color = palette.accentPurple,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -3064,7 +3064,7 @@ private fun AboutSheet(
                 )
                 Text(
                     text = "Quyền riêng tư: Hình ảnh truyện được lưu và xử lý cục bộ trên thiết bị của bạn; khi dùng bộ dịch API, chỉ văn bản thoại đã trích xuất được gửi đi.",
-                    color = palette.textTertiary,
+                    color = palette.textSecondary.copy(alpha = 0.85f),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
