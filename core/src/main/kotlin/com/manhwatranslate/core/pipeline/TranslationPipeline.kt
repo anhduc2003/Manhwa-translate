@@ -90,7 +90,7 @@ data class PipelineOptions(
      */
     val maxBandHeight: Int = 6000,
     /** How far around the ideal cut the search for a blank row may wander. */
-    val bandSearchPx: Int = 320,
+    val bandSearchPx: Int = 480,
     /** Context kept on each side of a slice so a block near the seam is read whole. */
     val bandMarginPx: Int = 320,
     /** Run the bundled on-device U-Net detector to recover missed small/artwork text. */
@@ -112,6 +112,7 @@ private const val REREAD_MIN_PADDING = 8
  */
 private const val PAGE_SIZE_PULL_MIN = 0.9f
 private const val PAGE_SIZE_PULL_MAX = 1.22f
+private const val SEAM_RENDER_OVERLAP_PX = 80
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -227,31 +228,63 @@ class TranslationPipeline(
         val from = (ideal - search).coerceAtLeast(1)
         val to = (ideal + search).coerceAtMost(page.height - 1)
         if (to <= from) return ideal.coerceIn(1, page.height - 1)
-        var bestRow = ideal
-        var bestSpread = Float.MAX_VALUE
-        for (y in from until to) {
+        // Evaluate each candidate row using both its own flatness and a vertical safety slab
+        // around it: a 10px gap between lines inside a white speech bubble looks flat on one row
+        // but has dark outlines and lettering right beside it, whereas a true panel gutter stays
+        // clean across the entire slab.
+        val rowMean = DoubleArray(page.height)
+        val rowStd = DoubleArray(page.height)
+        val rowDark = IntArray(page.height)
+        val slabFrom = (from - 10).coerceAtLeast(0)
+        val slabTo = (to + 10).coerceAtMost(page.height - 1)
+        for (y in slabFrom..slabTo) {
             var sum = 0.0
             var sumSquares = 0.0
             var count = 0
+            var dark = 0
             var x = 0
             while (x < page.width) {
                 val value = Colors.luminance(page.get(x, y)).toDouble()
                 sum += value
                 sumSquares += value * value
+                if (value < 200.0) dark++
                 count++
-                x += 4
+                x += 2
             }
-            if (count == 0) continue
-            val mean = sum / count
-            val variance = (sumSquares / count - mean * mean).toDouble()
-            val spread = (kotlin.math.sqrt(if (variance > 0) variance else 0.0) + (255.0 - mean) * 0.6).toFloat()
-            if (spread < bestSpread) {
-                bestSpread = spread
+            if (count > 0) {
+                val mean = sum / count
+                val variance = (sumSquares / count - mean * mean).coerceAtLeast(0.0)
+                rowMean[y] = mean
+                rowStd[y] = kotlin.math.sqrt(variance)
+                rowDark[y] = dark
+            }
+        }
+        var bestRow = ideal.coerceIn(1, page.height - 1)
+        var bestScore = Double.MAX_VALUE
+        for (y in from until to) {
+            var maxStd = 0.0
+            var totalDark = 0
+            var minMean = 255.0
+            for (ny in maxOf(slabFrom, y - 8)..minOf(slabTo, y + 8)) {
+                if (rowStd[ny] > maxStd) maxStd = rowStd[ny]
+                if (rowMean[ny] < minMean) minMean = rowMean[ny]
+                totalDark += rowDark[ny]
+            }
+            val score = rowStd[y] + maxStd * 0.8 + (255.0 - rowMean[y]) * 0.5 +
+                (255.0 - minMean) * 0.35 + totalDark * 4.0
+            if (score < bestScore) {
+                bestScore = score
                 bestRow = y
             }
         }
         return bestRow.coerceIn(1, page.height - 1)
     }
+
+    private data class SeamPatch(
+        val pageX: Int,
+        val pageY: Int,
+        val image: ArgbImage,
+    )
 
     /**
      * One band's work, kept in the slice's own coordinates so the render can paste straight back
@@ -285,6 +318,7 @@ class TranslationPipeline(
         val skipped = ArrayList<TextRegion>()
         val warnings = ArrayList<String>()
         val works = ArrayList<BandWork>()
+        val seamPatches = ArrayList<SeamPatch>()
         val pagePixelsInMask = LinkedHashMap<Int, Int>()
         var nextId = 0
 
@@ -311,6 +345,30 @@ class TranslationPipeline(
             scoped(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
             val prepared = prepare(slice, detected, options, warnings)
             cleaned.blit(prepared.cleaned.crop(RectI(0, coreTop, page.width, coreBottom)), 0, band.first)
+            // Preserve erased regions that cross a band boundary so the adjacent band does not
+            // overwrite half of a straddling bubble with raw untranslated source ink.
+            for (region in prepared.regions) {
+                val erasedBox = region.box.expanded(48)
+                val left = erasedBox.left.coerceIn(0, page.width)
+                val right = erasedBox.right.coerceIn(left, page.width)
+                if (right <= left) continue
+                if (erasedBox.top < coreTop) {
+                    val top = erasedBox.top.coerceAtLeast(0)
+                    val bottom = minOf(coreTop, prepared.cleaned.height)
+                    if (bottom > top) {
+                        val rect = RectI(left, top, right, bottom)
+                        seamPatches += SeamPatch(left, contextTop + top, prepared.cleaned.crop(rect))
+                    }
+                }
+                if (erasedBox.bottom > coreBottom) {
+                    val top = coreBottom.coerceAtLeast(0)
+                    val bottom = minOf(erasedBox.bottom, prepared.cleaned.height)
+                    if (bottom > top) {
+                        val rect = RectI(left, top, right, bottom)
+                        seamPatches += SeamPatch(left, contextTop + top, prepared.cleaned.crop(rect))
+                    }
+                }
+            }
             val numbered = prepared.regions.map { it.copy(id = nextId++) }
             // Bands renumber their regions, so the page-level report carries the ids the caller sees.
             val renumbered = prepared.regions.mapIndexed { index, region -> region.id to numbered[index].id }.toMap()
@@ -320,6 +378,9 @@ class TranslationPipeline(
             works += BandWork(band, contextTop, contextBottom, numbered, prepared.skipped)
             regions += numbered.map { it.translated(0, contextTop) }
             skipped += prepared.skipped.map { it.translated(0, contextTop) }
+        }
+        for (patch in seamPatches) {
+            cleaned.blit(patch.image, patch.pageX, patch.pageY)
         }
 
         if (regions.isEmpty()) {
@@ -369,19 +430,42 @@ class TranslationPipeline(
         val byId = batch.translations.associateBy { it.regionId }
 
         onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
+        val pageLetteringPx = medianLetteringPx(regions)
         var drawn = 0
         for (work in works) {
-            val coreTop = work.band.first - work.contextTop
-            val coreBottom = work.band.last + 1 - work.contextTop
-            val coreBox = RectI(0, coreTop, page.width, coreBottom)
-            if (work.regions.isEmpty()) {
+            // Include every region whose rendered box overlaps this band so blocks crossing a band
+            // seam draw continuously across both halves instead of clipping at the cut line.
+            val overlapping = regions.filter { pageRegion ->
+                val box = expandedBox(pageRegion.uprightBox(), options.boxExpansion)
+                box.bottom + SEAM_RENDER_OVERLAP_PX >= work.band.first &&
+                    box.top - SEAM_RENDER_OVERLAP_PX <= work.band.last + 1
+            }
+            if (overlapping.isEmpty()) {
+                val coreBox = RectI(0, work.band.first, page.width, work.band.last + 1)
                 rendered.blit(cleaned.crop(coreBox), 0, work.band.first)
                 continue
             }
-            val bandCleaned = cleaned.crop(RectI(0, work.contextTop, page.width, work.contextBottom))
-            val bandTranslations = work.regions.mapNotNull { byId[it.id] }
-            val bandImage = compose(bandCleaned, work.regions, bandTranslations, options) { drawn += it }
-            rendered.blit(bandImage.crop(coreBox), 0, work.band.first)
+            val sliceTop = minOf(
+                work.contextTop,
+                overlapping.minOf { expandedBox(it.uprightBox(), options.boxExpansion).top } - SEAM_RENDER_OVERLAP_PX,
+            ).coerceAtLeast(0)
+            val sliceBottom = maxOf(
+                work.contextBottom,
+                overlapping.maxOf { expandedBox(it.uprightBox(), options.boxExpansion).bottom } + SEAM_RENDER_OVERLAP_PX,
+            ).coerceAtMost(page.height)
+            val bandCleaned = cleaned.crop(RectI(0, sliceTop, page.width, sliceBottom))
+            val sliceRegions = overlapping.map { it.translated(0, -sliceTop) }
+            val bandTranslations = overlapping.mapNotNull { byId[it.id] }
+            val bandImage = compose(
+                bandCleaned,
+                sliceRegions,
+                bandTranslations,
+                options,
+                pageLetteringPxOverride = pageLetteringPx,
+            ) { count -> drawn += count }
+            val coreTop = work.band.first - sliceTop
+            val coreBottom = work.band.last + 1 - sliceTop
+            rendered.blit(bandImage.crop(RectI(0, coreTop, page.width, coreBottom)), 0, work.band.first)
         }
         onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $drawn khối chữ"))
         onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
@@ -1254,9 +1338,10 @@ class TranslationPipeline(
         regions: List<TextRegion>,
         translations: List<RegionTranslation>,
         options: PipelineOptions,
+        pageLetteringPxOverride: Float? = null,
         onPlanned: (Int) -> Unit,
     ): ArgbImage {
-        val items = planItems(cleaned, regions, translations, options)
+        val items = planItems(cleaned, regions, translations, options, pageLetteringPxOverride = pageLetteringPxOverride)
         onPlanned(items.size)
         return compositor.compose(cleaned.copy(), items)
     }
@@ -1287,10 +1372,11 @@ class TranslationPipeline(
         options: PipelineOptions,
         faces: MutableMap<Int, String?>? = null,
         fontSizes: MutableMap<Int, Float>? = null,
+        pageLetteringPxOverride: Float? = null,
     ): List<RenderItem> {
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
-        val pageLetteringPx = medianLetteringPx(regions)
+        val pageLetteringPx = pageLetteringPxOverride ?: medianLetteringPx(regions)
         val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
         for (region in orderedRegions) {
             val override = region.styleOverride

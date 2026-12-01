@@ -347,6 +347,88 @@ class TranslationPipelineTest {
     }
 
     @Test
+    fun `a bubble straddling a band seam is erased and drawn cleanly on both sides`() {
+        val pageWidth = 720
+        val pageHeight = 2000
+        val image = ArgbImage.filled(pageWidth, pageHeight, Colors.opaque(252, 252, 252))
+        // Two-line speech bubble straddling forced band boundary y = 1000 (centerY = 985 in band 1,
+        // bottom line = 1020..1060 in band 2).
+        val line1 = RectI(220, 910, 500, 950)
+        val line2 = RectI(220, 1020, 500, 1060)
+        val bubbleBox = RectI(216, 906, 504, 1064)
+        for (line in listOf(line1, line2)) {
+            for (y in line.top until line.bottom) {
+                for (x in line.left until line.right) image.set(x, y, Colors.opaque(16, 16, 16))
+            }
+        }
+        val regionRecognizer = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                if (tile.rect.top > 900 || tile.rect.bottom < 1070) return emptyList()
+                return listOf(
+                    TextRegion(
+                        id = 0,
+                        box = bubbleBox,
+                        lines = listOf(TextLine(line1, "ABOUT"), TextLine(line2, "WHAT?")),
+                        text = "ABOUT WHAT?",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            }
+        }
+        val paintCompositor = object : PageCompositor {
+            override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
+                val out = page.copy()
+                for (item in items) {
+                    val b = item.layout.box
+                    for (y in b.top.coerceAtLeast(0) until b.bottom.coerceAtMost(out.height)) {
+                        for (x in b.left.coerceAtLeast(0) until b.right.coerceAtMost(out.width)) {
+                            out.set(x, y, Colors.opaque(20, 80, 220))
+                        }
+                    }
+                }
+                return out
+            }
+        }
+        val seamPipeline = TranslationPipeline(
+            recognizer = regionRecognizer,
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "VE CAI GI CO?" }
+                },
+            ),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = paintCompositor,
+        )
+        val result = runBlocking {
+            seamPipeline.process(
+                image,
+                PipelineOptions(
+                    script = SourceScript.LATIN,
+                    maxTileHeight = 1400,
+                    maxBandHeight = 1000,
+                    bandSearchPx = 0,
+                    sfxSensitivity = com.manhwatranslate.core.scan.SfxSensitivity.OFF,
+                ),
+            )
+        }
+        assertTrue(
+            Colors.luminance(result.cleanedImage.get(360, 1040)) > 200f,
+            "bottom line below band seam must be completely erased",
+        )
+        assertTrue(
+            Colors.blue(result.image.get(360, 930)) > 180 &&
+                Colors.blue(result.image.get(360, 1040)) > 180,
+            "translation must be rendered continuously on both sides of the band seam",
+        )
+    }
+
+    @Test
     fun `a broken recognizer falls back to the backup`() {
         val page = ArgbImage.filled(600, 600, Colors.opaque(250, 250, 250))
         val box = RectI(120, 100, 320, 120)
