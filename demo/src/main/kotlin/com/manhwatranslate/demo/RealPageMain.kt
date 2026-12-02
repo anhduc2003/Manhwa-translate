@@ -103,7 +103,10 @@ fun main(args: Array<String>) {
         compositor = Java2DCompositor(measurer),
         backgroundFiller = filler,
     )
+    val forcedEraseMode = System.getProperty("erase.mode")
+        ?.let { name -> com.manhwatranslate.core.erase.EraseMode.entries.firstOrNull { it.name.equals(name, true) } }
     val options = PipelineOptions(
+        eraseMode = forcedEraseMode ?: com.manhwatranslate.core.erase.EraseMode.AUTO,
         target = TranslationLanguage.VIETNAMESE,
         // `-Pfont=condensed` sets every block in the shout/title face, which is how a reader picks
         // it in the settings; it is also the face whose glyph coverage a real page exposed.

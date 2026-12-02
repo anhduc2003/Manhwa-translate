@@ -35,6 +35,15 @@ class LamaFiller(
     private val outputName: String
     val loadMillis: Long
 
+    private var outputScale = 255f
+
+    /**
+     * True for the export that takes one `[1, 4, H, W]` tensor — RGB in 0..1 with the hole as the
+     * fourth channel — instead of the two-input graph. The weights are the same model; only the
+     * graph's surface differs, so the window is packed differently and nothing else changes.
+     */
+    private var packed = false
+
     /** Largest side the graph is asked for; LaMa's receptive field stops paying off beyond this. */
     private val maxSide = 512
 
@@ -48,7 +57,8 @@ class LamaFiller(
         outputName = session.outputNames.first()
         val imageShape = (session.inputInfo[imageInput]?.info as? TensorInfo)?.shape?.toList()
         val maskShape = (session.inputInfo[maskInput]?.info as? TensorInfo)?.shape?.toList()
-        println("LaMa: image $imageInput $imageShape, mask $maskInput $maskShape, output $outputName")
+        packed = session.inputNames.size == 1
+        println("LaMa: image $imageInput $imageShape, mask $maskInput $maskShape, output $outputName, packed=$packed")
     }
 
     override val probeSize: Int = 256
@@ -125,7 +135,9 @@ class LamaFiller(
                 val inMask = sx >= mask.left && sy >= mask.top && sx < mask.right && sy < mask.bottom
                 val marked = inMask && mask.at(sx - mask.left, sy - mask.top)
                 hole[index] = if (marked) 1f else 0f
-                if (premultiply && marked) {
+                // The packed graph reads the hole from the fourth channel and the page from the
+                // first three, so the lettering has to be blanked there the way MI-GAN wants it.
+                if ((premultiply || packed) && marked) {
                     image[index] = 0f
                     image[plane + index] = 0f
                     image[2 * plane + index] = 0f
@@ -136,19 +148,25 @@ class LamaFiller(
                 }
             }
         }
-        val output = OnnxTensor.createTensor(env, FloatBuffer.wrap(image), longArrayOf(1, 3, side.toLong(), side.toLong()))
-            .use { imageTensor ->
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(hole), longArrayOf(1, 1, side.toLong(), side.toLong()))
-                    .use { maskTensor ->
-                        session.run(mapOf(imageInput to imageTensor, maskInput to maskTensor)).use { result ->
-                            val values = result.get(outputName).orElse(result.get(0)) as? OnnxTensor ?: return null
-                            FloatArray(3 * plane).also { floats ->
-                                values.floatBuffer.rewind()
-                                values.floatBuffer.get(floats)
+        val output = if (packed) {
+            val batch = FloatArray(4 * plane)
+            System.arraycopy(image, 0, batch, 0, 3 * plane)
+            System.arraycopy(hole, 0, batch, 3 * plane, plane)
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(batch), longArrayOf(1, 4, side.toLong(), side.toLong()))
+                .use { tensor ->
+                    session.run(mapOf(imageInput to tensor)).use { result -> readOutput(result, plane) }
+                }
+        } else {
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(image), longArrayOf(1, 3, side.toLong(), side.toLong()))
+                .use { imageTensor ->
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(hole), longArrayOf(1, 1, side.toLong(), side.toLong()))
+                        .use { maskTensor ->
+                            session.run(mapOf(imageInput to imageTensor, maskInput to maskTensor)).use { result ->
+                                readOutput(result, plane)
                             }
                         }
-                    }
-            }
+                }
+        } ?: return null
         for (y in 0 until side) {
             val dstY = y0 + y
             if (dstY >= crop.height) break
@@ -247,7 +265,21 @@ class LamaFiller(
 
     private fun roundUpTo8(value: Int): Int = (value + 7) / 8 * 8
 
-    private fun channel(value: Float): Int = (value * 255f).roundToInt().coerceIn(0, 255)
+    /**
+     * LaMa's exports disagree on the output scale: the Carve graph answers in 0..255, others in
+     * 0..1. One sample decides which, so the fill is not painted white by a factor of 255.
+     */
+    private fun readOutput(result: OrtSession.Result, plane: Int): FloatArray? {
+        val values = result.get(outputName).orElse(result.get(0)) as? OnnxTensor ?: return null
+        return FloatArray(3 * plane).also { floats ->
+            values.floatBuffer.rewind()
+            values.floatBuffer.get(floats)
+            outputScale = if (floats.any { it > 2f }) 1f else 255f
+        }
+    }
+
+    private fun channel(value: Float): Int =
+        (value * outputScale).roundToInt().coerceIn(0, 255)
 
     override fun close() {
         runCatching { session.close() }

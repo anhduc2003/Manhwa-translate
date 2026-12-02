@@ -41,6 +41,13 @@ private const val PAGE_PLATE_SPAN = 0.8f
 /** Colour distance within which a pixel is the region's own paper rather than something on it. */
 private const val PAPER_TOLERANCE = 24f
 
+/**
+ * Furthest the mask may grow past what it already covers, in pixels. A region whose line height was
+ * read as the whole block would otherwise walk a third of that height out of every stroke and paint
+ * the page; a letter's own body is never this far from its ink.
+ */
+private const val ABSORB_MAX_REACH = 48
+
 /** Share of a page plate that may sit inside the text box and still count as page. */
 private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
@@ -215,7 +222,7 @@ class TextMaskBuilder(
             height = height,
             backgroundAt = backgroundAt,
             texture = texture,
-            reach = maxOf(3, lineHeight / 3),
+            reach = maxOf(3, minOf(lineHeight / 3, ABSORB_MAX_REACH)),
         )
         protectArtwork(mask, segmented.notLettering, width, height)
         val pagePlate = pagePlate(
