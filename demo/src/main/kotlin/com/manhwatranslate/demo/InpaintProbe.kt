@@ -59,6 +59,15 @@ fun main(args: Array<String>) {
     val millis = (System.nanoTime() - began) / 1_000_000
 
     ImageIO.write(page.toBufferedImage(), "png", File(outDir, "source.png"))
+    val maskImage = java.awt.image.BufferedImage(mask.width, mask.height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    for (y in 0 until mask.height) {
+        for (x in 0 until mask.width) {
+            val on = mask.at(x, y)
+            maskImage.setRGB(x, y, if (on) 0xFFFFFF else 0x000000)
+        }
+    }
+    ImageIO.write(maskImage, "png", File(outDir, "mask.png"))
+    java.io.File(outDir, "mask.txt").writeText("${mask.left} ${mask.top} ${mask.width} ${mask.height}")
     ImageIO.write(filled.toBufferedImage(), "png", File(outDir, "filled.png"))
     println("$choice: ${millis}ms -> ${outDir.absolutePath}/filled.png")
 }

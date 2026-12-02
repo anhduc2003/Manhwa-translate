@@ -189,7 +189,25 @@ class TextEraser(
             // the rim exactly, so the matching and grain steps below would only pull it off the page
             // again. Measured on the glow bubble, the same fill reads 1.3 levels off the page here
             // and 19.1 when those steps are allowed to run over it.
-            val erased = diffuse(target, mask)
+            //
+            // Tone is all it has, though. A page whose paper carries a stipple or a grain comes back
+            // smooth from the harmonic fill, which on a bubble that is textured reads as a patch of
+            // airbrush. The patch fill has exactly that detail and the wrong tone, so the hole takes
+            // the harmonic fill's colour and the patch fill's texture, and the tone stays inside a
+            // level of the page.
+            val toneValues = HarmonicFill.reconstruct(target, mask, options.diffusionPasses)
+            val began = System.nanoTime()
+            val patched = if (mask.markedCount() <= PATCH_MAX_PIXELS && patchMillis < options.patchBudgetMillis) {
+                fillWithPatches(target, mask)
+            } else {
+                0
+            }
+            patchMillis += (System.nanoTime() - began) / 1_000_000
+            val erased = if (patched > 0) {
+                applyToneWithTexture(target, mask, toneValues)
+            } else {
+                writeValues(target, mask, toneValues)
+            }
             if (options.removeResidualInk) eraseResidualInk(target, mask)
             return EraseStats(
                 mode = EraseMode.DIFFUSION,
@@ -812,6 +830,10 @@ class TextEraser(
         const val HALO_RADIUS = 4
         /** Tone travel across a region past which one colour cannot stand in for the page. */
         const val SOLID_TONE_LIMIT = 10
+        /** Blur radius the patch fill's texture is measured against, in pixels. */
+        const val TEXTURE_RADIUS = 3
+        /** Most a texture pass may move a pixel from the tone it was given. */
+        const val TEXTURE_LIMIT = 12
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
 
@@ -1068,19 +1090,124 @@ class TextEraser(
         return false
     }
 
-    /** Paints the harmonic reconstruction of the background, one masked pixel at a time. */
-    private fun diffuse(target: ArgbImage, mask: TextMask): Int {
-        val filled = HarmonicFill.reconstruct(target, mask, options.diffusionPasses)
-        var erased = 0
+    /** Writes one packed value per mask pixel into the page, returning how many it painted. */
+    private fun writeValues(target: ArgbImage, mask: TextMask, values: IntArray): Int {
+        var written = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
                 val index = y * mask.width + x
                 if (mask.data[index].toInt() == 0) continue
-                target.set(mask.left + x, mask.top + y, filled[index])
-                erased++
+                target.set(mask.left + x, mask.top + y, values[index])
+                written++
             }
         }
-        return erased
+        return written
     }
+
+    /**
+     * Gives the hole [tone]'s colour with the page's own texture on top.
+     *
+     * The texture is whatever the patch fill put there above its own local average: the difference
+     * between the patched pixel and a blur of it. Adding that to the harmonic value keeps the grain
+     * and the stipple — the part a patch copies faithfully — while the low frequency, which is what
+     * the patch fill gets wrong across a glow, comes from the rim instead.
+     */
+    private fun applyToneWithTexture(target: ArgbImage, mask: TextMask, tone: IntArray): Int {
+        val width = mask.width
+        val height = mask.height
+        val patched = IntArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                patched[y * width + x] = target.get(mask.left + x, mask.top + y)
+            }
+        }
+        val blurred = boxBlur(patched, width, height, TEXTURE_RADIUS)
+        var written = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (mask.data[index].toInt() == 0) continue
+                val base = tone[index]
+                val detail = patched[index]
+                val smooth = blurred[index]
+                // Bounded, because a patch that straddles a hard edge in the page carries a swing of
+                // a hundred levels that is not texture: unbounded, it painted the light half of a
+                // split bubble with the dark half. Grain and stipple sit well inside the bound.
+                val r = (Colors.red(detail) - Colors.red(smooth)).coerceIn(-TEXTURE_LIMIT, TEXTURE_LIMIT)
+                val g = (Colors.green(detail) - Colors.green(smooth)).coerceIn(-TEXTURE_LIMIT, TEXTURE_LIMIT)
+                val b = (Colors.blue(detail) - Colors.blue(smooth)).coerceIn(-TEXTURE_LIMIT, TEXTURE_LIMIT)
+                target.set(
+                    mask.left + x,
+                    mask.top + y,
+                    Colors.opaque(
+                        (Colors.red(base) + r).coerceIn(0, 255),
+                        (Colors.green(base) + g).coerceIn(0, 255),
+                        (Colors.blue(base) + b).coerceIn(0, 255),
+                    ),
+                )
+                written++
+            }
+        }
+        return written
+    }
+
+    /** Separable box blur over a packed crop, so the texture pass costs two passes, not a kernel. */
+    private fun boxBlur(values: IntArray, width: Int, height: Int, radius: Int): IntArray {
+        val horizontal = IntArray(values.size)
+        for (y in 0 until height) {
+            val row = y * width
+            var sumR = 0
+            var sumG = 0
+            var sumB = 0
+            var count = 0
+            for (x in -radius..radius) {
+                val sx = x.coerceIn(0, width - 1)
+                val p = values[row + sx]
+                sumR += Colors.red(p)
+                sumG += Colors.green(p)
+                sumB += Colors.blue(p)
+                count++
+            }
+            for (x in 0 until width) {
+                horizontal[row + x] = Colors.opaque(sumR / count, sumG / count, sumB / count)
+                val outX = (x - radius).coerceIn(0, width - 1)
+                val inX = (x + radius + 1).coerceIn(0, width - 1)
+                val leaving = values[row + outX]
+                val entering = values[row + inX]
+                sumR += Colors.red(entering) - Colors.red(leaving)
+                sumG += Colors.green(entering) - Colors.green(leaving)
+                sumB += Colors.blue(entering) - Colors.blue(leaving)
+            }
+        }
+        val out = IntArray(values.size)
+        for (x in 0 until width) {
+            var sumR = 0
+            var sumG = 0
+            var sumB = 0
+            var count = 0
+            for (y in -radius..radius) {
+                val sy = y.coerceIn(0, height - 1)
+                val p = horizontal[sy * width + x]
+                sumR += Colors.red(p)
+                sumG += Colors.green(p)
+                sumB += Colors.blue(p)
+                count++
+            }
+            for (y in 0 until height) {
+                out[y * width + x] = Colors.opaque(sumR / count, sumG / count, sumB / count)
+                val outY = (y - radius).coerceIn(0, height - 1)
+                val inY = (y + radius + 1).coerceIn(0, height - 1)
+                val leaving = horizontal[outY * width + x]
+                val entering = horizontal[inY * width + x]
+                sumR += Colors.red(entering) - Colors.red(leaving)
+                sumG += Colors.green(entering) - Colors.green(leaving)
+                sumB += Colors.blue(entering) - Colors.blue(leaving)
+            }
+        }
+        return out
+    }
+
+    private fun diffuse(target: ArgbImage, mask: TextMask): Int =
+        writeValues(target, mask, HarmonicFill.reconstruct(target, mask, options.diffusionPasses))
 
 }
