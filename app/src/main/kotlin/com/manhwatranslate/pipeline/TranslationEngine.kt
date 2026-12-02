@@ -47,6 +47,11 @@ class TranslationEngine(
      * coloured with no prompt and no setting. Null keeps every page as cleaned.
      */
     private val colorizeModel: () -> com.manhwatranslate.core.colorize.ColorFieldModel? = { null },
+    /**
+     * Starts whatever fetches or setup the settings imply before a page runs. It must not block:
+     * every graph the APK no longer carries has a bundled stand-in that answers this page.
+     */
+    private val prepareModels: (AppSettings) -> Unit = {},
 ) {
 
     private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
@@ -72,6 +77,7 @@ class TranslationEngine(
         onDetected: (List<TextRegion>) -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
+        prepareModels(settings)
         val pipeline = createPipeline(settings)
         return pipeline.process(
             page = page,

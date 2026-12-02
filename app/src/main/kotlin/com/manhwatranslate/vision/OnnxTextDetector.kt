@@ -24,6 +24,8 @@ class OnnxTextDetector(
     context: Context,
     private val accelerator: OnnxAccelerator,
     private val threshold: Float = DEFAULT_THRESHOLD,
+    /** Where the graphs this build no longer carries come from; null keeps it to the assets. */
+    private val models: OptionalModelStore? = null,
 ) : TextDetector, Closeable {
 
     private val assets = context.applicationContext.assets
@@ -38,14 +40,26 @@ class OnnxTextDetector(
         current: OnnxAccelerator.ManagedSession?,
         assetPath: String,
         modelName: String,
+    ): OnnxAccelerator.ManagedSession? =
+        openSession(current, modelName) { runCatching { assets.open(assetPath).use { it.readBytes() } }.getOrNull() }
+
+    /**
+     * Opens [current]'s successor from the graph [read] hands over, which is either the fetched copy
+     * or the asset it replaces. An absent graph is not an error: the caller falls through to the
+     * next detector, and nothing is read when the open session still fits.
+     */
+    private fun openSession(
+        current: OnnxAccelerator.ManagedSession?,
+        modelName: String,
+        read: () -> ByteArray?,
     ): OnnxAccelerator.ManagedSession? {
         if (current != null && current.modeAtCreation == accelerator.mode) return current
+        val graph = read() ?: return null
         current?.let { runCatching { it.close() } }
         return runCatching {
-            val bytes = assets.open(assetPath).use { it.readBytes() }
             accelerator.openFromBytes(
                 modelName = modelName,
-                bytes = bytes,
+                bytes = graph,
                 preferGpuForAuto = false,
             )
         }.getOrNull()
@@ -56,7 +70,10 @@ class OnnxTextDetector(
         val proposals = ArrayList<RectI>()
 
         synchronized(lock) {
-            comicDetSession = openAssetSession(comicDetSession, COMIC_DETECTOR_ASSET, "Bubble/Text (ComicDetector)")
+            comicDetSession = openSession(comicDetSession, "Bubble/Text (ComicDetector)") {
+                models?.bytes(OptionalModelStore.Model.COMIC_DETECTOR)
+                    ?: runCatching { assets.open(COMIC_DETECTOR_ASSET).use { it.readBytes() } }.getOrNull()
+            }
             comicDetSession?.let { session ->
                 proposals += detectComicDetector(session, image)
             }

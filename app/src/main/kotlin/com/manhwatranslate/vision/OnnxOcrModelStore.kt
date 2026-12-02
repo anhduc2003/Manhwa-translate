@@ -54,6 +54,9 @@ class OnnxOcrModelStore(
         val bundledDetAsset: String? = null,
         val bundledRecAsset: String? = null,
         val bundledDictAsset: String? = null,
+        /** Pinned size and digest of [recUrl] when it is this repository's own graph. */
+        val recBytes: Long = 0L,
+        val recSha256: String = "",
     ) {
         val isBuiltIn: Boolean get() = bundledRecAsset != null
     }
@@ -117,7 +120,16 @@ class OnnxOcrModelStore(
             ?: File(packDir, DICT_FILE).takeIf { it.isFile && it.length() > 0L }?.let { ModelSource.DiskFile(it) }
             ?: pack.bundledDictAsset?.let { ModelSource.BundledAsset(it) }
 
-        return ResolvedFiles(detSource = det, recSource = rec, dictSource = dict, packId = pack.id)
+        // A pack that is chosen but not downloaded yet, or whose download failed, still leaves the
+        // app able to read a page: the smallest recognizer this build carries answers instead, which
+        // is why the bundled tiny pair is never a wasted megabyte.
+        val tiny = ModelSource.BundledAsset(BUNDLED_TINY_REC)
+        return ResolvedFiles(
+            detSource = det,
+            recSource = rec ?: tiny,
+            dictSource = dict ?: if (rec == null) ModelSource.BundledAsset(BUNDLED_TINY_DICT) else null,
+            packId = pack.id,
+        )
     }
 
     suspend fun downloadPack(
@@ -127,22 +139,29 @@ class OnnxOcrModelStore(
         val pack = packForId(packId)
         if (pack.isBuiltIn) return
         val dir = dirForPack(pack.id).apply { mkdirs() }
-        val files = buildList {
-            add(Triple("Mô hình dò vùng chữ (det.onnx)", pack.detUrl, DET_FILE))
-            add(Triple("Mô hình nhận dạng chữ (rec.onnx)", pack.recUrl, REC_FILE))
-            pack.dictUrl?.let { add(Triple("Bảng ký tự (dict.txt)", it, DICT_FILE)) }
-        }
-        val totalFiles = files.size
-        for ((index, entry) in files.withIndex()) {
+        val plan = downloadPlan(pack)
+        for ((index, entry) in plan.withIndex()) {
             val (stage, url, fileName) = entry
-            val prefix = "[${index + 1}/$totalFiles] $stage"
-            ModelDownloader.downloadFileTo(
-                client = httpClient,
-                targetDir = dir,
-                url = url,
-                explicitFileName = fileName,
-                onProgress = { progress -> onStageProgress(prefix, progress) },
-            )
+            val prefix = "[${index + 1}/${plan.size}] $stage"
+            if (fileName == REC_FILE && pack.recSha256.isNotEmpty()) {
+                ModelFetch.ensure(
+                    context = appContext,
+                    target = File(dir, fileName),
+                    assetPath = pack.bundledRecAsset,
+                    url = url,
+                    bytes = pack.recBytes,
+                    sha256 = pack.recSha256,
+                    onProgress = { fraction -> onStageProgress(prefix, DownloadProgress(fraction)) },
+                ) ?: throw IOException("Không tải được mô hình nhận dạng chữ")
+            } else {
+                ModelDownloader.downloadFileTo(
+                    client = httpClient,
+                    targetDir = dir,
+                    url = url,
+                    explicitFileName = fileName,
+                    onProgress = { progress -> onStageProgress(prefix, progress) },
+                )
+            }
         }
     }
 
@@ -189,10 +208,23 @@ class OnnxOcrModelStore(
         const val REC_FILE = "rec.onnx"
         const val DICT_FILE = "dict.txt"
 
+        /**
+         * The files [downloadPack] fetches for [pack], in order. A stage with no URL is skipped,
+         * which is how a pack can keep its detector or its character table in the APK and fetch
+         * only the graph that is too big to ship.
+         */
+        fun downloadPlan(pack: Pack): List<Triple<String, String, String>> = buildList {
+            pack.detUrl.takeIf { it.isNotBlank() }
+                ?.let { add(Triple("Mô hình dò vùng chữ (det.onnx)", it, DET_FILE)) }
+            pack.recUrl.takeIf { it.isNotBlank() }
+                ?.let { add(Triple("Mô hình nhận dạng chữ (rec.onnx)", it, REC_FILE)) }
+            pack.dictUrl?.takeIf { it.isNotBlank() }
+                ?.let { add(Triple("Bảng ký tự (dict.txt)", it, DICT_FILE)) }
+        }
+
         const val BUNDLED_TINY_DET = "onnx/tiny_det.onnx"
         const val BUNDLED_TINY_REC = "onnx/tiny_rec.onnx"
         const val BUNDLED_TINY_DICT = "onnx/tiny_rec_dict.json"
-        const val BUNDLED_SMALL_REC = "onnx/small_rec.onnx"
         const val BUNDLED_SMALL_DICT = "onnx/small_rec_dict.json"
 
         private const val MONKT_BASE = "https://huggingface.co/monkt/paddleocr-onnx/resolve/main"
@@ -200,13 +232,15 @@ class OnnxOcrModelStore(
 
         val PRESETS: List<Pack> = listOf(
             Pack(
-                id = "bundled_small",
-                label = "Tích hợp sẵn · Trung / Nhật / Anh (Small Rec)",
-                hint = "Sẵn trong máy (tiny_det + small_rec 18.709 ký tự). Đọc tốt Manhua, Manga & Comic không cần tải thêm.",
-                approxSizeMb = 23,
+                id = "small",
+                label = "Trung / Nhật / Anh (Small Rec · Tải thêm)",
+                hint = "Bộ đọc 18.709 ký tự, tải một lần 21 MB. Đọc tốt Manhua, Manga & Comic.",
+                approxSizeMb = 21,
+                recUrl = "${ModelRelease.BASE}/${ModelRelease.SMALL_REC_FILE}",
                 bundledDetAsset = BUNDLED_TINY_DET,
-                bundledRecAsset = BUNDLED_SMALL_REC,
                 bundledDictAsset = BUNDLED_SMALL_DICT,
+                recBytes = ModelRelease.SMALL_REC_BYTES,
+                recSha256 = ModelRelease.SMALL_REC_SHA256,
             ),
             Pack(
                 id = "bundled_tiny",

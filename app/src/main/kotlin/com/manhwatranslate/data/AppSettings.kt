@@ -57,7 +57,7 @@ data class AppSettings(
     val paddleOcrToken: String = "",
     val useTextDetector: Boolean = true,
     val accelerationMode: AccelerationMode = AccelerationMode.AUTO,
-    val onnxOcrPackId: String = "bundled_small",
+    val onnxOcrPackId: String = "small",
     val onnxOcrDetPath: String = "",
     val onnxOcrRecPath: String = "",
     val onnxOcrDictPath: String = "",

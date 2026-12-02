@@ -88,7 +88,7 @@ fun main(args: Array<String>) {
             println("Model vá nền: ${if (aot) "AOT manga" else "LaMa manga"}, nạp ${model.loadMillis}ms")
             model
         } else if (System.getProperty("fillmodel") != null) {
-            val model = DesktopInpaintModel(File("app/src/main/assets/inpaint/migan-core-fp16.onnx").toPath())
+            val model = DesktopInpaintModel(File(System.getProperty("migan") ?: "models/migan-core-fp16.onnx").toPath())
             println("Model vá nền: MI-GAN ${model.inputWidth}x${model.inputHeight}, nạp ${model.loadMillis}ms")
             MiganBackgroundFiller(model)
         } else {
@@ -215,10 +215,15 @@ private fun fontMode(name: String?): com.manhwatranslate.core.layout.FontMode = 
 private fun openBundledOcr(): DesktopPaddleOcr? {
     val onnx = File("app/src/main/assets/onnx")
     val det = File(onnx, "tiny_det.onnx")
-    val rec = File(onnx, "small_rec.onnx")
     val dict = File(onnx, "small_rec_dict.json")
-    if (!det.isFile || !rec.isFile || !dict.isFile) {
-        println("! thiếu mô hình trong ${onnx.absolutePath}: cần tiny_det.onnx, small_rec.onnx, small_rec_dict.json")
+    // The recognizer is fetched by the app rather than shipped, so a checkout keeps its copy in
+    // `models/`, which is gitignored; the release named in ModelRelease.kt holds the same bytes.
+    val rec = listOf(File(onnx, "small_rec.onnx"), File("models/small_rec.onnx")).firstOrNull { it.isFile }
+    if (!det.isFile || rec == null || !dict.isFile) {
+        println(
+            "! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx, small_rec_dict.json và small_rec.onnx " +
+                "(tải small_rec.onnx từ release models-v2 vào models/)",
+        )
         return null
     }
     return DesktopPaddleOcr(det.toPath(), rec.toPath(), dict.toPath())
