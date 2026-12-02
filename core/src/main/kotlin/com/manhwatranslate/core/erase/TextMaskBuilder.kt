@@ -207,6 +207,16 @@ class TextMaskBuilder(
         }
         segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
         clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
+        absorbLetteringBody(
+            mask = mask,
+            notLettering = segmented.notLettering,
+            pixels = pixels,
+            width = width,
+            height = height,
+            backgroundAt = backgroundAt,
+            texture = texture,
+            reach = maxOf(3, lineHeight / 3),
+        )
         protectArtwork(mask, segmented.notLettering, width, height)
         val pagePlate = pagePlate(
             pixels = pixels,
@@ -526,6 +536,74 @@ class TextMaskBuilder(
      * included. A bubble wall that a wide box put next to a letter, or a drawing the letters touch,
      * is painted over by nothing after this: a gap in a container's outline reads as a broken page.
      */
+    /**
+     * Takes the rest of a letter's own body into the mask.
+     *
+     * A glyph is not always one colour. On the page this was measured on, the title runs from dark
+     * brown into gold along its own height, and only the brown matched the ink the region reported,
+     * so the gold half of every letter stayed on the page with the translation drawn over it. The
+     * same gap leaves a drop shadow or an outline behind whenever they are a colour of their own.
+     *
+     * What those pixels share is not a colour but a place: they are attached to lettering already
+     * found, and the region's own background does not explain them. So the growth walks out from
+     * the mask, takes any pixel the background surface cannot account for, stops at what the
+     * segmenter called artwork, and gives up after [reach] steps — a letter is a few tens of pixels
+     * tall, and anything further away belongs to the drawing.
+     */
+    private fun absorbLetteringBody(
+        mask: ByteArray,
+        notLettering: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        backgroundAt: (Int, Int) -> Int,
+        texture: Float,
+        reach: Int,
+    ): Int {
+        val tolerance = maxOf(24f, texture * 1.5f)
+        val distance = IntArray(width * height) { -1 }
+        val seed = IntArray(width * height)
+        val queue = ArrayDeque<Int>()
+        for (index in mask.indices) {
+            if (mask[index].toInt() == 0) continue
+            distance[index] = 0
+            seed[index] = pixels[index]
+            queue.addLast(index)
+        }
+        var absorbed = 0
+        while (queue.isNotEmpty()) {
+            val index = queue.removeFirst()
+            val depth = distance[index]
+            if (depth >= reach) continue
+            val x = index % width
+            val y = index / width
+            for (step in 0 until 4) {
+                val nextX = x + if (step == 0) -1 else if (step == 1) 1 else 0
+                val nextY = y + if (step == 2) -1 else if (step == 3) 1 else 0
+                if (nextX < 0 || nextY < 0 || nextX >= width || nextY >= height) continue
+                val next = nextY * width + nextX
+                if (distance[next] >= 0) continue
+                val pixel = pixels[next]
+                // The pixel has to be more like the stroke it touches than like the page behind it:
+                // that is what separates the gold half of a letter from a hatch stripe running past
+                // it, which is a different colour from the letter and only as far from the page as
+                // the page's own texture is.
+                val fromBackground = Colors.distance(pixel, backgroundAt(nextX, nextY))
+                val likeStroke = Colors.distance(pixel, seed[index]) < fromBackground
+                if (!likeStroke || fromBackground < tolerance || notLettering[next].toInt() != 0) {
+                    distance[next] = reach
+                    continue
+                }
+                mask[next] = 1
+                seed[next] = pixel
+                distance[next] = depth + 1
+                absorbed++
+                queue.addLast(next)
+            }
+        }
+        return absorbed
+    }
+
     private fun protectArtwork(mask: ByteArray, notLettering: ByteArray, width: Int, height: Int) {
         val protectedPixels = notLettering.copyOf()
         for (y in 0 until height) {

@@ -589,4 +589,40 @@ class TextMaskBuilderTest {
         }
         return Colors.opaque(channel(16), channel(8), channel(0))
     }
+
+    /**
+     * A title can run from one ink colour into another along its own height. On the page this was
+     * measured on the letters are dark brown at the top and gold at the bottom; only the brown
+     * matched the region's ink, so the gold half of every letter stayed on the page and the
+     * translation was drawn over it.
+     */
+    @Test
+    fun `a letter that changes colour down its own height is masked whole`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(246, 232, 214))
+        for (y in 90 until 104) {
+            for (x in 130 until 170) image.set(x, y, Colors.opaque(70, 50, 3))
+        }
+        // The same strokes continue in gold below the brown half, attached to it.
+        for (y in 104 until 116) {
+            for (x in 130 until 170) image.set(x, y, Colors.opaque(196, 138, 2))
+        }
+
+        val mask = requireNotNull(builder.build(image, region()))
+
+        assertTrue(mask.at(150 - mask.left, 96 - mask.top), "the brown half is lettering")
+        assertTrue(mask.at(150 - mask.left, 110 - mask.top), "the gold half is the same letter")
+    }
+
+    @Test
+    fun `artwork out of reach of the letters is not absorbed`() {
+        val image = page()
+        // A coloured band inside the crop but well past a letter's own body: that is the drawing.
+        for (y in 124 until 134) {
+            for (x in 130 until 200) image.set(x, y, Colors.opaque(210, 120, 40))
+        }
+
+        val mask = requireNotNull(builder.build(image, region()))
+
+        assertFalse(mask.at(150 - mask.left, 129 - mask.top), "artwork below the text must stay")
+    }
 }
