@@ -79,6 +79,7 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
     (project.findProperty("glyphdebug") as String?)?.let { systemProperty("glyph.debug", it) }
     (project.findProperty("maskprof") as String?)?.let { systemProperty("mask.prof", it) }
+    (project.findProperty("fillmodel") as String?)?.let { systemProperty("fillmodel", it) }
     (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")

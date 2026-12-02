@@ -1,6 +1,7 @@
 package com.manhwatranslate.demo
 
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.erase.MiganBackgroundFiller
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.SourceScript
@@ -77,6 +78,16 @@ fun main(args: Array<String>) {
     }
 
     val measurer = AwtTextMeasurer()
+    // -Pfillmodel=1 runs the erase stage with the on-device neural filler the app ships, which is
+    // the path a phone takes and the only one that can rebuild the artwork under the lettering.
+    val filler: com.manhwatranslate.core.erase.BackgroundFiller? =
+        if (System.getProperty("fillmodel") != null) {
+            val model = DesktopInpaintModel(File("app/src/main/assets/inpaint/migan-core-fp16.onnx").toPath())
+            println("Model vá nền: MI-GAN ${model.inputWidth}x${model.inputHeight}, nạp ${model.loadMillis}ms")
+            MiganBackgroundFiller(model)
+        } else {
+            null
+        }
     val pipeline = TranslationPipeline(
         recognizer = recognizer,
         translationService = TranslationService(
@@ -84,6 +95,7 @@ fun main(args: Array<String>) {
         ),
         measurer = measurer,
         compositor = Java2DCompositor(measurer),
+        backgroundFiller = filler,
     )
     val options = PipelineOptions(
         target = TranslationLanguage.VIETNAMESE,
