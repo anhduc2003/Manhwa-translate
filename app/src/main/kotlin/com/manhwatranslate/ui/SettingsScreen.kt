@@ -476,7 +476,7 @@ internal fun SettingsContent(
                                 palette = palette,
                                 icon = Icons.Outlined.Info,
                                 title = "Về ứng dụng",
-                                value = "v1.6.1 · AmodsubVN",
+                                value = "v1.6.2 · AmodsubVN",
                                 boxedIcon = false,
                                 onClick = { activeSheet = SettingsSheet.ABOUT },
                             )
@@ -3026,7 +3026,7 @@ private fun AboutSheet(
         MinimalSettingsCard(palette) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Manhwa Translate v1.6.1",
+                    text = "Manhwa Translate v1.6.2",
                     color = palette.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,

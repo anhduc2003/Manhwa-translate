@@ -706,10 +706,17 @@ class TextMaskBuilder(
             if (!anySet) java.util.Arrays.fill(roi, 1)
             return roi
         }
+        val regionSlack = region.box.expanded(maxOf(linePadding, 2)).intersection(bounds) ?: bounds
         for (line in lineRects) {
-            val rect = line
-                .expanded(linePadding)
-                .intersection(bounds)
+            val hPad = maxOf(linePadding, minOf(28, maxOf(6, (line.height * 1.25f).toInt())))
+            val vPad = maxOf(linePadding, minOf(4, line.height / 10))
+            val rect = RectI(
+                line.left - hPad,
+                line.top - vPad,
+                line.right + hPad,
+                line.bottom + vPad,
+            )
+                .intersection(regionSlack)
                 ?.translated(-bounds.left, -bounds.top)
                 ?: continue
             for (y in rect.top until rect.bottom) {

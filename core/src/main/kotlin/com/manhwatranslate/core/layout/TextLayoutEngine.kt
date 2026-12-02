@@ -67,12 +67,33 @@ data class TextLayout(
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
+    /** Shared horizontal body axis across [lineSpans] so one asymmetric row does not shift short lines off-center. */
+    private val centeredAxisX: Float? = run {
+        if (alignment != TextAlignment.CENTER || lineSpans.isEmpty()) return@run null
+        val maxW = lineSpans.maxOf { it.width }
+        if (maxW <= 0f) return@run null
+        var weightedSum = 0.0
+        var weightTotal = 0.0
+        for (span in lineSpans) {
+            if (span.width <= 0f) continue
+            val ratio = (span.width / maxW).toDouble()
+            val weight = ratio * ratio * ratio * ratio
+            weightedSum += span.centerX.toDouble() * weight
+            weightTotal += weight
+        }
+        if (weightTotal > 0.0) (weightedSum / weightTotal).toFloat() else null
+    }
+
     fun leftFor(lineWidthPx: Float, lineIndex: Int = 0): Float {
         val span = lineSpans.getOrNull(lineIndex)
         if (span != null && span.width > 0f) {
             return when (alignment) {
                 TextAlignment.LEFT -> span.left
-                TextAlignment.CENTER -> span.centerX - lineWidthPx / 2f
+                TextAlignment.CENTER -> {
+                    val axis = centeredAxisX ?: span.centerX
+                    val ideal = axis - lineWidthPx / 2f
+                    ideal.coerceIn(span.left, (span.right - lineWidthPx).coerceAtLeast(span.left))
+                }
                 TextAlignment.RIGHT -> span.right - lineWidthPx
             }
         }

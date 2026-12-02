@@ -389,4 +389,153 @@ class TextMaskBuilderTest {
         assertTrue(mask.at(165 - mask.left, 70 - mask.top), "inline pink word must be masked")
         assertTrue(mask.at(90 - mask.left, 70 - mask.top), "primary white lettering must be masked")
     }
+
+    @Test
+    fun `white text with dark halo over dark-red radial glow is completely masked and erased`() {
+        val page = ArgbImage.filled(360, 280, Colors.opaque(14, 18, 24))
+        val cx = 180f
+        val cy = 140f
+        val radius = 100f
+        for (y in 0 until page.height) {
+            for (x in 0 until page.width) {
+                val dist = kotlin.math.hypot(x - cx, y - cy)
+                if (dist <= radius) {
+                    val t = (1f - dist / radius).coerceIn(0f, 1f)
+                    val red = (20 + 150 * t * t).toInt().coerceIn(0, 255)
+                    val green = (10 + 8 * t).toInt().coerceIn(0, 255)
+                    val blue = (14 + 8 * t).toInt().coerceIn(0, 255)
+                    page.set(x, y, Colors.opaque(red, green, blue))
+                }
+            }
+        }
+        val line1 = RectI(125, 102, 235, 122)
+        val line2 = RectI(105, 128, 255, 148)
+        val line3 = RectI(120, 154, 240, 174)
+        for (line in listOf(line1, line2, line3)) {
+            paintBlock(page, RectI(line.left - 2, line.top - 2, line.right + 2, line.bottom + 2), Colors.opaque(12, 10, 14))
+            // Simulate bold stroke gaps like real words rather than one flat block.
+            var gx = line.left + 2
+            while (gx + 10 <= line.right - 2) {
+                paintBlock(page, RectI(gx, line.top + 2, gx + 9, line.bottom - 2), Colors.opaque(250, 250, 250))
+                gx += 14
+            }
+        }
+        val box = RectI(102, 100, 258, 176)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(
+                TextLine(line1, "WHERE PEOPLE"),
+                TextLine(line2, "ADMIRE TURNS INTO"),
+                TextLine(line3, "A SLUT"),
+            ),
+            text = "WHERE PEOPLE\nADMIRE TURNS INTO\nA SLUT",
+        )
+        val mask = requireNotNull(builder.build(page, region)) { "glowing radial red bubble must produce a mask" }
+        assertTrue(mask.at(180 - mask.left, 138 - mask.top), "center white text must be masked, ink=${mask.inkArgb}, se=${mask.surfaceError}, bc=${mask.backgroundContrast}")
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(page, mask)
+        assertTrue(Colors.red(page.get(180, 138)) < 195 && Colors.blue(page.get(180, 138)) < 80, "white text must be erased back to dark red")
+
+        // Also verify realistic 2px thin white lettering with soft dark halo on a small steep red radial peak.
+        val sharpPage = ArgbImage.filled(320, 260, Colors.opaque(14, 18, 24))
+        for (y in 0 until sharpPage.height) {
+            for (x in 0 until sharpPage.width) {
+                val dist = kotlin.math.hypot(x - 160f, y - 130f)
+                if (dist <= 74f) {
+                    val t = (1f - dist / 74f).coerceIn(0f, 1f)
+                    val red = (18 + 180 * t * t).toInt().coerceIn(0, 255)
+                    sharpPage.set(x, y, Colors.opaque(red, 10, 12))
+                }
+            }
+        }
+        val slimLines = listOf(
+            RectI(118, 96, 202, 114),
+            RectI(106, 120, 214, 138),
+            RectI(116, 144, 204, 162),
+        )
+        for (line in slimLines) {
+            var gx = line.left + 2
+            while (gx + 6 <= line.right - 2) {
+                paintBlock(sharpPage, RectI(gx - 2, line.top, gx + 4, line.bottom), Colors.opaque(12, 10, 14))
+                paintBlock(sharpPage, RectI(gx, line.top + 2, gx + 2, line.bottom - 2), Colors.opaque(248, 248, 248))
+                paintBlock(sharpPage, RectI(gx, line.top + 2, gx + 6, line.top + 4), Colors.opaque(248, 248, 248))
+                gx += 9
+            }
+        }
+        val sharpBox = RectI(104, 94, 216, 164)
+        val sharpRegion = TextRegion(
+            id = 1,
+            box = sharpBox,
+            lines = slimLines.map { TextLine(it, "WHERE PEOPLE ADMIRE") },
+            text = "WHERE PEOPLE\nADMIRE TURNS INTO",
+        )
+        val sharpMask = requireNotNull(builder.build(sharpPage, sharpRegion)) {
+            "slim white text over steep dark-red glow must produce a mask"
+        }
+        var maskedWhite = 0
+        var totalWhite = 0
+        for (y in sharpBox.top until sharpBox.bottom) {
+            for (x in sharpBox.left until sharpBox.right) {
+                if (Colors.luminance(sharpPage.get(x, y)) > 200f) {
+                    totalWhite++
+                    val mx = x - sharpMask.left
+                    val my = y - sharpMask.top
+                    if (mx in 0 until sharpMask.width && my in 0 until sharpMask.height && sharpMask.at(mx, my)) {
+                        maskedWhite++
+                    }
+                }
+            }
+        }
+        assertTrue(
+            maskedWhite >= (totalWhite * 0.85f).toInt(),
+            "slim white text over steep radial red glow lost masking ($maskedWhite/$totalWhite), ink=${sharpMask.inkArgb}, se=${sharpMask.surfaceError}, bc=${sharpMask.backgroundContrast}",
+        )
+    }
+
+    @Test
+    fun `edge punctuation and thin leading glyphs slightly outside tight line boxes are still erased`() {
+        val page = ArgbImage.filled(360, 260, Colors.opaque(16, 18, 26))
+        val cx = 180f
+        val cy = 130f
+        for (y in 0 until page.height) {
+            for (x in 0 until page.width) {
+                val dx = (x - cx) / 120f
+                val dy = (y - cy) / 95f
+                val d = dx * dx + dy * dy
+                if (d <= 1f) page.set(x, y, Colors.opaque(252, 232, 206))
+                if (kotlin.math.abs(d - 1f) < 0.05f) page.set(x, y, Colors.opaque(18, 16, 18))
+            }
+        }
+        // Short line 1 & 2, wide line 3, short line 4; stray ", I" on line 2 left and "|" on line 4 left
+        val line1 = RectI(140, 86, 224, 104)
+        val line2 = RectI(132, 108, 238, 126)
+        val line3 = RectI(100, 130, 260, 148)
+        val line4 = RectI(132, 152, 234, 170)
+        for (line in listOf(line1, line2, line3, line4)) {
+            var gx = line.left + 2
+            while (gx + 8 <= line.right - 2) {
+                paintBlock(page, RectI(gx, line.top + 2, gx + 7, line.bottom - 2), Colors.opaque(20, 18, 20))
+                gx += 12
+            }
+        }
+        // Paint uncaptured leading strokes 6px left of line2 and line4, still inside box width.
+        paintBlock(page, RectI(118, 110, 124, 124), Colors.opaque(20, 18, 20)) // leading 'I'
+        paintBlock(page, RectI(110, 120, 114, 125), Colors.opaque(20, 18, 20)) // leading ','
+        paintBlock(page, RectI(120, 154, 123, 168), Colors.opaque(20, 18, 20)) // leading '|'
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 86, 260, 170),
+            lines = listOf(
+                TextLine(line1, "NHUNG HIEN"),
+                TextLine(line2, "TAI TAO KHONG"),
+                TextLine(line3, "THE DE BI THAY O CHON"),
+                TextLine(line4, "DONG NGUOI"),
+            ),
+            text = "NHUNG HIEN\nTAI TAO KHONG\nTHE DE BI THAY O CHON\nDONG NGUOI",
+        )
+        val mask = requireNotNull(builder.build(page, region))
+        assertTrue(mask.at(121 - mask.left, 117 - mask.top), "leading 'I' 8px left of tight line2 box must be masked")
+        assertTrue(mask.at(112 - mask.left, 122 - mask.top), "leading ',' 18px left of tight line2 box must be masked")
+        assertTrue(mask.at(121 - mask.left, 160 - mask.top), "leading '|' 9px left of tight line4 box must be masked")
+    }
 }

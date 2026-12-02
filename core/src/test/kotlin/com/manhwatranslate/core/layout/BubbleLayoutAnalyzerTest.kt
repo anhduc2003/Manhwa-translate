@@ -159,4 +159,36 @@ class BubbleLayoutAnalyzerTest {
         val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(page, listOf(bottomLeft, topRight, topLeft))
         assertEquals(listOf("TopLeft", "TopRight", "BottomLeft"), ordered.map { it.text })
     }
+
+    @Test
+    fun `inferAlignment keeps curved oval speech bubbles centered even with right-leaning OCR lines`() {
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 80, 260, 170),
+            lines = listOf(
+                TextLine(RectI(150, 80, 258, 100), "RIGHT NOW"),
+                TextLine(RectI(130, 110, 259, 130), "CANT BE SEEN"),
+                TextLine(RectI(100, 140, 260, 160), "IN A CROWDED PLACE"),
+            ),
+            text = "RIGHT NOW CANT BE SEEN IN A CROWDED PLACE",
+        )
+        val bounds = RectI(70, 50, 290, 200)
+        val lefts = IntArray(bounds.height)
+        val rights = IntArray(bounds.height)
+        for (y in 0 until bounds.height) {
+            val ny = ((y.toFloat() / (bounds.height - 1)) * 2f - 1f)
+            val inset = (kotlin.math.abs(ny) * 55f).toInt()
+            lefts[y] = bounds.left + inset
+            rights[y] = bounds.right - inset
+        }
+        val ovalContainer = TextContainer(
+            bounds = bounds,
+            paddingPx = 8f,
+            outlinePx = 3f,
+            foundOutline = true,
+            lefts = lefts,
+            rights = rights,
+        )
+        assertEquals(TextAlignment.CENTER, BubbleLayoutAnalyzer.inferAlignment(region, ovalContainer))
+    }
 }

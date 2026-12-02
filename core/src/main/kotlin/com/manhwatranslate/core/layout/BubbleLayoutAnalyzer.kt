@@ -77,7 +77,12 @@ object BubbleLayoutAnalyzer {
     private const val CLEARANCE_FACTOR = 0.7f
     private const val CLEARANCE_FLOOR_PX = 1.6f
 
-    fun inferAlignment(region: TextRegion): TextAlignment {
+    @JvmOverloads
+    fun inferAlignment(region: TextRegion, container: TextContainer? = null): TextAlignment {
+        // Curved/oval speech bubbles should stay centered even when one or two OCR lines lose an edge glyph.
+        if (container != null && container.foundOutline && container.interiorShare < 0.90f) {
+            return TextAlignment.CENTER
+        }
         val lines = region.lines
         if (lines.size < 2) return TextAlignment.CENTER
         val minLeft = lines.minOf { it.box.left }

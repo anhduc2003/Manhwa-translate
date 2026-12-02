@@ -727,7 +727,7 @@ class TranslationPipeline(
             font = font,
             strokeWidthFactor = effectiveStroke,
             preferredLines = region.lines.size,
-            alignment = override?.alignment ?: BubbleLayoutAnalyzer.inferAlignment(region),
+            alignment = override?.alignment ?: BubbleLayoutAnalyzer.inferAlignment(region, container),
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
             preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
@@ -1313,7 +1313,19 @@ class TranslationPipeline(
      * artwork backgrounds are skipped so non-letter details do not trigger an aggressive wipe.
      */
     private fun residualInkRatio(image: ArgbImage, mask: TextMask): Float {
-        if (mask.surfaceError > 18f || mask.backgroundContrast > 18f) return 0f
+        val strictGradient = mask.surfaceError > 18f || mask.backgroundContrast > 18f
+        val minPaperDistance = if (strictGradient) maxOf(72f, mask.surfaceError * 2.5f) else 56f
+        val minAxisBlend = if (strictGradient) 0.50f else 0.35f
+        val axisLimit = if (strictGradient) 44f else 56f
+        fun matchesInk(pixel: Int, paper: Int, paperDistance: Float, inkArgb: Int): Boolean {
+            if (inkArgb == 0) return false
+            if (Colors.isOnColorAxis(pixel, paper, inkArgb, residualLimit = axisLimit, minBlend = minAxisBlend)) return true
+            return if (strictGradient) {
+                Colors.distance(pixel, inkArgb) < 52f
+            } else {
+                Colors.distance(pixel, inkArgb) < paperDistance
+            }
+        }
         val surface = mask.surface
         val roi = mask.roiMask
         var total = 0
@@ -1326,14 +1338,12 @@ class TranslationPipeline(
                 val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
                 total++
                 val paperDistance = Colors.distance(pixel, paper)
-                if (paperDistance <= 56f) continue
-                val matchesPrimary = Colors.distance(pixel, mask.inkArgb) < paperDistance ||
-                    Colors.isOnColorAxis(pixel, paper, mask.inkArgb, residualLimit = 56f, minBlend = 0.35f)
-                val matchesSecondary = mask.secondaryInkArgb != 0 && (
-                    Colors.distance(pixel, mask.secondaryInkArgb) < paperDistance ||
-                        Colors.isOnColorAxis(pixel, paper, mask.secondaryInkArgb, residualLimit = 56f, minBlend = 0.35f)
-                    )
-                if (matchesPrimary || matchesSecondary) leftover++
+                if (paperDistance <= minPaperDistance) continue
+                if (matchesInk(pixel, paper, paperDistance, mask.inkArgb) ||
+                    matchesInk(pixel, paper, paperDistance, mask.secondaryInkArgb)
+                ) {
+                    leftover++
+                }
             }
         }
         if (total == 0) return 0f

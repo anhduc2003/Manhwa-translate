@@ -289,7 +289,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
             if (componentSeeds[id] <= 0) continue
             val roiShare = insideRoi(id, labels, roi, width)
             if (area > areaCap && roiShare < 0.55f) continue
-            if (area > areaCap * 2) continue
+            if (area > areaCap * 2 && roiShare < 0.72f) continue
             val boxHeight = componentBottom[id] - componentTop[id] + 1
             val boxWidth = componentRight[id] - componentLeft[id] + 1
             // Lettering whose lines touch merges into one tall component, so height alone cannot

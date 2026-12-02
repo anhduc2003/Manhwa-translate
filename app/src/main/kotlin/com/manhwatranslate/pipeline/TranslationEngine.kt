@@ -94,7 +94,7 @@ class TranslationEngine(
         }
         return base.copy(
             rotationAngles = emptyList(),
-            detectMissedText = false,
+            detectMissedText = settings.translationSpeed != TranslationSpeedPreset.FAST,
             maxBandHeight = 4800,
             maxTileHeight = tileHeightFor(pageHeight),
             tileOverlap = 80,

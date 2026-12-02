@@ -219,4 +219,39 @@ class TextLayoutEngineTest {
         val widest = layout.lines.maxOf { measurer.measureWidth(it, layout.textSizePx, layout.font) }
         assertTrue(widest + layout.textSizePx * 0.09f * 2f <= layout.box.width, "outline spills past the box")
     }
+
+    @Test
+    fun `centered lines follow the bubble body axis when an upper row has a side indent`() {
+        val bounds = RectI(60, 40, 240, 180)
+        val lefts = IntArray(bounds.height) { row -> if (row < 42) 108 else 60 }
+        val rights = IntArray(bounds.height) { 240 }
+        val container = TextContainer(
+            bounds = bounds,
+            paddingPx = 6f,
+            outlinePx = 2f,
+            foundOutline = true,
+            lefts = lefts,
+            rights = rights,
+        )
+        val layout = engine.layout(
+            "NHUNG HIEN\nTAI TAO KHONG\nTHE DE BI THAY O CHON\nDONG NGUOI",
+            container,
+            LayoutStyle(
+                minTextSizePx = 12f,
+                maxTextSizePx = 16f,
+                preserveLineBreaks = true,
+                alignment = TextAlignment.CENTER,
+            ),
+        )
+        assertEquals(4, layout.lines.size)
+        val centers = layout.lines.mapIndexed { index, line ->
+            val w = measurer.measureWidth(line, layout.textSizePx, layout.font)
+            layout.leftFor(w, index) + w / 2f
+        }
+        // Top line should stay near the body center (~150) rather than shifting far right (~174).
+        assertTrue(
+            kotlin.math.abs(centers[0] - centers[2]) <= 6f,
+            "top line drifted away from body axis: centers=$centers",
+        )
+    }
 }
