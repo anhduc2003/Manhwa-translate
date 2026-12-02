@@ -418,6 +418,64 @@ class TextEraser(
         return if (count > 0) sum / count else 0f
     }
 
+    /**
+     * Puts the page's own grain back into the fill.
+     *
+     * A solid fill is mathematically smooth, and on a page the eye reads as grainy — printed paper,
+     * JPEG, a soft glow — a perfectly smooth block inside it looks painted on. Measured on the
+     * page this came from: pixel-to-pixel detail inside the fill 0.16 against 2.26 in the paper
+     * beside it, a fill fourteen times smoother than its own surroundings. The grain is copied from
+     * the ring rather than invented, so the patch carries the same texture the page has.
+     */
+    private fun carryPaperGrain(target: ArgbImage, mask: TextMask) {
+        val distance = ringDistance(mask, RING_FAR + 1)
+        val red = ArrayList<Int>(256)
+        val green = ArrayList<Int>(256)
+        val blue = ArrayList<Int>(256)
+        for (y in 1 until mask.height - 1) {
+            for (x in 1 until mask.width - 1) {
+                val d = distance[y * mask.width + x]
+                if (d <= RING_NEAR || d > RING_FAR) continue
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        val pixel = target.get(mask.left + x + dx, mask.top + y + dy)
+                        sumR += Colors.red(pixel)
+                        sumG += Colors.green(pixel)
+                        sumB += Colors.blue(pixel)
+                    }
+                }
+                val pixel = target.get(mask.left + x, mask.top + y)
+                red += (Colors.red(pixel) - sumR / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                green += (Colors.green(pixel) - sumG / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                blue += (Colors.blue(pixel) - sumB / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+            }
+        }
+        if (red.size < 8) return
+        var cursor = 0
+        val step = 7919
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                val pixel = target.get(px, py)
+                target.set(
+                    px,
+                    py,
+                    Colors.opaque(
+                        (Colors.red(pixel) + red[cursor]).coerceIn(0, 255),
+                        (Colors.green(pixel) + green[cursor]).coerceIn(0, 255),
+                        (Colors.blue(pixel) + blue[cursor]).coerceIn(0, 255),
+                    ),
+                )
+                cursor = (cursor + step) % red.size
+            }
+        }
+    }
+
     private fun median(values: MutableList<Int>): Int {
         values.sort()
         return values[values.size / 2]
@@ -572,6 +630,7 @@ class TextEraser(
         if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
         if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
         if (options.matchBackground) matchSurroundTint(target, mask)
+        if (options.matchBackground) carryPaperGrain(target, mask)
         return erased
     }
 
@@ -655,6 +714,9 @@ class TextEraser(
 
         /** Largest tint shift the fill may take to sit on the paper around it, per channel. */
         const val TINT_LIMIT = 24
+
+        /** Largest grain deviation copied from the paper, so a hard edge cannot become noise. */
+        const val GRAIN_LIMIT = 16
     }
 
     /**
