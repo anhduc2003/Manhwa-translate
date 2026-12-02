@@ -65,6 +65,9 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         /** And it is thinner than a glyph: a wide block of colour is a letter, not a border. */
         const val WALL_THICKNESS_FACTOR = 0.4f
+
+        /** Share of its own pixels a component has to carry in the region's ink to be lettering. */
+        const val MIN_INK_SHARE = 0.34f
     }
 
     data class Result(
@@ -311,7 +314,11 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 isWall[id] = true
                 continue
             }
-            if (componentInk[id] * 2 < area) continue
+            // Lettering drawn with a glow or a drop shadow merges with its own halo into one
+            // component, and the halo is not the ink colour: white letters on dark art measure
+            // about two fifths ink. A third is the floor that still lets those strokes through
+            // while a painted shape the ink test only clips keeps falling below it.
+            if (componentInk[id] < area * MIN_INK_SHARE) continue
             accepted[id] = true
             acceptedAny = true
         }

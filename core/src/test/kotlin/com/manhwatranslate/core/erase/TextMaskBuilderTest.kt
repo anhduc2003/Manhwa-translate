@@ -538,4 +538,55 @@ class TextMaskBuilderTest {
         assertTrue(mask.at(112 - mask.left, 122 - mask.top), "leading ',' 18px left of tight line2 box must be masked")
         assertTrue(mask.at(121 - mask.left, 160 - mask.top), "leading '|' 9px left of tight line4 box must be masked")
     }
+
+    /**
+     * White lettering drawn with a soft glow on a dark page. The glow is a gradient, so it never
+     * forms a colour cluster of its own and only the stroke counts as ink, while the shape the
+     * segmenter sees is the stroke plus its halo. Asking for half of that shape to be ink rejected
+     * the whole letter and left the source row standing beside the translation.
+     */
+    @Test
+    fun `white letters carrying a soft glow are erased rather than left standing`() {
+        val paper = Colors.opaque(60, 10, 10)
+        val page = ArgbImage.filled(400, 240, paper)
+        val ink = Colors.opaque(252, 250, 246)
+        val strokes = listOf(RectI(140, 100, 152, 130), RectI(168, 100, 180, 130), RectI(196, 100, 208, 130))
+        val radius = 6
+        for (stroke in strokes) {
+            for (y in stroke.top - radius until stroke.bottom + radius) {
+                for (x in stroke.left - radius until stroke.right + radius) {
+                    if (stroke.contains(x, y)) continue
+                    val dx = maxOf(stroke.left - x, 0, x - (stroke.right - 1))
+                    val dy = maxOf(stroke.top - y, 0, y - (stroke.bottom - 1))
+                    val distance = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                    if (distance > radius) continue
+                    val blend = 0.6f * (1f - distance / radius)
+                    page.set(x, y, blend(paper, ink, blend))
+                }
+            }
+        }
+        for (stroke in strokes) paintBlock(page, stroke, ink)
+        val box = RectI(138, 98, 210, 132)
+        val region = TextRegion(0, box, listOf(TextLine(box, "III")), "III")
+
+        val mask = requireNotNull(builder.build(page, region)) {
+            "lettering whose glow merged into the stroke must still produce a mask"
+        }
+
+        for (stroke in strokes) {
+            assertTrue(
+                mask.at(stroke.centerX - mask.left, stroke.centerY - mask.top),
+                "the stroke at ${stroke.centerX},${stroke.centerY} must be erased",
+            )
+        }
+    }
+
+    private fun blend(from: Int, to: Int, t: Float): Int {
+        fun channel(shift: Int): Int {
+            val a = (from shr shift) and 0xFF
+            val b = (to shr shift) and 0xFF
+            return (a + (b - a) * t).toInt().coerceIn(0, 255)
+        }
+        return Colors.opaque(channel(16), channel(8), channel(0))
+    }
 }
