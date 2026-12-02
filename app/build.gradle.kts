@@ -30,8 +30,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.6.4"
+        versionCode = 40
+        versionName = "1.6.5"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -85,7 +85,8 @@ android {
                 sharedDebugKeystore != null -> signingConfigs.getByName("sharedDebug")
                 else -> signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -103,7 +104,10 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("onnx")
+        // The graphs are read into memory (`assets.open(...).readBytes()`) rather than mapped from
+        // the APK, so they compress: 136 MB of weights land in the archive as 110 MB. A build that
+        // stops reading them that way has to put this back.
+        noCompress += listOf("ttf", "otf")
     }
 
     packaging {

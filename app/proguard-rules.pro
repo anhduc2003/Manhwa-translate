@@ -11,3 +11,8 @@
 -dontwarn okio.**
 -keep class de.kherud.llama.** { *; }
 -dontwarn de.kherud.llama.**
+
+# ONNX Runtime reaches its native library through JNI, and its session, tensor and value classes
+# are constructed from native code by name.
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
