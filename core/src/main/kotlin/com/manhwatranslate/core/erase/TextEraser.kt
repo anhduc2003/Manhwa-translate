@@ -418,6 +418,11 @@ class TextEraser(
         return if (count > 0) sum / count else 0f
     }
 
+    private fun median(values: MutableList<Int>): Int {
+        values.sort()
+        return values[values.size / 2]
+    }
+
     /**
      * City-block distance from every pixel of the mask's box to the nearest masked pixel, saturated
      * at [limit]. One separable pass each way, so measuring a ring costs the box rather than the box
@@ -566,7 +571,73 @@ class TextEraser(
         var erased = 0
         if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
         if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
+        if (options.matchBackground) matchSurroundTint(target, mask)
         return erased
+    }
+
+    /**
+     * Shifts what the fill laid down so its average colour matches the paper ring around the mask.
+     *
+     * A solid fill reproduces the paper colour measured for the region, and that measurement can
+     * sit a few levels off the pixels right beside the patch: on a warm cream page the patch comes
+     * out cooler than its surroundings, and a slightly colder rectangle the size of the text block
+     * is what a reader notices before any detail. The shift is bounded — a difference wider than
+     * [TINT_LIMIT] is not a tint, it is a paper that was read wrong, and the region's own guards
+     * decide what happens to it.
+     */
+    private fun matchSurroundTint(target: ArgbImage, mask: TextMask) {
+        val distance = ringDistance(mask, RING_FAR + 1)
+        val ringRed = ArrayList<Int>(256)
+        val ringGreen = ArrayList<Int>(256)
+        val ringBlue = ArrayList<Int>(256)
+        var fillR = 0L
+        var fillG = 0L
+        var fillB = 0L
+        var fillCount = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val index = y * mask.width + x
+                val d = distance[index]
+                val pixel = target.get(mask.left + x, mask.top + y)
+                when {
+                    d == 0 -> {
+                        fillR += Colors.red(pixel)
+                        fillG += Colors.green(pixel)
+                        fillB += Colors.blue(pixel)
+                        fillCount++
+                    }
+                    d > RING_NEAR && d <= RING_FAR -> {
+                        ringRed += Colors.red(pixel)
+                        ringGreen += Colors.green(pixel)
+                        ringBlue += Colors.blue(pixel)
+                    }
+                }
+            }
+        }
+        if (fillCount == 0 || ringRed.isEmpty()) return
+        // The median, not the mean: the ring can still hold a stroke the mask missed or a bubble
+        // outline, and one dark stripe in a mean drags the whole patch with it.
+        val dr = (median(ringRed) - (fillR / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        val dg = (median(ringGreen) - (fillG / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        val db = (median(ringBlue) - (fillB / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        if (dr == 0 && dg == 0 && db == 0) return
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                val pixel = target.get(px, py)
+                target.set(
+                    px,
+                    py,
+                    Colors.opaque(
+                        (Colors.red(pixel) + dr).coerceIn(0, 255),
+                        (Colors.green(pixel) + dg).coerceIn(0, 255),
+                        (Colors.blue(pixel) + db).coerceIn(0, 255),
+                    ),
+                )
+            }
+        }
     }
 
     private companion object {
@@ -581,6 +652,9 @@ class TextEraser(
         const val HALO_RADIUS = 4
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
+
+        /** Largest tint shift the fill may take to sit on the paper around it, per channel. */
+        const val TINT_LIMIT = 24
     }
 
     /**
