@@ -44,7 +44,8 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 
 ## Cài đặt
 
-Tải APK từ **Releases** — chọn `app-arm64-v8a-debug.apk` cho hầu hết điện thoại.
+Tải APK từ **Releases** — chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.
+APK được ký cả v1 (JAR) lẫn v2, nên bộ cài của Vivo/Funtouch vẫn đọc được chứng chỉ nhà phát triển.
 
 ## Build từ mã nguồn
 
