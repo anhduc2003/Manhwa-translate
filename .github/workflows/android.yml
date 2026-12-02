@@ -72,13 +72,25 @@ jobs:
           unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
             || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
 
-      - name: Prove the colorizer is inside the APK
+      # The colourisation graph is 66 MB, half the download, so it is fetched on first use instead
+      # of shipped. What this proves is that it is still reachable and still the graph the code
+      # pins: the asset must be absent from the APK, and the release it comes from must answer with
+      # exactly the number of bytes the checksum was taken from.
+      - name: Prove the colorizer is fetched, not bundled
         run: |
           APK=app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
           ls -l "$APK"
-          unzip -l "$APK" | grep -E 'assets/onnx/colorizer-fp16.onnx' \
-            || { echo "the bundled colorizer is missing from the APK"; exit 1; }
-          unzip -l "$APK" | awk '/assets\/onnx\/colorizer-fp16.onnx/ {print "colorizer stored bytes:", $1}'
+          if unzip -l "$APK" | grep -q 'assets/onnx/colorizer-fp16.onnx'; then
+            echo "::error::the colorizer is bundled again: 66 MB in every download."
+            exit 1
+          fi
+          STORE=app/src/main/kotlin/com/manhwatranslate/vision/ColorizeModelStore.kt
+          URL=$(grep -o 'https://[^"]*colorizer-fp16.onnx' "$STORE" | head -1)
+          [ -n "$URL" ] || { echo "::error::the colorizer has no download URL."; exit 1; }
+          PINNED=$(sed -n 's/.*MODEL_BYTES = \([0-9_]*\)L.*/\1/p' "$STORE" | head -1 | tr -d '_')
+          SERVED=$(curl -sIL "$URL" | tr -d '\r' | awk 'tolower($1) == "content-length:" {value=$2} END {print value}')
+          echo "colorizer: $URL serves ${SERVED:-nothing}, the code expects $PINNED bytes"
+          [ "$SERVED" = "$PINNED" ] || { echo "::error::the hosted colorizer is ${SERVED:-missing}, expected $PINNED bytes."; exit 1; }
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
