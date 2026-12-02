@@ -44,7 +44,7 @@ enum class WebAutoSkill(
     BAND_MEMORY_GUARD(
         number = 4,
         title = "Chia Dải Webtoon & Bảo Toàn RAM",
-        summary = "Điều phối ngân sách pixel 48MP, nhả đệm sớm khi gọi API, cắt dải theo hàng ít chữ và cache JPEG LRU.",
+        summary = "Cấp phát trang theo MB bộ đệm thật và trần heap của máy, nhả đệm sớm khi gọi API, cắt dải theo hàng ít chữ và cache JPEG LRU.",
         primaryPhase = WebAutoPhase.DECODE,
     ),
     OCR_SCRIPT_SYNERGY(
@@ -189,7 +189,7 @@ enum class WebAutoTool(
     ),
     PIXEL_BUDGET_ALLOCATOR(
         27, WebAutoSkill.BAND_MEMORY_GUARD, WebAutoPhase.DECODE,
-        "Ngân sách pixel 48MP", "Điều phối bộ đệm đa trang giữ độ nét 12MP/trang mà không tràn bộ nhớ.",
+        "Ngân sách bộ nhớ theo heap", "Ước lượng bộ đệm thật của mỗi trang (~24 byte/điểm ảnh) để trang dài chạy một mình thay vì tràn RAM.",
     ),
     READING_BUFFER_RELEASE(
         28, WebAutoSkill.BAND_MEMORY_GUARD, WebAutoPhase.DECODE,
@@ -309,6 +309,7 @@ data class WebAutoExecutionPolicy(
     val domCleanerDebounceMs: Long,
     val maxConcurrentDownloads: Int,
     val maxPagePixels: Int,
+    /** Megabytes of page buffers the reader may hold at once; [PageMemory] says what one page costs. */
     val pixelBudgetUnits: Int,
     val jpegQuality: Int,
     val lockChapterScriptThreshold: Int,
@@ -419,7 +420,10 @@ object WebAutoTools {
             domCleanerDebounceMs = if (networkShield) 240L else 400L,
             maxConcurrentDownloads = downloads,
             maxPagePixels = cappedPixels,
-            pixelBudgetUnits = if (memoryPressureMode) 48 else 96,
+            // Megabytes of page buffers. One 8.5 MP strip peaks at ~260 MB of heap, so this holds
+            // one tall strip plus a smaller page beside it and never two strips, and PageMemory
+            // cuts it further on a device whose heap is smaller than that.
+            pixelBudgetUnits = if (memoryPressureMode) 96 else 192,
             jpegQuality = if (memoryPressureMode) 82 else 85,
             lockChapterScriptThreshold = if (ocrSynergy) 2 else 999,
             retryAttempts = retryPlan,

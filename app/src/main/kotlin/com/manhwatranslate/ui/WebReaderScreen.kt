@@ -276,13 +276,14 @@ fun WebReaderScreen(
         }
         view.evaluateJavascript("typeof window.__mtScan === 'function'") { present ->
             if (present?.trim('"') == "true") {
-                view.evaluateJavascript("window.__mtScan()") { raw ->
+                // A press asks for the images the automatic pass gave up on as well.
+                view.evaluateJavascript("window.__mtScan(true)") { raw ->
                     viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                 }
             } else {
                 injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
                 view.postDelayed({
-                    view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { raw ->
+                    view.evaluateJavascript("window.__mtScan ? window.__mtScan(true) : '[]'") { raw ->
                         viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                     }
                 }, 300)
@@ -1642,7 +1643,7 @@ private fun WebAutoSkillsCatalogDialog(
                     Text(
                         text = buildString {
                             append("Trạng thái thích ứng: ")
-                            if (state.memoryPressureActive) append("Đang giảm tải RAM (<7.5MP) ")
+                            if (state.memoryPressureActive) append("Đang giảm tải RAM (<6MP) ")
                             if (state.rateLimitShieldActive) append("Đang giới hạn luồng tải chống 429/403")
                         },
                         style = MaterialTheme.typography.labelSmall,

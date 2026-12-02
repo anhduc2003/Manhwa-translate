@@ -8,11 +8,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Admits pages by the pixel buffers they hold, first come first served, so a tall strip is not
- * starved by a stream of small ones. A request takes all its units at once or waits in line, so no
- * page holds half a reservation.
+ * Admits pages by the memory they hold, in megabytes, first come first served, so a tall strip is
+ * not starved by a stream of small ones. A request takes all its units at once or waits in line, so
+ * no page holds half a reservation. The total moves with the session: the reader lowers it when a
+ * page ran out of memory, and the pages behind that one then run one at a time until the pages
+ * already running hand their memory back.
  */
-internal class PixelBudget(private val total: Int) {
+internal class PixelBudget(total: Int) {
 
     private class Waiter(val units: Int) {
         val granted = CompletableDeferred<Unit>()
@@ -20,11 +22,19 @@ internal class PixelBudget(private val total: Int) {
 
     private val mutex = Mutex()
     private val queue = ArrayDeque<Waiter>()
+    private var total = total.coerceAtLeast(1)
     private var used = 0
 
+    /** The units that may be held at once right now. */
+    suspend fun capacity(): Int = mutex.withLock { total }
+
+    internal suspend fun waiting(): Int = mutex.withLock { queue.size }
+
+    internal suspend fun used(): Int = mutex.withLock { used }
+
     suspend fun acquire(units: Int): Int {
-        val need = units.coerceIn(1, total)
         val waiter = mutex.withLock {
+            val need = units.coerceIn(1, total)
             if (queue.isEmpty() && used + need <= total) {
                 used += need
                 return need
@@ -37,7 +47,7 @@ internal class PixelBudget(private val total: Int) {
             withContext(NonCancellable) {
                 mutex.withLock {
                     if (waiter.granted.isCompleted) {
-                        used -= need
+                        used -= waiter.units
                     } else {
                         queue.remove(waiter)
                     }
@@ -46,7 +56,7 @@ internal class PixelBudget(private val total: Int) {
             }
             throw error
         }
-        return need
+        return waiter.units
     }
 
     suspend fun release(units: Int) {
@@ -56,7 +66,17 @@ internal class PixelBudget(private val total: Int) {
         }
     }
 
-    internal suspend fun waiting(): Int = mutex.withLock { queue.size }
+    /**
+     * Moves the total. A session that ran out of memory calls this with the smaller budget it is
+     * willing to spend from then on; pages already running keep what they hold, and the ones waiting
+     * are let in as that memory comes back.
+     */
+    suspend fun resize(total: Int) {
+        mutex.withLock {
+            this.total = total.coerceAtLeast(1)
+            admitWaiting()
+        }
+    }
 
     private fun admitWaiting() {
         while (true) {

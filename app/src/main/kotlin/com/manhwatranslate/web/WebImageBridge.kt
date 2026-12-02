@@ -10,11 +10,13 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.translate.isRealTranslation
+import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,23 +78,18 @@ class WebImageBridge(
     companion object {
         const val LOCAL_HOST = "manhwa-translate.local"
         /**
-         * Bytes of translated pages kept for the WebView. A chapter is nine to twenty pages at
-         * one to three megabytes each, so this holds a chapter or two without pinning an unbounded
-         * amount of the heap a phone also needs for the page itself.
-         */
-        private const val MAX_CACHED_BYTES = 144L * 1024 * 1024
-        /**
          * Cap strips cleanly at 8.5 MP: keeps native 720-820px width razor-sharp up to ~11,800px
          * strips while bounding huge stitched pages for 2x faster decode/OCR/erase/JPEG encode.
+         * A device whose heap cannot hold a strip that size is capped lower by [PageMemory].
          */
         private const val MAX_IMAGE_PIXELS = 8_500_000
 
         /**
-         * Allow up to 4-5 web pages in parallel OCR/decode while keeping API waits light (1 unit/MP).
+         * Ceiling on how many pages may be read at once, whatever the budget allows. The reader
+         * runs OCR per tile and render per band in parallel inside a page, so pages only need to
+         * overlap enough to keep the translation API and the disk busy.
          */
-        private const val PIXEL_BUDGET_UNITS = 96
-        private const val READING_BUFFERS = 2
-        private const val WAITING_BUFFERS = 1
+        private const val MAX_CONCURRENT_PAGES = 3
         private const val MAX_DOWNLOADS = 6
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
@@ -120,7 +117,17 @@ class WebImageBridge(
     private var cachedBytes = 0L
     private val pending = AtomicInteger(0)
     private val completed = AtomicInteger(0)
-    private val pixelBudget = PixelBudget(PIXEL_BUDGET_UNITS)
+    private val heapBytes: Long = Runtime.getRuntime().maxMemory()
+    private val cachedBytesLimit: Long = PageMemory.cacheMb(heapBytes) * 1024L * 1024L
+    /**
+     * What page buffers may hold, in megabytes. The policy's budget is assumed until the first
+     * page arrives with the session's own limit, and it is [PageMemory.budgetMb] that decides how
+     * much of it this device's heap can actually give.
+     */
+    private val pixelBudget = PixelBudget(
+        PageMemory.budgetMb(WebAutoTools.buildPolicy().pixelBudgetUnits, heapBytes),
+    )
+    private val pageGate = Semaphore(MAX_CONCURRENT_PAGES)
     private val downloadGate = Semaphore(MAX_DOWNLOADS)
     private val rateLimitedGate = Semaphore(3)
     private val scriptBootstrapLock = Any()
@@ -221,89 +228,110 @@ class WebImageBridge(
             try {
                 if (sessionGeneration.get() != generation) return@launch
                 val policy = policyProvider()
-                val fetched = download(image.src, policy)
-                if (sessionGeneration.get() != generation) return@launch
-                val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
-                val budget = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, MAX_IMAGE_PIXELS)
-                val plan = plan(bytes, budget)
-                    ?: throw IOException(
-                        "ảnh không đọc được (${bytes.size / 1024} KB, ${if (policy.enableMagicSniffer) sniff(bytes) else "raw"})",
+                var held = 0
+                // The permit is taken before the download so the pages that are still waiting their
+                // turn hold nothing: a chapter queues every strip at once, and holding each strip's
+                // bytes while it waits would keep the whole chapter in memory for no gain.
+                pageGate.withPermit {
+                    val fetched = download(image.src, policy)
+                    if (sessionGeneration.get() != generation) return@withPermit
+                    val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
+                    val pageBudgetMb = PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes)
+                    val budget = PageMemory.pagePixels(
+                        caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, MAX_IMAGE_PIXELS),
+                        budgetMb = pageBudgetMb,
                     )
-                val megapixels = (plan.pixels + 999_999) / 1_000_000
-                // Wait briefly for the leader image to finish ONLY its OCR step so chapterScript
-                // is locked and all sibling pages skip multi-script overhead without waiting for API calls.
-                if (!isScriptLeader && scriptGate != null && !scriptGate.isCompleted &&
-                    settingsProvider().sourceScript.isAuto && chapterScript == null
-                ) {
-                    withTimeoutOrNull(2_500L) { scriptGate.await() }
-                }
-                var held = pixelBudget.acquire(megapixels * READING_BUFFERS)
-                try {
-                    if (sessionGeneration.get() != generation) return@launch
-                    val page = decode(bytes, plan)
-                        ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
-                    val rawSettings = settingsProvider()
-                    val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
-                    val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
-                    val webOptions = engine.webOptions(effectiveSettings, page.height)
-                    val clock = StageClock()
-                    val releaseReadingBuffers: suspend () -> Unit = {
-                        val keep = minOf(held, megapixels * WAITING_BUFFERS)
-                        pixelBudget.release(held - keep)
-                        held = keep
+                    val plan = plan(bytes, budget)
+                        ?: throw IOException(
+                            "ảnh không đọc được (${bytes.size / 1024} KB, ${if (policy.enableMagicSniffer) sniff(bytes) else "raw"})",
+                        )
+                    // Wait briefly for the leader image to finish ONLY its OCR step so chapterScript
+                    // is locked and all sibling pages skip multi-script overhead without waiting for API calls.
+                    if (!isScriptLeader && scriptGate != null && !scriptGate.isCompleted &&
+                        settingsProvider().sourceScript.isAuto && chapterScript == null
+                    ) {
+                        withTimeoutOrNull(2_500L) { scriptGate.await() }
+                    }
+                    val readingMb = PageMemory.readingMb(plan.pixels)
+                    val waitingMb = PageMemory.waitingMb(plan.pixels)
+                    pixelBudget.resize(pageBudgetMb)
+                    held = pixelBudget.acquire(readingMb)
+                    try {
+                        if (sessionGeneration.get() != generation) return@withPermit
+                        val page = decode(bytes, plan)
+                            ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
+                        val rawSettings = settingsProvider()
+                        val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
+                        val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
+                        val webOptions = engine.webOptions(effectiveSettings, page.height)
+                        val clock = StageClock()
+                        val releaseReadingBuffers: suspend () -> Unit = {
+                            val keep = minOf(held, waitingMb)
+                            pixelBudget.release(held - keep)
+                            held = keep
+                            if (isScriptLeader) {
+                                scriptBootstrapDone = true
+                                scriptGate?.complete(Unit)
+                            }
+                        }
+                        val result = engine.processPage(
+                            page,
+                            effectiveSettings,
+                            options = webOptions,
+                            onTranslating = releaseReadingBuffers,
+                            onDetected = { regions ->
+                                tryLockChapterScriptFromRegions(rawSettings, regions, policy)
+                                if (isScriptLeader || chapterScript != null) {
+                                    scriptBootstrapDone = true
+                                    scriptGate?.complete(Unit)
+                                }
+                            },
+                            onProgress = { progress -> clock.onProgress(progress) },
+                        )
+                        if (sessionGeneration.get() != generation) return@withPermit
+                        clock.finish()
+                        result.warnings.forEach { warnings.add(it) }
+                        android.util.Log.d(
+                            "WebImageBridge",
+                            "ảnh ${image.index}: ${plan.pixels / 1000}K px, " +
+                                "xử lý ${clock.deviceNanos / 1_000_000}ms, " +
+                                "dịch ${clock.translateNanos / 1_000_000}ms, " +
+                                "script=${chapterScript ?: rawSettings.sourceScript}, " +
+                                "ram=${readingMb}MB→${waitingMb}MB/${pixelBudget.capacity()}MB, " +
+                                "skills=${policy.activeSkillCount}, tools=${policy.activeToolCount}",
+                        )
+                        detectNanos.addAndGet(clock.deviceNanos)
+                        translateNanos.addAndGet(clock.translateNanos)
+                        tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
+                        val translated = result.translations.count { it.isRealTranslation() }
+                        describe(image, result)
+                        if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                            publish(image.index, result.image, policy.jpegQuality)
+                        }
+                    } finally {
                         if (isScriptLeader) {
                             scriptBootstrapDone = true
                             scriptGate?.complete(Unit)
                         }
+                        pixelBudget.release(held)
                     }
-                    val result = engine.processPage(
-                        page,
-                        effectiveSettings,
-                        options = webOptions,
-                        onTranslating = releaseReadingBuffers,
-                        onDetected = { regions ->
-                            tryLockChapterScriptFromRegions(rawSettings, regions, policy)
-                            if (isScriptLeader || chapterScript != null) {
-                                scriptBootstrapDone = true
-                                scriptGate?.complete(Unit)
-                            }
-                        },
-                        onProgress = { progress -> clock.onProgress(progress) },
-                    )
-                    if (sessionGeneration.get() != generation) return@launch
-                    clock.finish()
-                    result.warnings.forEach { warnings.add(it) }
-                    android.util.Log.d(
-                        "WebImageBridge",
-                        "ảnh ${image.index}: ${plan.pixels / 1000}K px, " +
-                            "xử lý ${clock.deviceNanos / 1_000_000}ms, " +
-                            "dịch ${clock.translateNanos / 1_000_000}ms, " +
-                            "script=${chapterScript ?: rawSettings.sourceScript}, " +
-                            "skills=${policy.activeSkillCount}, tools=${policy.activeToolCount}",
-                    )
-                    detectNanos.addAndGet(clock.deviceNanos)
-                    translateNanos.addAndGet(clock.translateNanos)
-                    tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
-                    val translated = result.translations.count { it.isRealTranslation() }
-                    describe(image, result)
-                    if (!policy.enableSafeOriginalPreserve || translated > 0) {
-                        publish(image.index, result.image, policy.jpegQuality)
-                    }
-                } finally {
-                    if (isScriptLeader) {
-                        scriptBootstrapDone = true
-                        scriptGate?.complete(Unit)
-                    }
-                    pixelBudget.release(held)
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: OutOfMemoryError) {
                 if (sessionGeneration.get() != generation) return@launch
+                // The rest of the chapter runs under the smaller budget the reader's memory
+                // pressure applies, and the image is offered again on the next scan.
                 onFeedback(true, false)
+                pixelBudget.resize(PageMemory.budgetMb(policyProvider().pixelBudgetUnits, heapBytes))
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
                 onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
+                // A page that fails must never take the process with it: a decoder or an OCR
+                // backend can throw an Error (a missing native library, a stack overflow) and an
+                // uncaught one on this worker would close the app mid-chapter.
                 if (sessionGeneration.get() != generation) return@launch
-                val reason = error.message ?: "lỗi dịch ảnh"
+                val reason = error.message ?: error.javaClass.simpleName
                 if (reason.contains("429") || reason.contains("403")) {
                     onFeedback(false, true)
                 }
@@ -388,7 +416,7 @@ class WebImageBridge(
         synchronized(orderLock) {
             order.addLast(token)
             cachedBytes += cache[token]?.size ?: 0
-            while (cachedBytes > MAX_CACHED_BYTES && order.size > 1) {
+            while (cachedBytes > cachedBytesLimit && order.size > 1) {
                 val oldest = order.removeFirst()
                 cachedBytes -= cache.remove(oldest)?.size ?: 0
             }
