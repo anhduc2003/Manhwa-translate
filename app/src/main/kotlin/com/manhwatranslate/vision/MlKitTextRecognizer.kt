@@ -79,21 +79,14 @@ class MlKitTextRecognizer : TileRecognizer {
      * upscaled before recognition and the boxes are scaled back afterwards.
      */
     private fun recognizeScale(tileWidth: Int, tileHeight: Int): Float {
-        val byWidth = if (tileWidth >= 1400) 1f else (1400f / tileWidth.toFloat()).coerceIn(1f, 2f)
+        val byWidth = if (tileWidth >= 1180) 1f else (1180f / tileWidth.toFloat()).coerceIn(1f, 1.75f)
         val pixels = (tileWidth.toFloat() * tileHeight.toFloat()).coerceAtLeast(1f)
-        val byMemory = kotlin.math.sqrt(RECOGNIZE_PIXEL_BUDGET / pixels).coerceIn(1f, 2f)
+        val byMemory = kotlin.math.sqrt(RECOGNIZE_PIXEL_BUDGET / pixels).coerceIn(1f, 1.75f)
         return minOf(byWidth, byMemory)
     }
 
     private companion object {
-        /**
-         * Upscaling helps small lettering, but recognition time follows the pixel count and a
-         * narrow webtoon tile was being blown up to four megapixels before every model saw it.
-         * 3.4 MP lifts a 720 px page by 1.6x and an 800 px strip by 1.5x, which reads the small
-         * lettering webtoon sites compress into their strips without paying the full cost of a
-         * four-megapixel tile on every model.
-         */
-        const val RECOGNIZE_PIXEL_BUDGET = 3_400_000f
+        const val RECOGNIZE_PIXEL_BUDGET = 2_200_000f
     }
 
     private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {

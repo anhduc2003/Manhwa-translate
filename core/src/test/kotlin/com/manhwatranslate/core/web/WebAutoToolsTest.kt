@@ -31,11 +31,11 @@ class WebAutoToolsTest {
         assertTrue(policy.enableSpaSync)
         assertTrue(policy.enableMagicSniffer)
         assertTrue(policy.enableSafeOriginalPreserve)
-        assertEquals(3, policy.lockChapterScriptThreshold)
-        assertEquals(4, policy.maxConcurrentDownloads)
-        assertEquals(12_000_000, policy.maxPagePixels)
-        assertEquals(48, policy.pixelBudgetUnits)
-        assertEquals(4, policy.retryAttempts.size)
+        assertEquals(2, policy.lockChapterScriptThreshold)
+        assertEquals(6, policy.maxConcurrentDownloads)
+        assertEquals(8_500_000, policy.maxPagePixels)
+        assertEquals(96, policy.pixelBudgetUnits)
+        assertEquals(3, policy.retryAttempts.size)
 
         val domConfig = policy.toDomConfigJson()
         assertTrue(domConfig.contains("\"domSync\":true"))
@@ -62,10 +62,10 @@ class WebAutoToolsTest {
             memoryPressureMode = true,
             rateLimitDetected = true,
         )
-        assertTrue(stressed.maxPagePixels <= 7_500_000)
-        assertEquals(32, stressed.pixelBudgetUnits)
-        assertEquals(84, stressed.jpegQuality)
-        assertEquals(2, stressed.maxConcurrentDownloads)
+        assertTrue(stressed.maxPagePixels <= 6_000_000)
+        assertEquals(48, stressed.pixelBudgetUnits)
+        assertEquals(82, stressed.jpegQuality)
+        assertEquals(3, stressed.maxConcurrentDownloads)
 
         val paused = WebAutoTools.buildPolicy(autoTranslateEnabled = false)
         assertEquals(0, paused.activeSkillCount)

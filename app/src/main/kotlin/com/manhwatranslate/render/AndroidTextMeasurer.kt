@@ -10,49 +10,65 @@ import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.TextMeasurer
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
 class AndroidTextMeasurer(
     private val assets: AssetManager? = null,
 ) : TextMeasurer {
 
-    private val paints = HashMap<Long, Paint>()
-    private val typefaces = HashMap<String, Typeface>()
-    private val assetTypefaces = HashMap<String, Typeface?>()
+    private val styleEpoch = AtomicInteger(0)
+    private val threadPaints = object : ThreadLocal<Pair<Int, HashMap<Long, Paint>>>() {
+        override fun initialValue(): Pair<Int, HashMap<Long, Paint>> = styleEpoch.get() to HashMap()
+    }
+    private val typefaces = ConcurrentHashMap<String, Typeface>()
+    private val assetTypefaces = ConcurrentHashMap<String, Typeface>()
 
     /** A font the user imported, used when the style asks for [FontFamilyKind.CUSTOM]. */
+    @Volatile
     var customTypeface: Typeface? = null
         private set
 
     /** A face the reader picked from the pack that ships with the app. */
+    @Volatile
     var bundledTypeface: Typeface? = null
         private set
 
     fun setBundledTypeface(typeface: Typeface?) {
         bundledTypeface = typeface
         typefaces.clear()
-        paints.clear()
+        styleEpoch.incrementAndGet()
     }
 
     fun setCustomTypeface(typeface: Typeface?) {
         customTypeface = typeface
         typefaces.clear()
-        paints.clear()
+        styleEpoch.incrementAndGet()
     }
 
+    private fun threadPaintMap(): HashMap<Long, Paint> {
+        val currentEpoch = styleEpoch.get()
+        val existing = threadPaints.get()
+        if (existing != null && existing.first == currentEpoch) return existing.second
+        val fresh = HashMap<Long, Paint>()
+        threadPaints.set(currentEpoch to fresh)
+        return fresh
+    }
 
     fun typefaceFor(font: FontSpec): Typeface {
         val key = "${font.family}-${font.weight}-${font.italic}-${font.customFacePath.orEmpty()}"
-        return typefaces.getOrPut(key) {
-            val style = if (font.italic) Typeface.ITALIC else Typeface.NORMAL
-            val customAsset = font.customFacePath?.let { path ->
-                assets?.let { manager ->
-                    assetTypefaces.getOrPut(path) {
-                        runCatching { Typeface.createFromAsset(manager, path) }.getOrNull()
-                    }
-                }
+        typefaces[key]?.let { return it }
+        val style = if (font.italic) Typeface.ITALIC else Typeface.NORMAL
+        val customAsset = font.customFacePath?.let { path ->
+            assets?.let { manager ->
+                assetTypefaces[path] ?: runCatching {
+                    Typeface.createFromAsset(manager, path)
+                }.getOrNull()?.also { assetTypefaces.putIfAbsent(path, it) }
             }
-            if (customAsset != null) {
-                return@getOrPut applyTypefaceStyle(customAsset, font, style)
-            }
+        }
+        val created = if (customAsset != null) {
+            applyTypefaceStyle(customAsset, font, style)
+        } else {
             val base = when (font.family) {
                 FontFamilyKind.CUSTOM ->
                     bundledTypeface ?: customTypeface ?: manhwa(font) ?: Typeface.SANS_SERIF
@@ -61,6 +77,7 @@ class AndroidTextMeasurer(
             }
             applyTypefaceStyle(base, font, style)
         }
+        return typefaces.putIfAbsent(key, created) ?: created
     }
 
     private fun applyTypefaceStyle(base: Typeface, font: FontSpec, style: Int): Typeface =
@@ -94,9 +111,9 @@ class AndroidTextMeasurer(
     private fun manhwa(font: FontSpec): Typeface? {
         val path = ManhwaFonts.assetFor(font.family, font.weight, font.italic) ?: return null
         val manager = assets ?: return null
-        return assetTypefaces.getOrPut(path) {
-            runCatching { Typeface.createFromAsset(manager, path) }.getOrNull()
-        }
+        return assetTypefaces[path] ?: runCatching {
+            Typeface.createFromAsset(manager, path)
+        }.getOrNull()?.also { assetTypefaces.putIfAbsent(path, it) }
     }
 
     private fun systemFamily(family: FontFamilyKind): String = when (family) {
@@ -122,7 +139,7 @@ class AndroidTextMeasurer(
         hash = hash * 31L + font.weight.ordinal.toLong()
         hash = hash * 31L + (if (font.italic) 1L else 0L)
         hash = hash * 31L + (font.customFacePath?.hashCode()?.toLong() ?: 0L)
-        return paints.getOrPut(hash) { newPaint(sizePx, font) }
+        return threadPaintMap().getOrPut(hash) { newPaint(sizePx, font) }
     }
 
     override fun measureWidth(text: String, sizePx: Float, font: FontSpec): Float =

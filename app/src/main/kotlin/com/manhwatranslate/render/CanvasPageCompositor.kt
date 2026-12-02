@@ -21,20 +21,22 @@ import com.manhwatranslate.core.render.TextPalette
  */
 class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageCompositor {
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-
     override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
         if (items.isEmpty()) return page
         val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
-        bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
-        val canvas = Canvas(bitmap)
-        for (item in items) drawItem(canvas, page, item)
-        bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
-        bitmap.recycle()
+        try {
+            bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+            for (item in items) drawItem(canvas, page, item, paint)
+            bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+        } finally {
+            bitmap.recycle()
+        }
         return page
     }
 
-    private fun drawItem(canvas: Canvas, page: ArgbImage, item: RenderItem) {
+    private fun drawItem(canvas: Canvas, page: ArgbImage, item: RenderItem, paint: Paint) {
         val layout = item.layout
         val style = item.style
         if (layout.lines.isEmpty()) return

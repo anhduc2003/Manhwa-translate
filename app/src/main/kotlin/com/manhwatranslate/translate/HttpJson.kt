@@ -8,6 +8,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -29,14 +31,25 @@ class TranslationException(
 internal object HttpJson {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    private val sharedPool = ConnectionPool(10, 2, TimeUnit.MINUTES)
+
+    private fun pooledDispatcher() = Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 8
+    }
+
     val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(sharedPool)
+        .dispatcher(pooledDispatcher())
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
     /** Longer budget for conversational AI reasoning / agent planning endpoints. */
     val aiClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedPool)
+        .dispatcher(pooledDispatcher())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -48,6 +61,8 @@ internal object HttpJson {
      * turn to the next one quickly instead of stalling the page for the full read timeout.
      */
     val fastClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedPool)
+        .dispatcher(pooledDispatcher())
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(8, TimeUnit.SECONDS)
@@ -60,7 +75,7 @@ internal object HttpJson {
     }
 
     /** Limits concurrent translation API HTTP calls across web reader pages to prevent 429 bursts. */
-    private val translationGate = Semaphore(4)
+    private val translationGate = Semaphore(6)
 
     suspend fun post(
         url: String,

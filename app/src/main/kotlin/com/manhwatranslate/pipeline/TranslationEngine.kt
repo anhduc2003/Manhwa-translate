@@ -8,6 +8,7 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
+import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.pipeline.AreaReading
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
@@ -66,14 +67,38 @@ class TranslationEngine(
     suspend fun processPage(
         page: ArgbImage,
         settings: AppSettings,
+        options: PipelineOptions = settings.toPipelineOptions().copy(maxTileHeight = tileHeightFor(page.height)),
         onTranslating: suspend () -> Unit = {},
+        onDetected: (List<TextRegion>) -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         val pipeline = createPipeline(settings)
-        val options = settings.toPipelineOptions().copy(
-            maxTileHeight = tileHeightFor(page.height),
+        return pipeline.process(
+            page = page,
+            options = options,
+            onTranslating = onTranslating,
+            onDetected = onDetected,
+            onProgress = onProgress,
         )
-        return pipeline.process(page, options, onTranslating, onProgress)
+    }
+
+    /**
+     * Fast webtoon profile for WebReader: preserves full bubble erasing, SFX filtering and layout,
+     * while skipping expensive triple-angle OCR rotations and duplicate full-page ONNX heatmap
+     * scanning unless the user explicitly requested maximum quality preset.
+     */
+    fun webOptions(settings: AppSettings, pageHeight: Int): PipelineOptions {
+        val base = settings.toPipelineOptions()
+        if (settings.translationSpeed == TranslationSpeedPreset.QUALITY) {
+            return base.copy(maxTileHeight = tileHeightFor(pageHeight))
+        }
+        return base.copy(
+            rotationAngles = emptyList(),
+            detectMissedText = false,
+            maxBandHeight = 4800,
+            maxTileHeight = tileHeightFor(pageHeight),
+            tileOverlap = 80,
+        )
     }
 
     /**

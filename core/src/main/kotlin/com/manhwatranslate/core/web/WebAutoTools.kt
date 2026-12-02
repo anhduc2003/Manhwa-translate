@@ -383,24 +383,23 @@ object WebAutoTools {
         }
 
         val cappedPixels = when {
-            !memoryGuard -> preferredMaxPixels.coerceAtMost(8_000_000)
-            memoryPressureMode -> preferredMaxPixels.coerceAtMost(7_500_000)
-            else -> preferredMaxPixels.coerceAtMost(12_000_000)
+            !memoryGuard -> preferredMaxPixels.coerceAtMost(6_500_000)
+            memoryPressureMode -> preferredMaxPixels.coerceAtMost(6_000_000)
+            else -> preferredMaxPixels.coerceAtMost(8_500_000)
         }
 
         val downloads = when {
-            !networkShield -> 2
-            rateLimitDetected -> 2
-            memoryPressureMode -> 3
-            else -> 4
+            !networkShield -> 3
+            rateLimitDetected -> 3
+            memoryPressureMode -> 4
+            else -> 6
         }
 
         val retryPlan = if (networkShield) {
             listOf(
                 WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = true, useDesktopAgent = false, delayMs = 0L),
-                WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = false, useDesktopAgent = false, delayMs = 300L),
-                WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = true, useDesktopAgent = true, delayMs = 550L),
-                WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = true, useDesktopAgent = false, delayMs = 850L),
+                WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = false, useDesktopAgent = false, delayMs = 80L),
+                WebAutoExecutionPolicy.DownloadRetryStep(includeReferer = true, useDesktopAgent = true, delayMs = 180L),
             )
         } else {
             listOf(
@@ -414,15 +413,15 @@ object WebAutoTools {
             readerModeEnabled = readerModeEnabled,
             enabledSkills = effectiveSkills,
             activeTools = activeTools,
-            rescanIntervalMs = if (domSync) 1_400L else 2_000L,
-            slowRescanIntervalMs = if (domSync) 2_800L else 3_500L,
-            autoStartPauseMs = if (lazyRescue) 950L else 1_200L,
+            rescanIntervalMs = if (domSync) 850L else 1_400L,
+            slowRescanIntervalMs = if (domSync) 2_200L else 3_000L,
+            autoStartPauseMs = if (lazyRescue) 350L else 600L,
             domCleanerDebounceMs = if (networkShield) 240L else 400L,
             maxConcurrentDownloads = downloads,
             maxPagePixels = cappedPixels,
-            pixelBudgetUnits = if (memoryPressureMode) 32 else 48,
-            jpegQuality = if (memoryPressureMode) 84 else 88,
-            lockChapterScriptThreshold = if (ocrSynergy) 3 else 999,
+            pixelBudgetUnits = if (memoryPressureMode) 48 else 96,
+            jpegQuality = if (memoryPressureMode) 82 else 85,
+            lockChapterScriptThreshold = if (ocrSynergy) 2 else 999,
             retryAttempts = retryPlan,
             enableDomLazyRescue = lazyRescue,
             enableSpaSync = domSync,

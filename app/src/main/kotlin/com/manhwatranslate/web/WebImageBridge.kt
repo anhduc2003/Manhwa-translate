@@ -15,6 +15,7 @@ import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,6 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -78,20 +82,18 @@ class WebImageBridge(
          */
         private const val MAX_CACHED_BYTES = 144L * 1024 * 1024
         /**
-         * A page is decoded to at most this many pixels. Keeping 12 MP preserves full native 720px
-         * crispness on 15,000–16,000px webtoon strips without downscaling small dialogue.
+         * Cap strips cleanly at 8.5 MP: keeps native 720-820px width razor-sharp up to ~11,800px
+         * strips while bounding huge stitched pages for 2x faster decode/OCR/erase/JPEG encode.
          */
-        private const val MAX_IMAGE_PIXELS = 12_000_000
+        private const val MAX_IMAGE_PIXELS = 8_500_000
 
         /**
-         * Megapixel buffers the pipeline may hold at once. Keeping 48 units (with 1 buffer held
-         * while waiting on network API calls) bounds heavy 12 MP OCR/erase work to one strip at
-         * a time so long chapters never OOM on mobile devices while the next page pre-downloads.
+         * Allow up to 4-5 web pages in parallel OCR/decode while keeping API waits light (1 unit/MP).
          */
-        private const val PIXEL_BUDGET_UNITS = 48
-        private const val READING_BUFFERS = 3
+        private const val PIXEL_BUDGET_UNITS = 96
+        private const val READING_BUFFERS = 2
         private const val WAITING_BUFFERS = 1
-        private const val MAX_DOWNLOADS = 4
+        private const val MAX_DOWNLOADS = 6
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -101,8 +103,13 @@ class WebImageBridge(
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(10, 2, TimeUnit.MINUTES))
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        })
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
@@ -115,7 +122,11 @@ class WebImageBridge(
     private val completed = AtomicInteger(0)
     private val pixelBudget = PixelBudget(PIXEL_BUDGET_UNITS)
     private val downloadGate = Semaphore(MAX_DOWNLOADS)
-    private val rateLimitedGate = Semaphore(2)
+    private val rateLimitedGate = Semaphore(3)
+    private val scriptBootstrapLock = Any()
+
+    @Volatile
+    private var scriptBootstrapDeferred: CompletableDeferred<Unit>? = null
 
     private val warnings = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val reports = ConcurrentHashMap<Int, String>()
@@ -128,12 +139,16 @@ class WebImageBridge(
     private var chapterScript: com.manhwatranslate.core.model.SourceScript? = null
 
     @Volatile
+    private var scriptBootstrapDone = false
+
+    @Volatile
     private var pageUrl: String = ""
 
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
         if (url != pageUrl) {
             chapterScript = null
+            scriptBootstrapDone = false
         }
         pageUrl = url
     }
@@ -182,10 +197,26 @@ class WebImageBridge(
         val gen = sessionGeneration.get()
         pending.addAndGet(images.size)
         onProgress(completed.get(), pending.get())
-        images.forEach { queue(it, gen) }
+        val ordered = images.sortedBy { it.index }
+        val bootstrapGate = synchronized(scriptBootstrapLock) {
+            if (settingsProvider().sourceScript.isAuto && chapterScript == null && !scriptBootstrapDone && scriptBootstrapDeferred == null) {
+                CompletableDeferred<Unit>().also { scriptBootstrapDeferred = it }
+            } else {
+                scriptBootstrapDeferred
+            }
+        }
+        ordered.forEachIndexed { pos, image ->
+            val isLeader = pos == 0 && bootstrapGate != null && !scriptBootstrapDone && chapterScript == null
+            queue(image, gen, isScriptLeader = isLeader, scriptGate = bootstrapGate)
+        }
     }
 
-    private fun queue(image: PageImage, generation: Long) {
+    private fun queue(
+        image: PageImage,
+        generation: Long,
+        isScriptLeader: Boolean = false,
+        scriptGate: CompletableDeferred<Unit>? = null,
+    ) {
         scope.launch(Dispatchers.Default) {
             try {
                 if (sessionGeneration.get() != generation) return@launch
@@ -199,6 +230,13 @@ class WebImageBridge(
                         "ảnh không đọc được (${bytes.size / 1024} KB, ${if (policy.enableMagicSniffer) sniff(bytes) else "raw"})",
                     )
                 val megapixels = (plan.pixels + 999_999) / 1_000_000
+                // Wait briefly for the leader image to finish ONLY its OCR step so chapterScript
+                // is locked and all sibling pages skip multi-script overhead without waiting for API calls.
+                if (!isScriptLeader && scriptGate != null && !scriptGate.isCompleted &&
+                    settingsProvider().sourceScript.isAuto && chapterScript == null
+                ) {
+                    withTimeoutOrNull(2_500L) { scriptGate.await() }
+                }
                 var held = pixelBudget.acquire(megapixels * READING_BUFFERS)
                 try {
                     if (sessionGeneration.get() != generation) return@launch
@@ -207,18 +245,29 @@ class WebImageBridge(
                     val rawSettings = settingsProvider()
                     val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
                     val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
+                    val webOptions = engine.webOptions(effectiveSettings, page.height)
                     val clock = StageClock()
                     val releaseReadingBuffers: suspend () -> Unit = {
                         val keep = minOf(held, megapixels * WAITING_BUFFERS)
                         pixelBudget.release(held - keep)
                         held = keep
+                        if (isScriptLeader) {
+                            scriptBootstrapDone = true
+                            scriptGate?.complete(Unit)
+                        }
                     }
-                    // Translate directly with the user's selected provider (API AI, local, or free)
-                    // in a single pass rather than running ML Kit locally first and overwriting it.
                     val result = engine.processPage(
                         page,
                         effectiveSettings,
+                        options = webOptions,
                         onTranslating = releaseReadingBuffers,
+                        onDetected = { regions ->
+                            tryLockChapterScriptFromRegions(rawSettings, regions, policy)
+                            if (isScriptLeader || chapterScript != null) {
+                                scriptBootstrapDone = true
+                                scriptGate?.complete(Unit)
+                            }
+                        },
                         onProgress = { progress -> clock.onProgress(progress) },
                     )
                     if (sessionGeneration.get() != generation) return@launch
@@ -229,24 +278,22 @@ class WebImageBridge(
                         "ảnh ${image.index}: ${plan.pixels / 1000}K px, " +
                             "xử lý ${clock.deviceNanos / 1_000_000}ms, " +
                             "dịch ${clock.translateNanos / 1_000_000}ms, " +
+                            "script=${chapterScript ?: rawSettings.sourceScript}, " +
                             "skills=${policy.activeSkillCount}, tools=${policy.activeToolCount}",
                     )
                     detectNanos.addAndGet(clock.deviceNanos)
                     translateNanos.addAndGet(clock.translateNanos)
-                    if (rawSettings.sourceScript.isAuto && chapterScript == null) {
-                        val scripts = result.regions.map { it.script }.filter { !it.isAuto }
-                        if (scripts.size >= policy.lockChapterScriptThreshold && scripts.distinct().size == 1) {
-                            chapterScript = scripts.first()
-                        }
-                    }
+                    tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
                     val translated = result.translations.count { it.isRealTranslation() }
                     describe(image, result)
-                    // A page with nothing translated is left exactly as the site served it: erasing
-                    // the lettering and drawing the Korean back is what made pages look untouched.
                     if (!policy.enableSafeOriginalPreserve || translated > 0) {
                         publish(image.index, result.image, policy.jpegQuality)
                     }
                 } finally {
+                    if (isScriptLeader) {
+                        scriptBootstrapDone = true
+                        scriptGate?.complete(Unit)
+                    }
                     pixelBudget.release(held)
                 }
             } catch (error: OutOfMemoryError) {
@@ -318,6 +365,11 @@ class WebImageBridge(
     fun clear() {
         sessionGeneration.incrementAndGet()
         chapterScript = null
+        scriptBootstrapDone = false
+        synchronized(scriptBootstrapLock) {
+            scriptBootstrapDeferred?.complete(Unit)
+            scriptBootstrapDeferred = null
+        }
         cache.clear()
         synchronized(orderLock) {
             order.clear()
@@ -343,11 +395,24 @@ class WebImageBridge(
         }
     }
 
-    private suspend fun download(url: String, policy: WebAutoExecutionPolicy): Fetched {
-        val cookie = withContext(Dispatchers.Main) {
-            runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+    private fun tryLockChapterScriptFromRegions(
+        settings: AppSettings,
+        regions: List<com.manhwatranslate.core.model.TextRegion>,
+        policy: WebAutoExecutionPolicy,
+    ) {
+        if (!settings.sourceScript.isAuto || chapterScript != null || regions.isEmpty()) return
+        val scripts = regions.map { it.script }.filter { !it.isAuto }
+        if (scripts.isEmpty()) return
+        val dominant = scripts.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return
+        val dominantLetters = regions.filter { it.script == dominant }.sumOf { it.letterCount }
+        if (scripts.distinct().size == 1 && (scripts.size >= policy.lockChapterScriptThreshold || dominantLetters >= 10)) {
+            chapterScript = dominant
         }
-        val gate = if (policy.maxConcurrentDownloads <= 2) rateLimitedGate else downloadGate
+    }
+
+    private suspend fun download(url: String, policy: WebAutoExecutionPolicy): Fetched {
+        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        val gate = if (policy.maxConcurrentDownloads <= 3) rateLimitedGate else downloadGate
         return gate.withPermit {
             var lastFailure: Fetched? = null
             for (step in policy.retryAttempts) {

@@ -51,6 +51,12 @@ import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** OCR backend operating on one tile of the page. */
 interface TileRecognizer {
@@ -155,8 +161,11 @@ class TranslationPipeline(
         private set
 
     private val layoutEngine = TextLayoutEngine(measurer)
+    @Volatile
     private var activeRecognizer: TileRecognizer = recognizer
+    @Volatile
     private var pageScript: SourceScript? = null
+    private val scriptLock = Any()
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
         linePadding = 6,
         globalTolerance = 26f,
@@ -181,11 +190,12 @@ class TranslationPipeline(
         page: ArgbImage,
         options: PipelineOptions,
         onTranslating: suspend () -> Unit = {},
+        onDetected: (List<TextRegion>) -> Unit = {},
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         pageScript = null
         val bands = planBands(page, options)
-        if (bands.size > 1) return processBands(page, bands, options, onTranslating, onProgress)
+        if (bands.size > 1) return processBands(page, bands, options, onTranslating, onDetected, onProgress)
         return processBand(
             page = page,
             bandTop = 0,
@@ -194,9 +204,10 @@ class TranslationPipeline(
             contextBottom = page.height,
             options = options,
             onTranslating = onTranslating,
-            onProgress = onProgress,
+            onDetected = onDetected,
             progressBase = 0f,
             progressSpan = 1f,
+            onProgress = onProgress,
         )
     }
 
@@ -309,6 +320,7 @@ class TranslationPipeline(
         bands: List<IntRange>,
         options: PipelineOptions,
         onTranslating: suspend () -> Unit,
+        onDetected: (List<TextRegion>) -> Unit = {},
         onProgress: (PipelineProgress) -> Unit,
     ): PageProcessingResult {
         val started = System.currentTimeMillis()
@@ -410,6 +422,7 @@ class TranslationPipeline(
                 "Đang dịch ${regions.size} vùng chữ",
             ),
         )
+        onDetected(regions)
         onTranslating()
         val batch = translationService.translate(
             regions = regions,
@@ -431,42 +444,48 @@ class TranslationPipeline(
 
         onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
         val pageLetteringPx = medianLetteringPx(regions)
-        var drawn = 0
-        for (work in works) {
-            // Include every region whose rendered box overlaps this band so blocks crossing a band
-            // seam draw continuously across both halves instead of clipping at the cut line.
-            val overlapping = regions.filter { pageRegion ->
-                val box = expandedBox(pageRegion.uprightBox(), options.boxExpansion)
-                box.bottom + SEAM_RENDER_OVERLAP_PX >= work.band.first &&
-                    box.top - SEAM_RENDER_OVERLAP_PX <= work.band.last + 1
-            }
-            if (overlapping.isEmpty()) {
-                val coreBox = RectI(0, work.band.first, page.width, work.band.last + 1)
-                rendered.blit(cleaned.crop(coreBox), 0, work.band.first)
-                continue
-            }
-            val sliceTop = minOf(
-                work.contextTop,
-                overlapping.minOf { expandedBox(it.uprightBox(), options.boxExpansion).top } - SEAM_RENDER_OVERLAP_PX,
-            ).coerceAtLeast(0)
-            val sliceBottom = maxOf(
-                work.contextBottom,
-                overlapping.maxOf { expandedBox(it.uprightBox(), options.boxExpansion).bottom } + SEAM_RENDER_OVERLAP_PX,
-            ).coerceAtMost(page.height)
-            val bandCleaned = cleaned.crop(RectI(0, sliceTop, page.width, sliceBottom))
-            val sliceRegions = overlapping.map { it.translated(0, -sliceTop) }
-            val bandTranslations = overlapping.mapNotNull { byId[it.id] }
-            val bandImage = compose(
-                bandCleaned,
-                sliceRegions,
-                bandTranslations,
-                options,
-                pageLetteringPxOverride = pageLetteringPx,
-            ) { count -> drawn += count }
-            val coreTop = work.band.first - sliceTop
-            val coreBottom = work.band.last + 1 - sliceTop
-            rendered.blit(bandImage.crop(RectI(0, coreTop, page.width, coreBottom)), 0, work.band.first)
+        val drawnCount = java.util.concurrent.atomic.AtomicInteger(0)
+        coroutineScope {
+            val renderGate = Semaphore(3)
+            works.map { work ->
+                async(Dispatchers.Default) {
+                    renderGate.withPermit {
+                        val overlapping = regions.filter { pageRegion ->
+                            val box = expandedBox(pageRegion.uprightBox(), options.boxExpansion)
+                            box.bottom + SEAM_RENDER_OVERLAP_PX >= work.band.first &&
+                                box.top - SEAM_RENDER_OVERLAP_PX <= work.band.last + 1
+                        }
+                        if (overlapping.isEmpty()) {
+                            val coreBox = RectI(0, work.band.first, page.width, work.band.last + 1)
+                            rendered.blit(cleaned.crop(coreBox), 0, work.band.first)
+                            return@withPermit
+                        }
+                        val sliceTop = minOf(
+                            work.contextTop,
+                            overlapping.minOf { expandedBox(it.uprightBox(), options.boxExpansion).top } - SEAM_RENDER_OVERLAP_PX,
+                        ).coerceAtLeast(0)
+                        val sliceBottom = maxOf(
+                            work.contextBottom,
+                            overlapping.maxOf { expandedBox(it.uprightBox(), options.boxExpansion).bottom } + SEAM_RENDER_OVERLAP_PX,
+                        ).coerceAtMost(page.height)
+                        val bandCleaned = cleaned.crop(RectI(0, sliceTop, page.width, sliceBottom))
+                        val sliceRegions = overlapping.map { it.translated(0, -sliceTop) }
+                        val bandTranslations = overlapping.mapNotNull { byId[it.id] }
+                        val bandImage = compose(
+                            bandCleaned,
+                            sliceRegions,
+                            bandTranslations,
+                            options,
+                            pageLetteringPxOverride = pageLetteringPx,
+                        ) { count -> drawnCount.addAndGet(count) }
+                        val coreTop = work.band.first - sliceTop
+                        val coreBottom = work.band.last + 1 - sliceTop
+                        rendered.blit(bandImage.crop(RectI(0, coreTop, page.width, coreBottom)), 0, work.band.first)
+                    }
+                }
+            }.awaitAll()
         }
+        val drawn = drawnCount.get()
         onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $drawn khối chữ"))
         onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
 
@@ -490,9 +509,10 @@ class TranslationPipeline(
         contextBottom: Int,
         options: PipelineOptions,
         onTranslating: suspend () -> Unit,
-        onProgress: (PipelineProgress) -> Unit,
+        onDetected: (List<TextRegion>) -> Unit = {},
         progressBase: Float,
         progressSpan: Float,
+        onProgress: (PipelineProgress) -> Unit,
     ): PageProcessingResult {
         val slice = if (contextTop == 0 && contextBottom == page.height) {
             page
@@ -511,17 +531,18 @@ class TranslationPipeline(
             )
         }
         scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
-        return processSlice(slice, options, onTranslating, scoped, coreTop, coreBottom, contextTop)
+        return processSlice(slice, options, onTranslating, onDetected, coreTop, coreBottom, contextTop, scoped)
     }
 
     private suspend fun processSlice(
         page: ArgbImage,
         options: PipelineOptions,
         onTranslating: suspend () -> Unit,
-        onProgress: (PipelineProgress) -> Unit,
+        onDetected: (List<TextRegion>) -> Unit = {},
         coreTop: Int = 0,
         coreBottom: Int = Int.MAX_VALUE,
         pageOffsetY: Int = 0,
+        onProgress: (PipelineProgress) -> Unit,
     ): PageProcessingResult {
         val started = System.currentTimeMillis()
         val warnings = ArrayList<String>()
@@ -557,6 +578,7 @@ class TranslationPipeline(
                 "Đang dịch ${prepared.regions.size} vùng chữ",
             ),
         )
+        onDetected(prepared.regions)
         onTranslating()
         val batch = translationService.translate(
             regions = prepared.regions,
@@ -796,16 +818,19 @@ class TranslationPipeline(
         lettering: List<RectI>?,
     ): List<TextRegion> {
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
-        val raw = ArrayList<TextRegion>()
-        tiles.forEachIndexed { index, tile ->
+        if (tiles.isEmpty()) return emptyList()
+        val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        suspend fun processOneTile(tile: ImageTile): List<TextRegion> {
+            val done = completedCount.incrementAndGet()
             onProgress(
                 PipelineProgress.of(
                     PipelineStage.DETECTING,
-                    0.05f + 0.42f * (index.toFloat() / tiles.size.toFloat()),
-                    "Nhận diện chữ (${index + 1}/${tiles.size})",
+                    0.05f + 0.42f * ((done - 1).toFloat() / tiles.size.toFloat()),
+                    "Nhận diện chữ ($done/${tiles.size})",
                 ),
             )
-            if (isFlat(tile.image)) return@forEachIndexed
+            if (isFlat(tile.image)) return emptyList()
             val turned = if (pageOffsetY == 0) {
                 tile
             } else {
@@ -815,19 +840,43 @@ class TranslationPipeline(
                 activeRecognizer.recognize(turned, scriptFor(options))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                retryWithBackup(error, turned, scriptFor(options), warnings, index)
+                retryWithBackup(error, turned, scriptFor(options), warnings, tile.index)
             }
             lockPageScript(options, found)
-            raw += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
-            // The tilted passes exist to catch lettering drawn along a slant, which the level
-            // pass cannot see. A tile that already yields a full box of lettering at level is
-            // upright text, so the tilted passes would only duplicate work. A tile the detector
-            // finds no lettering in has no slanted line to recover, so it is skipped too.
+            val mapped = ArrayList<TextRegion>(found.size + 4)
+            mapped += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
             val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
-            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted) {
-                raw += readTilted(tile, options, pageOffsetY)
+            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted && options.rotationAngles.isNotEmpty()) {
+                mapped += readTilted(tile, options, pageOffsetY)
+            }
+            return mapped
+        }
+
+        // If script is still AUTO and pageScript not yet locked, scan the first tile sequentially
+        // to lock pageScript once so all subsequent tiles only run a single language recognizer.
+        val perTileResults = ArrayList<List<TextRegion>>(tiles.size)
+        var startIndex = 0
+        if (options.script.isAuto && pageScript == null) {
+            for (i in tiles.indices) {
+                val res = processOneTile(tiles[i])
+                perTileResults += res
+                startIndex = i + 1
+                if (pageScript != null) break
             }
         }
+        if (startIndex < tiles.size) {
+            val remaining = tiles.subList(startIndex, tiles.size)
+            val parallelGate = Semaphore(3)
+            val restResults = coroutineScope {
+                remaining.map { tile ->
+                    async(Dispatchers.Default) {
+                        parallelGate.withPermit { processOneTile(tile) }
+                    }
+                }.awaitAll()
+            }
+            perTileResults += restResults
+        }
+        val raw = perTileResults.flatten()
         return dedupe(raw)
     }
 
@@ -934,7 +983,11 @@ class TranslationPipeline(
             .groupingBy { it.script }
             .fold(0) { total, region -> total + region.letterCount }
         val (script, letters) = lettersByScript.maxByOrNull { it.value } ?: return
-        if (letters >= MIN_LETTERS_TO_LOCK_SCRIPT) pageScript = script
+        if (letters >= MIN_LETTERS_TO_LOCK_SCRIPT) {
+            synchronized(scriptLock) {
+                if (pageScript == null) pageScript = script
+            }
+        }
     }
 
     private suspend fun retryWithBackup(
@@ -947,17 +1000,23 @@ class TranslationPipeline(
         val reason = error.message ?: error.javaClass.simpleName
         val backup = backupRecognizer
         if (backup == null || activeRecognizer === backup) {
-            warnings += "Nhận diện chữ thất bại ở khối ${index + 1}: $reason"
+            synchronized(warnings) {
+                warnings += "Nhận diện chữ thất bại ở khối ${index + 1}: $reason"
+            }
             return emptyList()
         }
         activeRecognizer = backup
-        warnings += "Máy đọc chữ bên ngoài lỗi ($reason), đã chuyển sang đọc chữ trên máy"
+        synchronized(warnings) {
+            warnings += "Máy đọc chữ bên ngoài lỗi ($reason), đã chuyển sang đọc chữ trên máy"
+        }
         return try {
             backup.recognize(tile, script)
         } catch (fallbackError: Throwable) {
             if (fallbackError is CancellationException) throw fallbackError
-            warnings += "Nhận diện chữ thất bại ở khối ${index + 1}: " +
-                (fallbackError.message ?: fallbackError.javaClass.simpleName)
+            synchronized(warnings) {
+                warnings += "Nhận diện chữ thất bại ở khối ${index + 1}: " +
+                    (fallbackError.message ?: fallbackError.javaClass.simpleName)
+            }
             emptyList()
         }
     }
@@ -1020,23 +1079,38 @@ class TranslationPipeline(
         page: ArgbImage,
         regions: List<TextRegion>,
         options: PipelineOptions,
-    ): List<TextRegion> = regions.map { region ->
-        val confidence = region.confidence ?: return@map region
-        if (confidence >= LOW_CONFIDENCE) return@map region
-        val padding = maxOf(REREAD_MIN_PADDING, region.box.height / 2)
-        val rect = region.box.expanded(padding).clamped(page.width, page.height) ?: return@map region
-        val tile = ImageTile(index = 0, rect = rect, image = page.crop(rect))
-        val reread = try {
-            activeRecognizer.recognize(tile, scriptFor(options))
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            return@map region
+    ): List<TextRegion> {
+        val needsReread = regions.any { (it.confidence ?: 1f) < LOW_CONFIDENCE }
+        if (!needsReread) return regions
+        val gate = Semaphore(3)
+        return coroutineScope {
+            regions.map { region ->
+                val confidence = region.confidence
+                if (confidence == null || confidence >= LOW_CONFIDENCE) {
+                    async { region }
+                } else {
+                    async(Dispatchers.Default) {
+                        gate.withPermit {
+                            val padding = maxOf(REREAD_MIN_PADDING, region.box.height / 2)
+                            val rect = region.box.expanded(padding).clamped(page.width, page.height)
+                                ?: return@withPermit region
+                            val tile = ImageTile(index = 0, rect = rect, image = page.crop(rect))
+                            val reread = try {
+                                activeRecognizer.recognize(tile, scriptFor(options))
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Throwable) {
+                                return@withPermit region
+                            }
+                            val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
+                                ?: return@withPermit region
+                            if ((best.confidence ?: 0f) <= confidence) return@withPermit region
+                            best.translated(rect.left, rect.top).copy(id = region.id)
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
-            ?: return@map region
-        if ((best.confidence ?: 0f) <= confidence) return@map region
-        best.translated(rect.left, rect.top).copy(id = region.id)
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {

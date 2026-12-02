@@ -4,7 +4,11 @@ import android.content.Context
 import com.manhwatranslate.core.filter.FilterSet
 import com.manhwatranslate.core.filter.FilterListParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 
@@ -85,7 +89,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
         ),
     )
 
-    private val loaded = HashMap<String, FilterSet>()
+    private val loaded = ConcurrentHashMap<String, FilterSet>()
     private val loading = AtomicBoolean(false)
 
     @Volatile
@@ -107,14 +111,16 @@ class AdBlocker(private val assetReader: (String) -> String?) {
         }
     }
 
-    /** Loads the bundled lists once; parsing ~100k hosts takes a moment, so it runs off the UI thread. */
+    /** Loads the bundled lists once in parallel off the UI thread. */
     suspend fun prepare() {
         if (ready || !loading.compareAndSet(false, true)) return
         withContext(Dispatchers.IO) {
             loaded[ID_BUILTIN] = builtinFilter
-            loadList(ID_EASYLIST)
-            loadList(ID_EASYPRIVACY)
-            loadList(ID_PETER_LOWE)
+            coroutineScope {
+                listOf(ID_EASYLIST, ID_EASYPRIVACY, ID_PETER_LOWE)
+                    .map { id -> async { loadList(id) } }
+                    .awaitAll()
+            }
             ready = true
         }
     }
