@@ -15,6 +15,11 @@ enum class EraseMode {
     DIFFUSION,
     /** Rebuild the hidden background with the trained on-device fill model (FillNet). */
     MODEL,
+    /**
+     * Copy the page's own patches into the hole. The only fill that continues structure — streaks,
+     * highlights, thin lines — across the lettering, which is what textured paper needs.
+     */
+    PATCH,
 }
 
 data class EraseOptions(
@@ -55,6 +60,14 @@ data class EraseOptions(
      * and say so in [EraseStats.budgetExhausted].
      */
     val modelBudgetMillis: Long = 600,
+
+    /**
+     * Wall-clock milliseconds of patch fill one page may spend, across all of its regions. Patches
+     * are the fill that keeps a streaky page looking like itself, and they cost real time on a
+     * phone; a page spends the budget on its most structured regions and the rest take the surface
+     * fill instead of the reader waiting.
+     */
+    val patchBudgetMillis: Long = 2000,
 )
 
 data class EraseStats(
@@ -89,6 +102,10 @@ class TextEraser(
     var modelMillis: Long = 0L
         private set
 
+    /** Patch-fill milliseconds spent on the page this eraser was built for. */
+    var patchMillis: Long = 0L
+        private set
+
     /** Regions that took the geometric fill because the page budget was gone. */
     var budgetSkips: Int = 0
         private set
@@ -118,6 +135,8 @@ class TextEraser(
             }
         } else if (requested == EraseMode.SOLID) {
             erased = eraseSolid(target, mask, mask.surface)
+        } else if (requested == EraseMode.PATCH) {
+            erased = fillWithPatches(target, mask) + finishRegion(target, mask)
         } else {
             erased = diffuse(target, mask)
             if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
@@ -144,8 +163,25 @@ class TextEraser(
      * neural fill earns its windows.
      */
     private fun eraseAuto(target: ArgbImage, mask: TextMask): EraseStats {
-        val geometric = if (solidCovers(mask)) EraseMode.SOLID else EraseMode.DIFFUSION
-        if (geometric == EraseMode.SOLID) {
+        // Structure first. Paper that varies from pixel to pixel is not a flat bubble, and filling
+        // it with one colour is the smooth patch a reader sees inside a streaky page; copying the
+        // page's own patches continues those streaks. Flat paper keeps the cheaper surface fill.
+        val structure = ringGrain(target, mask)
+        val geometric = when {
+            structure > PATCH_GRAIN_FLOOR &&
+                mask.markedCount() <= PATCH_MAX_PIXELS &&
+                patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
+            solidCovers(mask) -> EraseMode.SOLID
+            else -> EraseMode.DIFFUSION
+        }
+        if (geometric == EraseMode.PATCH) {
+            val began = System.nanoTime()
+            fillWithPatches(target, mask)
+            patchMillis += (System.nanoTime() - began) / 1_000_000
+            if (System.getProperty("erase.debug") != null) {
+                println("PATCH region=${mask.left},${mask.top} millis=${(System.nanoTime() - began) / 1_000_000} structure=$structure marked=${mask.markedCount()}")
+            }
+        } else if (geometric == EraseMode.SOLID) {
             eraseSolid(target, mask, mask.surface)
         } else {
             diffuse(target, mask)
@@ -625,6 +661,19 @@ class TextEraser(
     }
 
     /** Cleanup that is the same whichever fill won: leftover ink and the compression halo. */
+    /** Copies real page patches into the mask; see [PatchFill]. */
+    private fun fillWithPatches(target: ArgbImage, mask: TextMask): Int =
+        PatchFill(
+            pixels = target.pixels,
+            pageWidth = target.width,
+            pageHeight = target.height,
+            cropLeft = mask.left,
+            cropTop = mask.top,
+            cropWidth = mask.width,
+            cropHeight = mask.height,
+            mask = mask.data,
+        ).fill()
+
     private fun finishRegion(target: ArgbImage, mask: TextMask): Int {
         var erased = 0
         if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
@@ -717,6 +766,12 @@ class TextEraser(
 
         /** Largest grain deviation copied from the paper, so a hard edge cannot become noise. */
         const val GRAIN_LIMIT = 16
+
+        /** Ring grain above which the paper counts as structured and gets the patch fill. */
+        const val PATCH_GRAIN_FLOOR = 1.5f
+
+        /** Largest mask the patch search runs on, so a whole panel cannot stall a phone. */
+        const val PATCH_MAX_PIXELS = 260_000
     }
 
     /**
