@@ -81,7 +81,11 @@ fun main(args: Array<String>) {
     // -Pfillmodel=1 runs the erase stage with the on-device neural filler the app ships, which is
     // the path a phone takes and the only one that can rebuild the artwork under the lettering.
     val filler: com.manhwatranslate.core.erase.BackgroundFiller? =
-        if (System.getProperty("fillmodel") != null) {
+        if (System.getProperty("lamamodel") != null) {
+            val model = LamaFiller(java.io.File(System.getProperty("lamamodel")).toPath())
+            println("Model vá nền: LaMa manga, nạp ${model.loadMillis}ms")
+            model
+        } else if (System.getProperty("fillmodel") != null) {
             val model = DesktopInpaintModel(File("app/src/main/assets/inpaint/migan-core-fp16.onnx").toPath())
             println("Model vá nền: MI-GAN ${model.inputWidth}x${model.inputHeight}, nạp ${model.loadMillis}ms")
             MiganBackgroundFiller(model)
