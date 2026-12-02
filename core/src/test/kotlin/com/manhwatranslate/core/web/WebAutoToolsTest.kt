@@ -34,7 +34,7 @@ class WebAutoToolsTest {
         assertEquals(2, policy.lockChapterScriptThreshold)
         assertEquals(6, policy.maxConcurrentDownloads)
         assertEquals(8_500_000, policy.maxPagePixels)
-        assertEquals(96, policy.pixelBudgetUnits)
+        assertEquals(192, policy.pixelBudgetUnits)
         assertEquals(3, policy.retryAttempts.size)
 
         val domConfig = policy.toDomConfigJson()
@@ -63,7 +63,7 @@ class WebAutoToolsTest {
             rateLimitDetected = true,
         )
         assertTrue(stressed.maxPagePixels <= 6_000_000)
-        assertEquals(48, stressed.pixelBudgetUnits)
+        assertEquals(96, stressed.pixelBudgetUnits)
         assertEquals(82, stressed.jpegQuality)
         assertEquals(3, stressed.maxConcurrentDownloads)
 

@@ -273,6 +273,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
         (function () {
           if (window.__mtReader) return 0;
           window.__mtReader = true;
+          var MT_MAX_ATTEMPTS = 2;
           window.__mtImages = [];
           window.__mtMeta = [];
           window.__mtDoneSrc = window.__mtDoneSrc || {};
@@ -383,6 +384,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               if (img.__mtOriginal) img.src = img.__mtOriginal;
               img.__mtTranslated = false;
               img.__mtQueued = false;
+              img.__mtFails = (img.__mtFails || 0) + 1;
               img.style.opacity = '1';
             }, { once: true });
             var revealMs = (window.__mtAutoConfig && window.__mtAutoConfig.revealDelayMs) || 600;
@@ -392,12 +394,19 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             img.__mtQueued = true;
           }
 
-          window.__mtScan = function () {
+          // retryFailed is set by the reader's own button: the auto scan gives up on an image
+          // after MT_MAX_ATTEMPTS so a dead one cannot be re-read every second, and a press asks
+          // for them again.
+          window.__mtScan = function (retryFailed) {
             var found = [];
             var images = document.querySelectorAll('img');
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (img.__mtTranslated || img.__mtQueued) continue;
+              // A page the reader already failed twice is left exactly as the site served it: the
+              // scan runs every second while the chapter is open, and offering a dead image again
+              // on every pass keeps a decode that ran out of memory running until the app is killed.
+              if (!retryFailed && (img.__mtFails || 0) >= MT_MAX_ATTEMPTS) continue;
               var src = mtBestSrc(img);
               if (!src) continue;
               if (!mtWorthTranslating(img, src)) continue;
@@ -440,6 +449,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             var img = window.__mtImages[index];
             if (!img) return false;
             img.__mtQueued = false;
+            img.__mtFails = (img.__mtFails || 0) + 1;
             return true;
           };
           window.__mtReset = function () {
@@ -453,6 +463,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               }
               img.__mtTranslated = false;
               img.__mtQueued = false;
+              img.__mtFails = 0;
               img.style.opacity = '1';
             }
             window.__mtImages = [];
