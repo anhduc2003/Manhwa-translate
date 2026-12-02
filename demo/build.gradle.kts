@@ -81,6 +81,7 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("maskprof") as String?)?.let { systemProperty("mask.prof", it) }
     (project.findProperty("fillmodel") as String?)?.let { systemProperty("fillmodel", it) }
     (project.findProperty("lamamodel") as String?)?.let { systemProperty("lamamodel", it) }
+    (project.findProperty("modelside") as String?)?.let { systemProperty("modelside", it) }
     (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")

@@ -14,13 +14,19 @@ import java.nio.file.Path
 import kotlin.math.roundToInt
 
 /**
- * LaMa (the manga fine-tune) as a [BackgroundFiller] for the desktop demo.
+ * A two-input inpainting graph — LaMa (manga fine-tune) or AOT-GAN (manga-inpainting) — as a
+ * [BackgroundFiller] for the desktop demo.
  *
- * LaMa takes the page and the hole as two tensors and returns the rebuilt page at the same size, so
- * unlike MI-GAN it is not limited to a 256x128 window: the whole text block goes in at once, which
- * is the case a patch or surface fill cannot handle.
+ * Both take the page and the hole as separate tensors and give the rebuilt page back, so unlike
+ * MI-GAN they are not limited to a 256x128 window. AOT-GAN wants the hole already blanked in the
+ * image and its prediction multiplied by the mask back in, which is [premultiply]; LaMa wants the
+ * page as it is and returns the finished page.
  */
-class LamaFiller(modelPath: Path) : BackgroundFiller, Closeable {
+class LamaFiller(
+    modelPath: Path,
+    private val premultiply: Boolean = false,
+    private val inputSide: Int = 512,
+) : BackgroundFiller, Closeable {
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
@@ -67,7 +73,7 @@ class LamaFiller(modelPath: Path) : BackgroundFiller, Closeable {
      * only the masked pixels each one owns are written.
      */
     private fun runFill(crop: ArgbImage, mask: TextMask): ArgbImage? {
-        val side = 512
+        val side = inputSide
         val step = side - OVERLAP
         val rebuilt = ArgbImage(crop.width, crop.height, crop.pixels.copyOf())
         val columns = if (crop.width <= side) 1 else (crop.width - side + step - 1) / step + 1
@@ -116,11 +122,18 @@ class LamaFiller(modelPath: Path) : BackgroundFiller, Closeable {
                 val sx = (x0 + x).coerceIn(0, crop.width - 1)
                 val index = y * side + x
                 val pixel = crop.get(sx, sy)
-                image[index] = Colors.red(pixel) / 255f
-                image[plane + index] = Colors.green(pixel) / 255f
-                image[2 * plane + index] = Colors.blue(pixel) / 255f
                 val inMask = sx >= mask.left && sy >= mask.top && sx < mask.right && sy < mask.bottom
-                hole[index] = if (inMask && mask.at(sx - mask.left, sy - mask.top)) 1f else 0f
+                val marked = inMask && mask.at(sx - mask.left, sy - mask.top)
+                hole[index] = if (marked) 1f else 0f
+                if (premultiply && marked) {
+                    image[index] = 0f
+                    image[plane + index] = 0f
+                    image[2 * plane + index] = 0f
+                } else {
+                    image[index] = Colors.red(pixel) / 255f
+                    image[plane + index] = Colors.green(pixel) / 255f
+                    image[2 * plane + index] = Colors.blue(pixel) / 255f
+                }
             }
         }
         val output = OnnxTensor.createTensor(env, FloatBuffer.wrap(image), longArrayOf(1, 3, side.toLong(), side.toLong()))
@@ -145,6 +158,9 @@ class LamaFiller(modelPath: Path) : BackgroundFiller, Closeable {
                 val inMask = dstX >= mask.left && dstY >= mask.top && dstX < mask.right && dstY < mask.bottom
                 if (!inMask || !mask.at(dstX - mask.left, dstY - mask.top)) continue
                 val index = y * side + x
+                // The graph predicts an image; AOT-GAN's answer is the change inside the hole, which
+                // is added to the blanked pixels it was given, so premultiplied output is taken as
+                // is while a plain prediction replaces them.
                 rebuilt.set(
                     dstX,
                     dstY,
@@ -161,7 +177,7 @@ class LamaFiller(modelPath: Path) : BackgroundFiller, Closeable {
 
     @Suppress("unused")
     private fun runScaledFill(crop: ArgbImage, mask: TextMask): ArgbImage? {
-        val side = 512
+        val side = inputSide
         val scale = minOf(side.toFloat() / crop.width, side.toFloat() / crop.height)
         val scaledWidth = (crop.width * scale).roundToInt().coerceIn(8, side)
         val scaledHeight = (crop.height * scale).roundToInt().coerceIn(8, side)

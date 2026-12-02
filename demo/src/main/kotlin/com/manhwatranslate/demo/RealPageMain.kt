@@ -82,8 +82,10 @@ fun main(args: Array<String>) {
     // the path a phone takes and the only one that can rebuild the artwork under the lettering.
     val filler: com.manhwatranslate.core.erase.BackgroundFiller? =
         if (System.getProperty("lamamodel") != null) {
-            val model = LamaFiller(java.io.File(System.getProperty("lamamodel")).toPath())
-            println("Model vá nền: LaMa manga, nạp ${model.loadMillis}ms")
+            val path = java.io.File(System.getProperty("lamamodel")).toPath()
+            val aot = path.fileName.toString().contains("aot")
+            val model = LamaFiller(path, premultiply = aot, inputSide = System.getProperty("modelside")?.toInt() ?: 512)
+            println("Model vá nền: ${if (aot) "AOT manga" else "LaMa manga"}, nạp ${model.loadMillis}ms")
             model
         } else if (System.getProperty("fillmodel") != null) {
             val model = DesktopInpaintModel(File("app/src/main/assets/inpaint/migan-core-fp16.onnx").toPath())
