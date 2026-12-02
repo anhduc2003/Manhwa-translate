@@ -34,12 +34,14 @@ import com.manhwatranslate.translate.OnnxNmtTranslationProvider
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
+import com.manhwatranslate.vision.ColorizeModelStore
 import com.manhwatranslate.vision.MlKitTextRecognizer
 import com.manhwatranslate.vision.OnnxAccelerator
 import com.manhwatranslate.vision.OnnxBackgroundFiller
 import com.manhwatranslate.vision.OnnxOcrModelStore
 import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
 import com.manhwatranslate.vision.OnnxTextDetector
+import com.manhwatranslate.vision.OptionalModelStore
 import com.manhwatranslate.web.AdBlocker
 import com.manhwatranslate.vision.PaddleOcrRecognizer
 
@@ -72,19 +74,20 @@ class AppContainer(context: Context) {
     val measurer = AndroidTextMeasurer(appContext.assets)
 
     val onnxAccelerator = OnnxAccelerator()
-    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator)
-    val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator)
+    val optionalModelStore = OptionalModelStore(appContext)
+    val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator, models = optionalModelStore)
+    val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator, models = optionalModelStore)
     val onnxOcrModelStore = OnnxOcrModelStore(appContext)
-    val colorizeModelStore = com.manhwatranslate.vision.ColorizeModelStore(appContext)
+    val colorizeModelStore = ColorizeModelStore(appContext)
 
     /**
-     * The colorization graph, unpacked from the APK's assets in the background at startup.
+     * The colorization graph, fetched in the background at startup.
      *
-     * The graph ships inside the app, so there is nothing to download and nothing to ask the user
-     * for: the store copies it out of `assets/onnx/colorizer-fp16.onnx` once per install, and every
-     * grayscale page after that is coloured with no prompt and no setting. A page rendered while the
-     * copy is still running stays grey, and a copy that fails to verify leaves colorize out rather
-     * than failing the page.
+     * The graph is 66 MB and most pages never ask for colour, so it is not in the APK: the store
+     * fetches it from this repository's model release once per install, and every grayscale page
+     * after that is coloured with no prompt and no setting. A page rendered while the fetch is still
+     * running stays grey, and a fetch that fails to verify leaves colorize out rather than failing
+     * the page.
      */
     @Volatile
     private var colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null
@@ -198,10 +201,32 @@ class AppContainer(context: Context) {
         backupRecognizer = mlKitRecognizer,
         textDetector = onnxTextDetector,
         backgroundFiller = onnxBackgroundFiller,
+        prepareModels = { settings -> warmOptionalModels(settings) },
         colorizeModel = { colorizeModel },
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
     )
+
+    /** One fetch per graph per run, so a queue of pages does not queue a download each. */
+    private val warmedModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Starts the fetch for the graphs the APK no longer carries, on the first page that would have
+     * used one. Both have a bundled stand-in that answers the page in hand, so nothing here blocks
+     * and nothing waits: the fetch runs behind the translation and the next page opens with the
+     * larger graph.
+     */
+    private fun warmOptionalModels(settings: AppSettings) {
+        val wanted = buildList {
+            if (settings.useTextDetector) add(OptionalModelStore.Model.COMIC_DETECTOR)
+            add(OptionalModelStore.Model.MIGAN)
+        }
+        for (model in wanted) {
+            if (optionalModelStore.cached(model) != null) continue
+            if (!warmedModels.add(model.name)) continue
+            appScope.launch { optionalModelStore.ensure(model) }
+        }
+    }
 
     fun providerFor(settings: AppSettings): TranslationProvider = when (settings.provider) {
         // The NMT and LLM backends already take the tuning (comic style, custom prompt, glossary,

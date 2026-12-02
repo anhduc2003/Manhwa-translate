@@ -20,3 +20,6 @@ out/
 .kotlin/
 testdata/
 out-palette/
+
+# Graphs the APK fetches from the models-v2 release instead of shipping.
+models/
