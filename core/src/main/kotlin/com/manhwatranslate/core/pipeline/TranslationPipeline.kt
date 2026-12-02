@@ -121,6 +121,13 @@ private const val RETRY_RESIDUAL_LIMIT = 0.06f
 private const val UNERASED_RESIDUAL_LIMIT = 0.30f
 
 /**
+ * How many times its own box the mask may reach outside before the region is called a mis-read.
+ * A stroke past a tight box is normal; lettering that covers several times the box is the
+ * background, and filling it is the flat patch a reader notices.
+ */
+private const val MAX_MASK_REACH_BOXES = 1.2f
+
+/**
  * How much of the source lettering box a fitted container has to accept. A container that cannot
  * hold most of the box it was fitted around is not the bubble — a wall was missed, or ink that
  * should have been erased was read as one — and the box is used instead.
@@ -1335,6 +1342,16 @@ class TranslationPipeline(
                     erased = erased.union(maskRect(retry))
                 }
             }
+            val reach = maskReachOutsideBox(mask, region.box)
+            if (System.getProperty("mask.prof") != null) println("REACH box=${region.box} outside=$reach")
+            if (reach > MAX_MASK_REACH_BOXES) {
+                // What was read as lettering spreads far past its own box, so it is the background
+                // rather than text: the page keeps the drawing and the region is reported, instead
+                // of one colour being laid over structure the artist put there.
+                unerased += region
+                restore(working, page, erased)
+                continue
+            }
             if (residualInkRatio(working, mask) > UNERASED_RESIDUAL_LIMIT) {
                 // The fill could not lift the lettering, so the page is put back exactly as the
                 // artist drew it and the region is reported instead of being written over.
@@ -1355,6 +1372,46 @@ class TranslationPipeline(
     }
 
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
+
+    /**
+     * Share of the mask that lies outside the box the lettering was reported in.
+     *
+     * A stroke that runs past a tight box is normal — OCR reports a fragment of a line often — but
+     * the mask cannot be many times the box and still be that box's lettering. Where it is, the
+     * component that was read as text is the background itself: a panel edge, a rule, a shaded
+     * field. Painting it lays one colour over structure the page had, which is the flat patch a
+     * reader sees; on the page this rule comes from, the mis-read box measured 6.4x its own area
+     * while every real line stayed under its box.
+     */
+    private fun maskReachOutsideBox(mask: TextMask, box: RectI): Float {
+        val over = box.intersection(maskRect(mask))
+        val boxArea = box.width * box.height
+        if (boxArea <= 0) return 0f
+        var outside = 0
+        for (y in 0 until mask.height) {
+            val row = y * mask.width
+            for (x in 0 until mask.width) {
+                if (mask.data[row + x].toInt() == 0) continue
+                val pageX = mask.left + x
+                val pageY = mask.top + y
+                if (over != null && over.contains(pageX, pageY)) continue
+                outside++
+            }
+        }
+        return outside.toFloat() / boxArea
+    }
+
+    /** Share of [box] the mask marks, which is how much of the reported area the fill would paint. */
+    private fun maskedShareInBox(mask: TextMask, box: RectI): Float {
+        val over = box.intersection(maskRect(mask)) ?: return 0f
+        if (over.isEmpty) return 0f
+        var marked = 0
+        for (y in over.top until over.bottom) {
+            val row = (y - mask.top) * mask.width - mask.left
+            for (x in over.left until over.right) if (mask.data[row + x].toInt() != 0) marked++
+        }
+        return marked.toFloat() / (over.width * over.height)
+    }
 
     /** Puts [rect] of the page back exactly as it was before the fill touched it. */
     private fun restore(target: ArgbImage, source: ArgbImage, rect: RectI) {

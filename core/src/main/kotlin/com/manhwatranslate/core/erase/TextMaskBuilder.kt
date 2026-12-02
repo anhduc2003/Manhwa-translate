@@ -121,10 +121,14 @@ class TextMaskBuilder(
         options: Options = this.options,
     ): TextMask? {
         val core = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        // A box smaller than the cap may only reach as far as it is itself big: a mis-read 9x16
+        // box would otherwise take a 105x112 crop and paint most of it, which is a patch on the art
+        // rather than the removal of a letter.
+        val marginCap = minOf(options.eraseMarginMaxPx, maxOf(region.box.width, region.box.height))
         val margin = maxOf(
             (region.box.height * options.eraseMarginFactor).toInt(),
             (medianLineHeight(region) * options.eraseMarginLines).toInt(),
-        ).coerceIn(0, options.eraseMarginMaxPx)
+        ).coerceIn(0, marginCap)
         val bounds = core.expanded(margin).clamped(image.width, image.height) ?: core
         val context = region.box.expanded(options.contextPadding).clamped(image.width, image.height) ?: bounds
         val crop = image.crop(bounds)

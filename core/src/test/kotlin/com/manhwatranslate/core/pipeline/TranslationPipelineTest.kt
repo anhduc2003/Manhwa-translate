@@ -345,6 +345,58 @@ class TranslationPipelineTest {
         )
     }
 
+    /**
+     * A box that landed on a dark rule running through a shaded field. What gets read as lettering
+     * is the rule itself, and its mask is many times the box: filling it laid one flat colour over
+     * a gradient the page had. The page keeps its drawing instead.
+     */
+    @Test
+    fun `lettering that spreads far past its own box is the background, not text`() {
+        val page = ArgbImage.filled(400, 300, Colors.opaque(40, 77, 145))
+        for (y in 100 until 200) {
+            for (x in 196 until 204) page.set(x, y, Colors.opaque(6, 8, 14))
+        }
+        val box = RectI(196, 140, 204, 156)
+        val drawn = ArrayList<RenderItem>()
+        val pipeline = TranslationPipeline(
+            recognizer = object : TileRecognizer {
+                override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
+                    TextRegion(
+                        id = 0,
+                        box = box,
+                        lines = listOf(TextLine(box, "1")),
+                        text = "1",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            },
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "MOT" }
+                },
+            ),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
+                    drawn += items
+                    return page
+                }
+            },
+        )
+
+        val result = runBlocking { pipeline.process(page, PipelineOptions(script = SourceScript.LATIN)) }
+
+        assertEquals(1, result.unerased.size, "the mis-read box is reported instead of painted")
+        assertTrue(drawn.isEmpty(), "nothing is drawn over a box that was never lettering")
+        assertTrue(result.image.pixels.contentEquals(page.pixels), "the rule and the field keep their pixels")
+    }
+
     @Test
     fun `a mask that covers a negligible share of its box is not a mask`() {
         val page = grainyBubble()
