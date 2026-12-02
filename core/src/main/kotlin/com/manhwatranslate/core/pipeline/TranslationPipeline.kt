@@ -110,6 +110,22 @@ data class PipelineOptions(
 private const val ORIGINAL_SIZE_ALLOWANCE = 1.24f
 
 private const val LOW_CONFIDENCE = 0.7f
+
+/** Residual ink above which the region is filled again with the aggressive mask. */
+private const val RETRY_RESIDUAL_LIMIT = 0.06f
+
+/**
+ * Residual ink above which the fill is called a failure: the lettering is still on the page, so it
+ * is restored untouched and left in the original language rather than painted over.
+ */
+private const val UNERASED_RESIDUAL_LIMIT = 0.30f
+
+/**
+ * How much of the source lettering box a fitted container has to accept. A container that cannot
+ * hold most of the box it was fitted around is not the bubble — a wall was missed, or ink that
+ * should have been erased was read as one — and the box is used instead.
+ */
+private const val MIN_CONTAINER_COVERAGE = 0.70f
 private const val REREAD_MIN_PADDING = 8
 
 /**
@@ -180,6 +196,8 @@ class TranslationPipeline(
         val skipped: List<TextRegion>,
         val cleaned: ArgbImage,
         val pagePixelsInMask: Map<Int, Int> = emptyMap(),
+        /** Regions whose lettering survived the fill, so nothing may be drawn over them. */
+        val unerased: List<TextRegion> = emptyList(),
     )
 
     /**
@@ -330,6 +348,7 @@ class TranslationPipeline(
         val skipped = ArrayList<TextRegion>()
         val warnings = ArrayList<String>()
         val works = ArrayList<BandWork>()
+        val unerased = ArrayList<TextRegion>()
         val seamPatches = ArrayList<SeamPatch>()
         val pagePixelsInMask = LinkedHashMap<Int, Int>()
         var nextId = 0
@@ -390,6 +409,7 @@ class TranslationPipeline(
             works += BandWork(band, contextTop, contextBottom, numbered, prepared.skipped)
             regions += numbered.map { it.translated(0, contextTop) }
             skipped += prepared.skipped.map { it.translated(0, contextTop) }
+            unerased += prepared.unerased.map { it.translated(0, contextTop) }
         }
         for (patch in seamPatches) {
             cleaned.blit(patch.image, patch.pageX, patch.pageY)
@@ -409,6 +429,7 @@ class TranslationPipeline(
                 regions = emptyList(),
                 translations = emptyList(),
                 skipped = skipped,
+                unerased = unerased,
                 warnings = warnings.distinct(),
                 elapsedMillis = System.currentTimeMillis() - started,
                 pagePixelsInMask = pagePixelsInMask,
@@ -495,6 +516,7 @@ class TranslationPipeline(
             regions = regions,
             translations = batch.translations,
             skipped = skipped,
+            unerased = unerased,
             warnings = warnings.distinct(),
             elapsedMillis = System.currentTimeMillis() - started,
             pagePixelsInMask = pagePixelsInMask,
@@ -556,7 +578,9 @@ class TranslationPipeline(
             val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
             when {
                 recognizerFailed && prepared.skipped.isEmpty() -> Unit
-                prepared.skipped.isEmpty() -> warnings += "Không tìm thấy vùng chữ nào trên trang này"
+                prepared.skipped.isEmpty() && prepared.unerased.isEmpty() ->
+                    warnings += "Không tìm thấy vùng chữ nào trên trang này"
+                prepared.unerased.isNotEmpty() -> Unit
                 else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh, không có lời thoại để dịch"
             }
             onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
@@ -566,6 +590,7 @@ class TranslationPipeline(
                 regions = emptyList(),
                 translations = emptyList(),
                 skipped = prepared.skipped,
+                unerased = prepared.unerased,
                 warnings = warnings,
                 elapsedMillis = System.currentTimeMillis() - started,
             )
@@ -609,6 +634,7 @@ class TranslationPipeline(
             regions = prepared.regions,
             translations = batch.translations,
             skipped = prepared.skipped,
+            unerased = prepared.unerased,
             warnings = warnings,
             elapsedMillis = System.currentTimeMillis() - started,
             pagePixelsInMask = prepared.pagePixelsInMask,
@@ -685,8 +711,12 @@ class TranslationPipeline(
         // a bubble whose outline the eraser took a stretch of, that rectangle sets the translation
         // over the outline and onto the artwork beside it. The source lettering's own box is the
         // last place known to be inside, so a fallback lays out there instead of in the grown one.
-        val container = measured?.takeIf { it.foundOutline }
-            ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
+        // A container that cannot hold most of the box it was fitted around is not the bubble: ink
+        // that survived the fill, or artwork beside the letters, was read as a wall, and drawing in
+        // it squeezes the translation into a sliver of the space the lettering occupied.
+        val container = measured?.takeIf {
+            it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE
+        } ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
         val targetBox = container.bounds
         val font = fontFor(region, style)
         // A translator can return a character the face it was matched to has no glyph for — an
@@ -1272,40 +1302,64 @@ class TranslationPipeline(
             filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
+        val unerased = ArrayList<TextRegion>()
         val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
             val mask = maskBuilder.build(page, region)
-            if (mask != null && mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
-            val lettering = mask?.let { estimateLettering(page, region, it, options) }
+            if (mask == null) {
+                // Nothing could be read as lettering here, so nothing may be painted over it: a
+                // translation drawn on top of the artist's own words is the block that ends up
+                // unreadable and looks like the app wrote across the artwork.
+                unerased += region
+                continue
+            }
+            if (mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
+            val lettering = estimateLettering(page, region, mask, options)
             val updated = region.copy(
-                lines = if (mask != null) {
-                    region.lines.map { line ->
-                        line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
-                    }
-                } else {
-                    region.lines
+                lines = region.lines.map { line ->
+                    line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
                 },
                 font = lettering?.font ?: region.font,
                 originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
-                originalTextColorArgb = mask?.inkArgb ?: region.originalTextColorArgb,
+                originalTextColorArgb = mask.inkArgb,
                 strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
                 lettering = lettering?.style,
                 lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
             )
-            measured += updated
-            if (mask != null) {
-                eraser.erase(working, mask)
-                if (residualInkRatio(working, mask) > 0.06f) {
-                    val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
-                    if (retry != null) eraser.erase(working, retry)
+            eraser.erase(working, mask)
+            var erased = maskRect(mask)
+            if (residualInkRatio(working, mask) > RETRY_RESIDUAL_LIMIT) {
+                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
+                if (retry != null) {
+                    eraser.erase(working, retry)
+                    erased = erased.union(maskRect(retry))
                 }
             }
+            if (residualInkRatio(working, mask) > UNERASED_RESIDUAL_LIMIT) {
+                // The fill could not lift the lettering, so the page is put back exactly as the
+                // artist drew it and the region is reported instead of being written over.
+                unerased += region
+                restore(working, page, erased)
+                continue
+            }
+            measured += updated
+        }
+        if (unerased.isNotEmpty()) {
+            warnings += "Giữ nguyên $unerased.size vùng chưa xoá được chữ gốc"
         }
         if (eraser.budgetSkips > 0) {
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
         }
         applyColorize(working, measured, warnings, options.render)
-        return PreparedPage(measured, skipped, working, pagePixels)
+        return PreparedPage(measured, skipped, working, pagePixels, unerased)
+    }
+
+    private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
+
+    /** Puts [rect] of the page back exactly as it was before the fill touched it. */
+    private fun restore(target: ArgbImage, source: ArgbImage, rect: RectI) {
+        val clamped = rect.clamped(source.width, source.height) ?: return
+        target.blit(source.crop(clamped), clamped.left, clamped.top)
     }
 
     /**

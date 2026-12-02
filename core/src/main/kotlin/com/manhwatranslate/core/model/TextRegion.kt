@@ -104,6 +104,14 @@ data class PageProcessingResult(
     val regions: List<TextRegion>,
     val translations: List<RegionTranslation>,
     val skipped: List<TextRegion> = emptyList(),
+    /**
+     * Regions left exactly as the artist drew them because their lettering could not be erased.
+     *
+     * A translation is never drawn over source lettering: the block would be unreadable and the
+     * page would look like the app scribbled on it. These regions carry no translation, and the
+     * report tells the reader how many were kept.
+     */
+    val unerased: List<TextRegion> = emptyList(),
     val warnings: List<String> = emptyList(),
     val elapsedMillis: Long = 0L,
     /**

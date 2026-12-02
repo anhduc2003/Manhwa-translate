@@ -57,7 +57,12 @@ class TextMaskBuilder(
         val localTolerance: Float = 26f,
         val closingRadius: Int = 2,
         val dilation: Int = 3,
-        val minCoverage: Float = 0.003f,
+        /**
+         * Share of the text box the lettering has to account for before a mask is handed back.
+         * A box with no letters in it returns null, so nothing is painted and nothing is drawn over
+         * it; the default only rejects a box where nothing could be read at all.
+         */
+        val minCoverage: Float = 0.0005f,
         val fitSurface: Boolean = true,
         /**
          * How far past the detected box a stroke may reach and still be erased, as a share of the
@@ -223,6 +228,14 @@ class TextMaskBuilder(
                 if (mask[index].toInt() != 0 && pagePlate.detected[index].toInt() != 0) pagePixelsInMask++
             }
         }
+        // Lettering that accounts for a negligible share of its own box was never found: the ink
+        // could not be told apart from the paper, or the strokes were not in the box at all. Erasing
+        // it would paint the bubble for no reason, and drawing over it would write the translation
+        // across the artist's own words, so no mask is handed back and the region is reported as
+        // un-erased instead. Measured before the mask is grown for the fill, because growth is what
+        // fills the box on any lettering at all.
+        val roiPixels = roi.count { it.toInt() != 0 }
+        if (roiPixels == 0 || metrics.inkCount < roiPixels * options.minCoverage) return null
         if (Morphology.countSet(mask) == 0) return null
         // Only where the wall search came back empty: a container the segmenter did find is its
         // decision to make, and this never replaces it.

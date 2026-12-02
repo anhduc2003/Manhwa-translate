@@ -72,6 +72,26 @@ class TextContainer internal constructor(
         return if (right <= left) TextSpan(left, left) else TextSpan(left, right)
     }
 
+    /**
+     * Share of [box] the interior actually accepts.
+     *
+     * A container fitted around lettering has to be able to hold most of the box that lettering was
+     * found in. One that does not is not the container: a wall was missed, or ink that should have
+     * been erased was read as a wall, and the caller draws in the box instead of a sliver of it.
+     */
+    fun coverageOf(box: RectI): Float {
+        val area = box.area
+        if (area <= 0L) return 0f
+        var covered = 0L
+        for (y in max(box.top, bounds.top) until min(box.bottom, bounds.bottom)) {
+            val row = y - bounds.top
+            val left = max(lefts[row], box.left)
+            val right = min(rights[row], box.right)
+            if (right > left) covered += (right - left).toLong()
+        }
+        return covered.toFloat() / area.toFloat()
+    }
+
     /** True when a glyph box of the given extents stays inside the interior. */
     fun contains(left: Float, top: Float, right: Float, bottom: Float): Boolean {
         val span = spanBetween(top, bottom)
