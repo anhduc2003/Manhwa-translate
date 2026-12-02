@@ -680,92 +680,7 @@ class TextEraser(
         if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
         if (options.matchBackground) matchSurroundTint(target, mask)
         if (options.matchBackground) carryPaperGrain(target, mask)
-        softenFillEdge(target, mask)
         return erased
-    }
-
-    /**
-     * Takes the hard edge off the patch and the specks out of it.
-     *
-     * A fill that matches its ring to within a couple of levels still announces itself, because the
-     * step happens in one pixel along a line shaped like the letters that were removed: on the page
-     * this was measured on the reader saw a slightly enlarged copy of the lettering even though the
-     * tone was right. Nothing about the colour can fix that — only the edge can, so the last three
-     * pixels inside the mask are blended with what is around them.
-     *
-     * The same pass drops specks: a single pixel far from every neighbour inside the fill is a patch
-     * that was copied from the wrong place, and it reads as dirt on a page that had none.
-     */
-    private fun softenFillEdge(target: ArgbImage, mask: TextMask): Int {
-        val width = mask.width
-        val height = mask.height
-        if (width < 3 || height < 3) return 0
-        val depth = IntArray(width * height) { -1 }
-        val queue = ArrayDeque<Int>()
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                if (mask.data[y * width + x].toInt() != 0) continue
-                depth[y * width + x] = 0
-                queue.addLast(y * width + x)
-            }
-        }
-        var touched = 0
-        while (queue.isNotEmpty()) {
-            val index = queue.removeFirst()
-            val d = depth[index]
-            if (d >= EDGE_FEATHER) continue
-            val x = index % width
-            val y = index / width
-            for (step in 0 until 4) {
-                val nx = x + if (step == 0) -1 else if (step == 1) 1 else 0
-                val ny = y + if (step == 2) -1 else if (step == 3) 1 else 0
-                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
-                val next = ny * width + nx
-                if (depth[next] >= 0) continue
-                depth[next] = d + 1
-                queue.addLast(next)
-            }
-        }
-
-        val source = IntArray(width * height)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                source[y * width + x] = target.get(mask.left + x, mask.top + y)
-            }
-        }
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (depth[index] <= 0) continue
-                var r = 0
-                var g = 0
-                var b = 0
-                var count = 0
-                for (dy in -1..1) {
-                    val ny = y + dy
-                    if (ny < 0 || ny >= height) continue
-                    for (dx in -1..1) {
-                        val nx = x + dx
-                        if (nx < 0 || nx >= width) continue
-                        val p = source[ny * width + nx]
-                        r += Colors.red(p)
-                        g += Colors.green(p)
-                        b += Colors.blue(p)
-                        count++
-                    }
-                }
-                if (count == 0) continue
-                val mean = Colors.opaque(r / count, g / count, b / count)
-                val pixel = source[index]
-                val speck = Colors.distance(pixel, mean) > SPECK_DISTANCE
-                val feathered = depth[index] <= EDGE_FEATHER
-                if (!speck && !feathered) continue
-                val blended = if (speck) mean else Colors.blend(pixel, mean, EDGE_BLEND)
-                target.set(mask.left + x, mask.top + y, blended)
-                touched++
-            }
-        }
-        return touched
     }
 
     /**
@@ -813,43 +728,20 @@ class TextEraser(
         val dr = (median(ringRed) - (fillR / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
         val dg = (median(ringGreen) - (fillG / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
         val db = (median(ringBlue) - (fillB / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
-
-        // One shift for the whole region is right on paper of one colour and wrong on a glow: the
-        // fill then sits at the region's average tone, and a letter in the brighter part of the
-        // gradient comes back as a silhouette of itself, twenty levels off the page beside it. The
-        // region's own background surface is the local answer, so its deviation from its own mean
-        // rides along with the global shift and the fill follows the glow instead of flattening it.
-        val surface = mask.surface
-        val fillMeanR = (fillR / fillCount).toFloat()
-        val fillMeanG = (fillG / fillCount).toFloat()
-        val fillMeanB = (fillB / fillCount).toFloat()
-        if (dr == 0 && dg == 0 && db == 0 && surface == null) return
+        if (dr == 0 && dg == 0 && db == 0) return
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
                 if (mask.data[y * mask.width + x].toInt() == 0) continue
                 val px = mask.left + x
                 val py = mask.top + y
                 val pixel = target.get(px, py)
-                var shiftR = dr
-                var shiftG = dg
-                var shiftB = db
-                if (surface != null) {
-                    // The fitted surface is the page's own answer for what is under the letters, so
-                    // the fill is taken to it pixel by pixel instead of to a single ring median: the
-                    // median is one number for a region that has a gradient across it, and matching
-                    // that number leaves the fill a few levels bright exactly where the glow is
-                    // dimmest — which is a copy of the letters, visible with no ink left at all.
-                    shiftR = (surface.redAt(x, y) - fillMeanR).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
-                    shiftG = (surface.greenAt(x, y) - fillMeanG).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
-                    shiftB = (surface.blueAt(x, y) - fillMeanB).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
-                }
                 target.set(
                     px,
                     py,
                     Colors.opaque(
-                        (Colors.red(pixel) + shiftR).coerceIn(0, 255),
-                        (Colors.green(pixel) + shiftG).coerceIn(0, 255),
-                        (Colors.blue(pixel) + shiftB).coerceIn(0, 255),
+                        (Colors.red(pixel) + dr).coerceIn(0, 255),
+                        (Colors.green(pixel) + dg).coerceIn(0, 255),
+                        (Colors.blue(pixel) + db).coerceIn(0, 255),
                     ),
                 )
             }
@@ -866,11 +758,6 @@ class TextEraser(
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
         const val HALO_RADIUS = 4
-        /** Pixels inside the mask whose colour is blended with their neighbours, to hide the edge. */
-        const val EDGE_FEATHER = 3
-        const val EDGE_BLEND = 0.45f
-        /** A pixel this far from its own neighbourhood inside the fill is a speck, not texture. */
-        const val SPECK_DISTANCE = 46f
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
 
