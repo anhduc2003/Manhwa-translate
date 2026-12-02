@@ -62,4 +62,58 @@ class PatchFillTest {
         val painted = PatchFill(page, width, height, 0, 0, width, height, ByteArray(width * height)).fill()
         assertTrue(painted == 0 && page.contentEquals(before), "no hole means no work")
     }
+
+    /**
+     * A hole wider than the working grid must come back as a surface, not as cells of the working
+     * grid. The fill runs on a reduced copy, and reading that copy back with the nearest pixel
+     * paints the hole in flat squares — the mosaic a reader sees as soon as the page has a
+     * gradient, because every square steps the tone at once.
+     */
+    @Test
+    fun `a large hole is not painted in squares of the working grid`() {
+        val width = 480
+        val height = 360
+        val truth = IntArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val tone = 190 + (x * 40) / width + (y * 25) / height
+                truth[y * width + x] = Colors.opaque(tone, tone - 8, tone - 20)
+            }
+        }
+        val mask = ByteArray(width * height)
+        for (y in 60 until 300) {
+            for (x in 60 until 420) mask[y * width + x] = 1
+        }
+        val working = truth.copyOf()
+
+        val painted = PatchFill(working, width, height, 0, 0, width, height, mask).fill()
+
+        assertTrue(painted > 0, "the hole has to be filled")
+        // Reading the working copy back with the nearest pixel paints the hole in cells: on this
+        // page the step across a cell edge measured 239 levels and 15% of the fill stepped by more
+        // than 12, against 22 and 0.5% when the estimate is interpolated.
+        var worst = 0
+        var over = 0
+        var total = 0
+        var sum = 0L
+        for (y in 90 until 270) {
+            for (x in 90 until 390) {
+                val here = luminance(working[y * width + x])
+                val right = luminance(working[y * width + x + 1])
+                val down = luminance(working[(y + 1) * width + x])
+                val step = maxOf(kotlin.math.abs(here - right), kotlin.math.abs(here - down))
+                worst = maxOf(worst, step)
+                sum += step
+                total++
+                if (step > 12) over++
+            }
+        }
+        val mean = sum.toDouble() / total
+        assertTrue(worst <= 40, "the fill must not step at cell edges: worst neighbour step $worst")
+        assertTrue(mean <= 4.0, "the fill must not step at cell edges: mean neighbour step ${"%.1f".format(mean)}")
+        assertTrue(
+            over * 100 <= total * 2,
+            "the fill must not step at cell edges: $over of $total pixels step by more than 12",
+        )
+    }
 }

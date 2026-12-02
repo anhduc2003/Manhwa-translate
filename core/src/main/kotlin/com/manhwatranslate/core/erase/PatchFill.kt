@@ -89,22 +89,119 @@ class PatchFill(
         val cost = LongArray(width * height) { Long.MAX_VALUE }
 
         closeFromRim(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
+        resolveUnfilled(holes, estimate, width, height)
         refine(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
 
         var painted = 0
         for (y in 0 until cropHeight) {
             for (x in 0 until cropWidth) {
                 if (!unknown[y * cropWidth + x]) continue
-                val sx = (x / scale).coerceIn(0, width - 1)
-                val sy = (y / scale).coerceIn(0, height - 1)
                 val pageX = cropLeft + x
                 val pageY = cropTop + y
                 if (pageX < 0 || pageY < 0 || pageX >= pageWidth || pageY >= pageHeight) continue
-                pixels[pageY * pageWidth + pageX] = estimate[sy * width + sx]
+                pixels[pageY * pageWidth + pageX] = sampleEstimate(
+                    estimate = estimate,
+                    width = width,
+                    height = height,
+                    x = x,
+                    y = y,
+                    scale = scale,
+                )
                 painted++
             }
         }
         return painted
+    }
+
+    /**
+     * Gives every hole pixel a colour before the refinement reads them.
+     *
+     * The rim walk can leave a pixel without a patch — its whole search window fell outside the
+     * crop, or nothing it could see scored — and the estimate then keeps the buffer's zero. That
+     * zero is a black speck in the middle of the fill, which is what the reader sees as dirt on a
+     * page that had none. Taking the colour from the neighbours that did resolve costs one pass and
+     * removes the speck.
+     */
+    private fun resolveUnfilled(holes: List<Int>, estimate: IntArray, width: Int, height: Int) {
+        val pending = holes.filter { estimate[it] == 0 }
+        if (pending.isEmpty()) return
+        val resolved = BooleanArray(width * height) { estimate[it] != 0 }
+        var remaining = pending
+        while (remaining.isNotEmpty()) {
+            val next = ArrayList<Int>()
+            var progress = false
+            for (index in remaining) {
+                val x = index % width
+                val y = index / width
+                var r = 0
+                var g = 0
+                var b = 0
+                var count = 0
+                if (x > 0 && resolved[index - 1]) {
+                    val p = estimate[index - 1]
+                    r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
+                }
+                if (x + 1 < width && resolved[index + 1]) {
+                    val p = estimate[index + 1]
+                    r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
+                }
+                if (y > 0 && resolved[index - width]) {
+                    val p = estimate[index - width]
+                    r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
+                }
+                if (y + 1 < height && resolved[index + width]) {
+                    val p = estimate[index + width]
+                    r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
+                }
+                if (count == 0) {
+                    next += index
+                    continue
+                }
+                estimate[index] = Colors.opaque(r / count, g / count, b / count)
+                resolved[index] = true
+                progress = true
+            }
+            if (!progress) break
+            remaining = next
+        }
+    }
+
+    /**
+     * Reads the working estimate back at full resolution.
+     *
+     * The fill runs on a reduced copy, so the answer has to come back up. Taking the nearest
+     * working pixel paints the hole in visible squares of the working grid — a blocky mosaic of
+     * flat cells, which is what a speech block then looks like next to the artist's own streaks.
+     * Interpolating between the four cells around the target keeps the same colours without the
+     * grid, and the paper grain the caller adds afterwards covers the rest.
+     */
+    private fun sampleEstimate(
+        estimate: IntArray,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int,
+        scale: Int,
+    ): Int {
+        if (scale <= 1) return estimate[(y.coerceIn(0, height - 1)) * width + x.coerceIn(0, width - 1)]
+        val fx = ((x + 0.5f) / scale - 0.5f).coerceIn(0f, (width - 1).toFloat())
+        val fy = ((y + 0.5f) / scale - 0.5f).coerceIn(0f, (height - 1).toFloat())
+        val x0 = fx.toInt().coerceIn(0, width - 1)
+        val y0 = fy.toInt().coerceIn(0, height - 1)
+        val x1 = (x0 + 1).coerceAtMost(width - 1)
+        val y1 = (y0 + 1).coerceAtMost(height - 1)
+        val wx = fx - x0
+        val wy = fy - y0
+        val p00 = estimate[y0 * width + x0]
+        val p10 = estimate[y0 * width + x1]
+        val p01 = estimate[y1 * width + x0]
+        val p11 = estimate[y1 * width + x1]
+        fun blend(shift: Int): Int {
+            val top = ((p00 shr shift) and 0xFF) + (((p10 shr shift) and 0xFF) - ((p00 shr shift) and 0xFF)) * wx
+            val bottom = ((p01 shr shift) and 0xFF) + (((p11 shr shift) and 0xFF) - ((p01 shr shift) and 0xFF)) * wx
+            return (top + (bottom - top) * wy).toInt().coerceIn(0, 255)
+        }
+        return Colors.opaque(blend(16), blend(8), blend(0))
     }
 
     /**
