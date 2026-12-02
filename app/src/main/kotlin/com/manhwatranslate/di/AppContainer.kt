@@ -34,6 +34,7 @@ import com.manhwatranslate.translate.OnnxNmtTranslationProvider
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
+import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.vision.ColorizeModelStore
 import com.manhwatranslate.vision.MlKitTextRecognizer
 import com.manhwatranslate.vision.OnnxAccelerator
@@ -219,7 +220,11 @@ class AppContainer(context: Context) {
     private fun warmOptionalModels(settings: AppSettings) {
         val wanted = buildList {
             if (settings.useTextDetector) add(OptionalModelStore.Model.COMIC_DETECTOR)
-            add(OptionalModelStore.Model.MIGAN)
+            // Only AUTO may reach for the neural fill, and MODEL always does; a pinned geometric
+            // mode never opens it, so it does not pay for it.
+            if (settings.eraseMode == EraseMode.AUTO || settings.eraseMode == EraseMode.MODEL) {
+                add(OptionalModelStore.Model.MIGAN)
+            }
         }
         for (model in wanted) {
             if (optionalModelStore.cached(model) != null) continue
