@@ -62,13 +62,15 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Report the signing certificate
+      - name: Verify the APK is signed for every installer
         run: |
           APKSIGNER=$(ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          if [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs \
-              app/build/outputs/apk/debug/app-arm64-v8a-debug.apk | head -4
-          fi
+          APK=app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          "$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs "$APK" 2>&1 | tee sign-report.txt | head -8
+          grep -q "Verified using v1 scheme (JAR signing): true" sign-report.txt \
+            || { echo "::error::The APK has no v1 JAR signature, so installers that read META-INF/*.RSA (Vivo/Funtouch) reject it as missing the developer certificate."; exit 1; }
+          unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
+            || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
 
       - name: Prove the colorizer is inside the APK
         run: |

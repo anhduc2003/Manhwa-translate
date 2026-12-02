@@ -30,7 +30,7 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 35
+        versionCode = 36
         versionName = "1.6.1"
         vectorDrawables {
             useSupportLibrary = true
@@ -46,6 +46,10 @@ android {
         }
     }
 
+    // AGP leaves v1 (JAR) signing off once minSdk reaches 24, and the certificate then lives only
+    // inside the v2 signing block. Installers that read META-INF/*.RSA — Vivo/Funtouch among them —
+    // refuse such an APK as missing the developer certificate, and apksigner itself rejects it below
+    // minSdk 24, so every config that ships an APK signs v1 as well as v2.
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
@@ -53,6 +57,7 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword ?: releaseStorePassword
+                enableV1Signing = true
             }
         }
         if (sharedDebugKeystore != null) {
@@ -61,9 +66,12 @@ android {
                 storePassword = System.getenv("MT_DEBUG_KEYSTORE_PASSWORD") ?: "android"
                 keyAlias = System.getenv("MT_DEBUG_KEY_ALIAS") ?: "androiddebugkey"
                 keyPassword = System.getenv("MT_DEBUG_KEYSTORE_PASSWORD") ?: "android"
+                enableV1Signing = true
             }
         }
     }
+
+    signingConfigs.getByName("debug").enableV1Signing = true
 
     buildTypes {
         debug {
