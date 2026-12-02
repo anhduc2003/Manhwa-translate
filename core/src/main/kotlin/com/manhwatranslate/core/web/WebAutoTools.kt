@@ -213,7 +213,7 @@ enum class WebAutoTool(
     ),
     LRU_CHAPTER_MEMORY_TRIM(
         33, WebAutoSkill.BAND_MEMORY_GUARD, WebAutoPhase.APPLY,
-        "Dọn bộ nhớ LRU 144MB", "Tự cắt cache cũ theo vòng đời giúp đọc liên tục nhiều chương không giật.",
+        "Dọn cache ảnh theo heap", "Tự cắt cache JPEG đã dịch theo tỉ lệ heap (tối đa 64MB) để đọc liên tục nhiều chương không giật.",
     ),
 
     // --- Skill 5: OCR_SCRIPT_SYNERGY (#34..#41) ---
@@ -239,11 +239,11 @@ enum class WebAutoTool(
     ),
     CLEAN_PLATE_TEXT_ERASER(
         39, WebAutoSkill.OCR_SCRIPT_SYNERGY, WebAutoPhase.PIPELINE,
-        "Xóa chữ & phục hồi nền sạch", "Tạo mặt nạ chi tiết đến từng nét chữ để xóa sạch hoàn toàn không để vệt mờ.",
+        "Xóa chữ & phục hồi nền sạch", "Tạo mặt nạ đến từng nét chữ; vùng không xoá được thì phục hồi nguyên bản và báo lại thay vì vẽ đè.",
     ),
     BUBBLE_AUTO_FIT_LAYOUT(
         40, WebAutoSkill.OCR_SCRIPT_SYNERGY, WebAutoPhase.PIPELINE,
-        "Tự cân cỡ chữ bóng thoại", "Đo chính xác vùng trống bóng thoại để tự xuống dòng và chọn cỡ chữ hài hòa.",
+        "Tự cân cỡ chữ bóng thoại", "Đo vùng trống bóng thoại để tự xuống dòng và chọn cỡ chữ; khung thu nhỏ hơn hộp chữ gốc sẽ bị bỏ.",
     ),
     AUTO_COLOR_ENHANCER(
         41, WebAutoSkill.OCR_SCRIPT_SYNERGY, WebAutoPhase.PIPELINE,
@@ -277,7 +277,7 @@ enum class WebAutoTool(
     ),
     FAILED_PAGE_REQUEUER(
         48, WebAutoSkill.BATCH_LLM_RESILIENCE, WebAutoPhase.APPLY,
-        "Mở khóa thử lại trang lỗi", "Gỡ đánh dấu hàng đợi nếu lỗi mạng để lần quét tiếp theo tự dịch lại ngay.",
+        "Thử lại trang lỗi có giới hạn", "Trang lỗi được thử lại tối đa 2 lần rồi giữ ảnh gốc; nút Dịch ảnh mở khoá thử lại.",
     ),
     STAGE_TIMING_PROFILER(
         49, WebAutoSkill.BATCH_LLM_RESILIENCE, WebAutoPhase.APPLY,

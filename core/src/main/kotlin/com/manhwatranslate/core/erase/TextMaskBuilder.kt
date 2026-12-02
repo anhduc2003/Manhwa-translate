@@ -41,6 +41,13 @@ private const val PAGE_PLATE_SPAN = 0.8f
 /** Colour distance within which a pixel is the region's own paper rather than something on it. */
 private const val PAPER_TOLERANCE = 24f
 
+/**
+ * Furthest the mask may grow past what it already covers, in pixels. A region whose line height was
+ * read as the whole block would otherwise walk a third of that height out of every stroke and paint
+ * the page; a letter's own body is never this far from its ink.
+ */
+private const val ABSORB_MAX_REACH = 48
+
 /** Share of a page plate that may sit inside the text box and still count as page. */
 private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
@@ -57,7 +64,12 @@ class TextMaskBuilder(
         val localTolerance: Float = 26f,
         val closingRadius: Int = 2,
         val dilation: Int = 3,
-        val minCoverage: Float = 0.003f,
+        /**
+         * Share of the text box the lettering has to account for before a mask is handed back.
+         * A box with no letters in it returns null, so nothing is painted and nothing is drawn over
+         * it; the default only rejects a box where nothing could be read at all.
+         */
+        val minCoverage: Float = 0.0005f,
         val fitSurface: Boolean = true,
         /**
          * How far past the detected box a stroke may reach and still be erased, as a share of the
@@ -116,10 +128,14 @@ class TextMaskBuilder(
         options: Options = this.options,
     ): TextMask? {
         val core = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        // A box smaller than the cap may only reach as far as it is itself big: a mis-read 9x16
+        // box would otherwise take a 105x112 crop and paint most of it, which is a patch on the art
+        // rather than the removal of a letter.
+        val marginCap = minOf(options.eraseMarginMaxPx, maxOf(region.box.width, region.box.height))
         val margin = maxOf(
             (region.box.height * options.eraseMarginFactor).toInt(),
             (medianLineHeight(region) * options.eraseMarginLines).toInt(),
-        ).coerceIn(0, options.eraseMarginMaxPx)
+        ).coerceIn(0, marginCap)
         val bounds = core.expanded(margin).clamped(image.width, image.height) ?: core
         val context = region.box.expanded(options.contextPadding).clamped(image.width, image.height) ?: bounds
         val crop = image.crop(bounds)
@@ -198,6 +214,16 @@ class TextMaskBuilder(
         }
         segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
         clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
+        absorbLetteringBody(
+            mask = mask,
+            notLettering = segmented.notLettering,
+            pixels = pixels,
+            width = width,
+            height = height,
+            backgroundAt = backgroundAt,
+            texture = texture,
+            reach = maxOf(3, minOf(lineHeight / 3, ABSORB_MAX_REACH)),
+        )
         protectArtwork(mask, segmented.notLettering, width, height)
         val pagePlate = pagePlate(
             pixels = pixels,
@@ -223,6 +249,14 @@ class TextMaskBuilder(
                 if (mask[index].toInt() != 0 && pagePlate.detected[index].toInt() != 0) pagePixelsInMask++
             }
         }
+        // Lettering that accounts for a negligible share of its own box was never found: the ink
+        // could not be told apart from the paper, or the strokes were not in the box at all. Erasing
+        // it would paint the bubble for no reason, and drawing over it would write the translation
+        // across the artist's own words, so no mask is handed back and the region is reported as
+        // un-erased instead. Measured before the mask is grown for the fill, because growth is what
+        // fills the box on any lettering at all.
+        val roiPixels = roi.count { it.toInt() != 0 }
+        if (roiPixels == 0 || metrics.inkCount < roiPixels * options.minCoverage) return null
         if (Morphology.countSet(mask) == 0) return null
         // Only where the wall search came back empty: a container the segmenter did find is its
         // decision to make, and this never replaces it.
@@ -502,6 +536,74 @@ class TextMaskBuilder(
             count++
         }
         return if (count == 0) 0f else sum / count
+    }
+
+    /**
+     * Takes the rest of a letter's own body into the mask.
+     *
+     * A glyph is not always one colour. On the page this was measured on, the title runs from dark
+     * brown into gold along its own height, and only the brown matched the ink the region reported,
+     * so the gold half of every letter stayed on the page with the translation drawn over it. The
+     * same gap leaves a drop shadow or an outline behind whenever they are a colour of their own.
+     *
+     * What those pixels share is not a colour but a place: they are attached to lettering already
+     * found, and the region's own background does not explain them. So the growth walks out from
+     * the mask, takes any pixel the background surface cannot account for, stops at what the
+     * segmenter called artwork, and gives up after [reach] steps — a letter is a few tens of pixels
+     * tall, and anything further away belongs to the drawing.
+     */
+    private fun absorbLetteringBody(
+        mask: ByteArray,
+        notLettering: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        backgroundAt: (Int, Int) -> Int,
+        texture: Float,
+        reach: Int,
+    ): Int {
+        val tolerance = maxOf(45f, texture * 2.2f)
+        val distance = IntArray(width * height) { -1 }
+        val seed = IntArray(width * height)
+        val queue = ArrayDeque<Int>()
+        for (index in mask.indices) {
+            if (mask[index].toInt() == 0) continue
+            distance[index] = 0
+            seed[index] = pixels[index]
+            queue.addLast(index)
+        }
+        var absorbed = 0
+        while (queue.isNotEmpty()) {
+            val index = queue.removeFirst()
+            val depth = distance[index]
+            if (depth >= reach) continue
+            val x = index % width
+            val y = index / width
+            for (step in 0 until 4) {
+                val nextX = x + if (step == 0) -1 else if (step == 1) 1 else 0
+                val nextY = y + if (step == 2) -1 else if (step == 3) 1 else 0
+                if (nextX < 0 || nextY < 0 || nextX >= width || nextY >= height) continue
+                val next = nextY * width + nextX
+                if (distance[next] >= 0) continue
+                val pixel = pixels[next]
+                // The pixel has to be more like the stroke it touches than like the page behind it:
+                // that is what separates the gold half of a letter from a hatch stripe running past
+                // it, which is a different colour from the letter and only as far from the page as
+                // the page's own texture is.
+                val fromBackground = Colors.distance(pixel, backgroundAt(nextX, nextY))
+                val likeStroke = Colors.distance(pixel, seed[index]) < fromBackground
+                if (!likeStroke || fromBackground < tolerance || notLettering[next].toInt() != 0) {
+                    distance[next] = reach
+                    continue
+                }
+                mask[next] = 1
+                seed[next] = pixel
+                distance[next] = depth + 1
+                absorbed++
+                queue.addLast(next)
+            }
+        }
+        return absorbed
     }
 
     /**

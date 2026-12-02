@@ -43,6 +43,33 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `ink the colour of the bubble is not a colour the artist chose`() {
+        // A crimson caption on a crimson bubble, the page that came back unreadable.
+        val bubble = 0xFFB01010.toInt()
+        val palette = RenderPalette.forBlock(
+            page(bubble),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0xFFC81818.toInt(),
+        )
+
+        assertTrue(
+            Colors.contrastRatio(palette.text, bubble) >= 2f,
+            "ink ${Integer.toHexString(palette.text)} on a $bubble bubble cannot be read",
+        )
+        assertEquals(0xFFF6F6F6.toInt(), palette.text)
+    }
+
+    @Test
+    fun `a line colour too close to the paper keeps the block ink`() {
+        // A pale teal reads on white only barely; the block's own ink is the safer lettering.
+        val block = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
+        val pale = 0xFF9BD8CB.toInt()
+
+        assertEquals(block, RenderPalette.forLine(block, RenderStyle(), pale))
+    }
+
+    @Test
     fun `a line keeps the block color unless its own ink is a colour the artist chose`() {
         val block = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
         val crimson = 0xFFC0392B.toInt()

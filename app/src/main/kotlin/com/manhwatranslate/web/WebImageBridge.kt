@@ -368,11 +368,12 @@ class WebImageBridge(
 
     /** Notes what happened to an image, so a page that comes back untranslated says why. */
     private fun describe(image: PageImage, result: PageProcessingResult) {
+        val unerased = result.unerased.size
         if (result.regions.isEmpty()) {
-            reports[image.index] = if (result.skipped.isEmpty()) {
-                "không thấy vùng chữ"
-            } else {
-                "chỉ thấy ${result.skipped.size} vùng hiệu ứng âm thanh"
+            reports[image.index] = when {
+                unerased > 0 -> "giữ nguyên $unerased vùng chưa xoá được chữ"
+                result.skipped.isEmpty() -> "không thấy vùng chữ"
+                else -> "chỉ thấy ${result.skipped.size} vùng hiệu ứng âm thanh"
             }
             return
         }
@@ -383,6 +384,7 @@ class WebImageBridge(
         } else if (translated < result.regions.size) {
             kept += "${result.regions.size - translated}/${result.regions.size} vùng giữ chữ gốc"
         }
+        if (unerased > 0) kept += "giữ nguyên $unerased vùng chưa xoá được chữ"
         if (result.skipped.isNotEmpty()) kept += "bỏ qua ${result.skipped.size} vùng hiệu ứng âm thanh"
         if (kept.isEmpty()) reports.remove(image.index) else reports[image.index] = kept.joinToString(", ")
     }

@@ -67,6 +67,18 @@ tasks.register<JavaExec>("palette") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("inpaintProbe") {
+    group = "application"
+    description = "Run one filler over a page region: -Pargs=\"image.jpg outDir <model.onnx|patch>\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.InpaintProbeKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
@@ -77,6 +89,13 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
     (project.findProperty("truth") as String?)?.let { systemProperty("truth", it) }
     (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
+    (project.findProperty("glyphdebug") as String?)?.let { systemProperty("glyph.debug", it) }
+    (project.findProperty("maskprof") as String?)?.let { systemProperty("mask.prof", it) }
+    (project.findProperty("fillmodel") as String?)?.let { systemProperty("fillmodel", it) }
+    (project.findProperty("lamamodel") as String?)?.let { systemProperty("lamamodel", it) }
+    (project.findProperty("modelside") as String?)?.let { systemProperty("modelside", it) }
+    (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
+    (project.findProperty("erasemode") as String?)?.let { systemProperty("erase.mode", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")

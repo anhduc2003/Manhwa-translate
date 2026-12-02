@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.pipeline
 
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.erase.TextMaskBuilder
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
@@ -40,7 +41,11 @@ class TranslationPipelineTest {
         return image
     }
 
-    private fun pipeline(ocr: TileRecognizer? = null, detector: TextDetector? = null): TranslationPipeline = TranslationPipeline(
+    private fun pipeline(
+        ocr: TileRecognizer? = null,
+        detector: TextDetector? = null,
+        compositor: PageCompositor? = null,
+    ): TranslationPipeline = TranslationPipeline(
         textDetector = detector,
         recognizer = ocr ?: object : TileRecognizer {
             override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
@@ -67,7 +72,7 @@ class TranslationPipelineTest {
             },
         ),
         measurer = FakeMonospaceMeasurer(),
-        compositor = object : PageCompositor {
+        compositor = compositor ?: object : PageCompositor {
             override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage = page
         },
     )
@@ -287,6 +292,158 @@ class TranslationPipelineTest {
                 "region $index was not erased",
             )
         }
+    }
+
+    @Test
+    fun `lettering that cannot be masked is left as drawn and never written over`() {
+        // A builder that declines every mask stands in for the page the fill could not read: the
+        // strokes are there and nothing may be painted over them.
+        val page = grainyBubble()
+        val drawn = ArrayList<RenderItem>()
+        val pipeline = TranslationPipeline(
+            recognizer = object : TileRecognizer {
+                override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
+                    TextRegion(
+                        id = 0,
+                        box = box,
+                        lines = listOf(TextLine(box, "HELLO THERE FRIEND")),
+                        text = "HELLO THERE FRIEND",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            },
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "XIN CHAO BAN HIEN" }
+                },
+            ),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
+                    drawn += items
+                    return page
+                }
+            },
+            maskBuilder = TextMaskBuilder(TextMaskBuilder.Options(minCoverage = 1f)),
+        )
+
+        val result = runBlocking { pipeline.process(page, PipelineOptions(script = SourceScript.LATIN)) }
+
+        assertEquals(1, result.unerased.size, "the region whose mask could not be built is reported")
+        assertTrue(result.regions.isEmpty(), "it is not translated either")
+        assertTrue(drawn.isEmpty(), "nothing may be drawn over lettering that is still on the page")
+        assertTrue(result.image.pixels.contentEquals(page.pixels), "the page stays exactly as the artist drew it")
+        assertTrue(
+            result.warnings.any { it.contains("chưa xoá được chữ") },
+            "the report tells the reader why the block is still in the original language",
+        )
+    }
+
+    /**
+     * A box that landed on a dark rule running through a shaded field. What gets read as lettering
+     * is the rule itself, and its mask is many times the box: filling it laid one flat colour over
+     * a gradient the page had. The page keeps its drawing instead.
+     */
+    @Test
+    fun `lettering that spreads far past its own box is the background, not text`() {
+        val page = ArgbImage.filled(400, 300, Colors.opaque(40, 77, 145))
+        for (y in 100 until 200) {
+            for (x in 196 until 204) page.set(x, y, Colors.opaque(6, 8, 14))
+        }
+        val box = RectI(196, 140, 204, 156)
+        val drawn = ArrayList<RenderItem>()
+        val pipeline = TranslationPipeline(
+            recognizer = object : TileRecognizer {
+                override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
+                    TextRegion(
+                        id = 0,
+                        box = box,
+                        lines = listOf(TextLine(box, "1")),
+                        text = "1",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            },
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "MOT" }
+                },
+            ),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
+                    drawn += items
+                    return page
+                }
+            },
+        )
+
+        val result = runBlocking { pipeline.process(page, PipelineOptions(script = SourceScript.LATIN)) }
+
+        assertEquals(1, result.unerased.size, "the mis-read box is reported instead of painted")
+        assertTrue(drawn.isEmpty(), "nothing is drawn over a box that was never lettering")
+        assertTrue(result.image.pixels.contentEquals(page.pixels), "the rule and the field keep their pixels")
+    }
+
+    @Test
+    fun `a mask that covers a negligible share of its box is not a mask`() {
+        val page = grainyBubble()
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HELLO THERE")),
+            text = "HELLO THERE",
+        )
+        assertTrue(TextMaskBuilder().build(page, region) != null, "the grainy caption is lettering")
+        assertTrue(
+            TextMaskBuilder(TextMaskBuilder.Options(minCoverage = 1f)).build(page, region) == null,
+            "a builder told to require full coverage declines it",
+        )
+    }
+
+    @Test
+    fun `a container that cannot hold the source box falls back to the box`() {
+        val page = ArgbImage.filled(600, 400, Colors.opaque(250, 250, 250))
+        // Walls a sliver: a dark frame inside the lettering box, narrower than the box itself.
+        val frame = RectI(240, 150, 400, 250)
+        for (x in frame.left until frame.right) {
+            page.set(x, frame.top, Colors.opaque(10, 10, 10))
+            page.set(x, frame.bottom - 1, Colors.opaque(10, 10, 10))
+        }
+        for (y in frame.top until frame.bottom) {
+            page.set(frame.left, y, Colors.opaque(10, 10, 10))
+            page.set(frame.right - 1, y, Colors.opaque(10, 10, 10))
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(120, 120, 500, 290),
+            lines = listOf(TextLine(RectI(120, 120, 500, 160), "HELLO THERE FRIEND")),
+            text = "HELLO THERE FRIEND",
+            script = SourceScript.LATIN,
+        )
+        val layout = pipeline().layoutFor(
+            region,
+            "Cánh cổng này đã đóng suốt trăm năm rồi, chưa một ai quay về còn sống cả.",
+            PipelineOptions(script = SourceScript.LATIN),
+            page,
+        )
+        println("layout box=${layout.box} frame=$frame text=${layout.textSizePx}")
+        assertTrue(
+            layout.box.width > frame.width,
+            "the block used the frame's sliver (${layout.box}) instead of the source box",
+        )
     }
 
     /**

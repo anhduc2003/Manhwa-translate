@@ -70,7 +70,10 @@ class TextEraserTest {
     }
 
     @Test
-    fun `auto mode chooses diffusion for textured backgrounds`() {
+    fun `auto mode copies patches on textured backgrounds`() {
+        // Paper that varies from pixel to pixel has structure of its own. A surface fill would lay
+        // one colour over it and a diffusion fill would smooth it away; copying the page's own
+        // patches is the only fill that keeps what was there, so AUTO takes it first.
         val random = java.util.Random(11)
         val image = ArgbImage(200, 120, IntArray(200 * 120) { _ ->
             val shade = 90 + random.nextInt(90)
@@ -78,7 +81,20 @@ class TextEraserTest {
         })
         val mask = requireNotNull(builder.build(image, region()))
         val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
-        assertEquals(EraseMode.DIFFUSION, stats.mode)
+        assertEquals(EraseMode.PATCH, stats.mode)
+    }
+
+    @Test
+    fun `auto mode falls back to diffusion when the patch budget is spent`() {
+        val random = java.util.Random(11)
+        val image = ArgbImage(200, 120, IntArray(200 * 120) { _ ->
+            val shade = 90 + random.nextInt(90)
+            Colors.opaque(shade, shade, shade)
+        })
+        val mask = requireNotNull(builder.build(image, region()))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO, patchBudgetMillis = -1L))
+            .erase(image, mask)
+        assertEquals(EraseMode.DIFFUSION, stats.mode, "a page out of patch budget still gets filled")
     }
 
     @Test

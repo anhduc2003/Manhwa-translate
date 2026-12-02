@@ -36,7 +36,16 @@ class GlyphSegmenter(private val options: Options = Options()) {
         val maxInks: Int = 4,
         /** A colour covering more of the collar than this is paper, not ink. */
         val collarShareLimit: Float = 0.22f,
-        val inkClusterShare: Float = 0.04f,
+        /**
+         * Share of the strong pixels a colour cluster needs before it counts as an ink. Lettering
+         * drawn with a gradient — a shout filled dark at the top and gold at the bottom — spreads
+         * across many buckets, and none of them is large; asking for four percent kept the two
+         * darkest and left the rest of every stroke without a seed, so those letters were never
+         * erased. A little over one percent reaches the whole gradient.
+         */
+        val inkClusterShare: Float = 0.012f,
+        /** Share of a further ink's pixels that have to touch an already accepted ink. */
+        val inkTouchShare: Float = 0.30f,
         val inkClusterDistance: Float = 40f,
         val seedTolerance: Float = 56f,
         /** A component may be this many times the region's own ink before it is read as artwork. */
@@ -65,6 +74,9 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         /** And it is thinner than a glyph: a wide block of colour is a letter, not a border. */
         const val WALL_THICKNESS_FACTOR = 0.4f
+
+        /** Share of its own pixels a component has to carry in the region's ink to be lettering. */
+        const val MIN_INK_SHARE = 0.34f
     }
 
     data class Result(
@@ -152,7 +164,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
         val inks = if (assumeSingleInk && secondaryInk == 0) {
             listOf(primaryInk)
         } else {
-            estimateInks(pixels, rough, roi, primaryInk, secondaryInk)
+            estimateInks(pixels, rough, roi, width, height, primaryInk, secondaryInk)
         }
         if (inks.isEmpty()) return null
 
@@ -311,7 +323,11 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 isWall[id] = true
                 continue
             }
-            if (componentInk[id] * 2 < area) continue
+            // Lettering drawn with a glow or a drop shadow merges with its own halo into one
+            // component, and the halo is not the ink colour: white letters on dark art measure
+            // about two fifths ink. A third is the floor that still lets those strokes through
+            // while a painted shape the ink test only clips keeps falling below it.
+            if (componentInk[id] < area * MIN_INK_SHARE) continue
             accepted[id] = true
             acceptedAny = true
         }
@@ -653,6 +669,8 @@ class GlyphSegmenter(private val options: Options = Options()) {
         pixels: IntArray,
         strong: BooleanArray,
         roi: ByteArray,
+        width: Int,
+        height: Int,
         primaryInk: Int,
         secondaryInk: Int,
     ): List<Int> {
@@ -680,9 +698,62 @@ class GlyphSegmenter(private val options: Options = Options()) {
             // A colour the surrounding paper also has is paper, not lettering: on a bubble split
             // into two tones, the tone outside the lines must not become an ink colour.
             if (collarSize > 0 && collarShare(pixels, roi, color) > options.collarShareLimit) continue
+            // A colour that only counts as ink because the threshold was lowered for a gradient
+            // still has to be part of the lettering: the colours of one gradient meet on the same
+            // stroke, while a decoration that happens to sit inside the box is its own shape.
+            if (inks.isNotEmpty() &&
+                touchesInks(pixels, strong, roi, width, height, entry.key, inks) < options.inkTouchShare
+            ) {
+                continue
+            }
             inks += color
         }
         return inks
+    }
+
+    /** Share of a colour's pixels that sit next to one of the inks already accepted. */
+    private fun touchesInks(
+        pixels: IntArray,
+        strong: BooleanArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        key: Int,
+        inks: List<Int>,
+    ): Float {
+        var total = 0
+        var touching = 0
+        for (index in pixels.indices) {
+            if (!strong[index] || roi[index].toInt() == 0) continue
+            if (quantize(pixels[index]) != key) continue
+            total++
+            val x = index % width
+            val y = index / width
+            var found = false
+            var dy = -1
+            while (dy <= 1 && !found) {
+                val ny = y + dy
+                if (ny in 0 until height) {
+                    var dx = -1
+                    while (dx <= 1) {
+                        val nx = x + dx
+                        if (nx in 0 until width) {
+                            val neighbourIndex = ny * width + nx
+                            if (strong[neighbourIndex]) {
+                                val neighbour = pixels[neighbourIndex]
+                                if (inks.any { Colors.distance(neighbour, it) <= options.seedTolerance }) {
+                                    found = true
+                                }
+                            }
+                        }
+                        dx++
+                    }
+                }
+                dy++
+            }
+            if (found) touching++
+        }
+        return if (total == 0) 0f else touching.toFloat() / total
     }
 
     private fun meanFor(pixels: IntArray, strong: BooleanArray, roi: ByteArray, key: Int): Int? {

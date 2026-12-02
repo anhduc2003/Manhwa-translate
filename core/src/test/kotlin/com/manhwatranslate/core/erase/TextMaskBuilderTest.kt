@@ -538,4 +538,91 @@ class TextMaskBuilderTest {
         assertTrue(mask.at(112 - mask.left, 122 - mask.top), "leading ',' 18px left of tight line2 box must be masked")
         assertTrue(mask.at(121 - mask.left, 160 - mask.top), "leading '|' 9px left of tight line4 box must be masked")
     }
+
+    /**
+     * White lettering drawn with a soft glow on a dark page. The glow is a gradient, so it never
+     * forms a colour cluster of its own and only the stroke counts as ink, while the shape the
+     * segmenter sees is the stroke plus its halo. Asking for half of that shape to be ink rejected
+     * the whole letter and left the source row standing beside the translation.
+     */
+    @Test
+    fun `white letters carrying a soft glow are erased rather than left standing`() {
+        val paper = Colors.opaque(60, 10, 10)
+        val page = ArgbImage.filled(400, 240, paper)
+        val ink = Colors.opaque(252, 250, 246)
+        val strokes = listOf(RectI(140, 100, 152, 130), RectI(168, 100, 180, 130), RectI(196, 100, 208, 130))
+        val radius = 6
+        for (stroke in strokes) {
+            for (y in stroke.top - radius until stroke.bottom + radius) {
+                for (x in stroke.left - radius until stroke.right + radius) {
+                    if (stroke.contains(x, y)) continue
+                    val dx = maxOf(stroke.left - x, 0, x - (stroke.right - 1))
+                    val dy = maxOf(stroke.top - y, 0, y - (stroke.bottom - 1))
+                    val distance = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                    if (distance > radius) continue
+                    val blend = 0.6f * (1f - distance / radius)
+                    page.set(x, y, blend(paper, ink, blend))
+                }
+            }
+        }
+        for (stroke in strokes) paintBlock(page, stroke, ink)
+        val box = RectI(138, 98, 210, 132)
+        val region = TextRegion(0, box, listOf(TextLine(box, "III")), "III")
+
+        val mask = requireNotNull(builder.build(page, region)) {
+            "lettering whose glow merged into the stroke must still produce a mask"
+        }
+
+        for (stroke in strokes) {
+            assertTrue(
+                mask.at(stroke.centerX - mask.left, stroke.centerY - mask.top),
+                "the stroke at ${stroke.centerX},${stroke.centerY} must be erased",
+            )
+        }
+    }
+
+    private fun blend(from: Int, to: Int, t: Float): Int {
+        fun channel(shift: Int): Int {
+            val a = (from shr shift) and 0xFF
+            val b = (to shr shift) and 0xFF
+            return (a + (b - a) * t).toInt().coerceIn(0, 255)
+        }
+        return Colors.opaque(channel(16), channel(8), channel(0))
+    }
+
+    /**
+     * A title can run from one ink colour into another along its own height. On the page this was
+     * measured on the letters are dark brown at the top and gold at the bottom; only the brown
+     * matched the region's ink, so the gold half of every letter stayed on the page and the
+     * translation was drawn over it.
+     */
+    @Test
+    fun `a letter that changes colour down its own height is masked whole`() {
+        val image = ArgbImage.filled(300, 200, Colors.opaque(246, 232, 214))
+        for (y in 90 until 104) {
+            for (x in 130 until 170) image.set(x, y, Colors.opaque(70, 50, 3))
+        }
+        // The same strokes continue in gold below the brown half, attached to it.
+        for (y in 104 until 116) {
+            for (x in 130 until 170) image.set(x, y, Colors.opaque(196, 138, 2))
+        }
+
+        val mask = requireNotNull(builder.build(image, region()))
+
+        assertTrue(mask.at(150 - mask.left, 96 - mask.top), "the brown half is lettering")
+        assertTrue(mask.at(150 - mask.left, 110 - mask.top), "the gold half is the same letter")
+    }
+
+    @Test
+    fun `artwork out of reach of the letters is not absorbed`() {
+        val image = page()
+        // A coloured band inside the crop but well past a letter's own body: that is the drawing.
+        for (y in 124 until 134) {
+            for (x in 130 until 200) image.set(x, y, Colors.opaque(210, 120, 40))
+        }
+
+        val mask = requireNotNull(builder.build(image, region()))
+
+        assertFalse(mask.at(150 - mask.left, 129 - mask.top), "artwork below the text must stay")
+    }
 }

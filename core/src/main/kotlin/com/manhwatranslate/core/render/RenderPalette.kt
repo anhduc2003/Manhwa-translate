@@ -100,6 +100,14 @@ object RenderPalette {
     /** Least luminance ratio between a shadow and its ink before the shadow is not the ink again. */
     private const val SHADOW_TO_INK_RATIO = 1.35f
 
+    /**
+     * Contrast the ink has to reach against the paper under the block to be lettered in the
+     * source's own colour. A ring can carry a weaker ink, but nothing carries a colour that is
+     * the paper — a crimson caption on a crimson bubble is not readable however it is ringed.
+     */
+    private const val MIN_BARE_INK_CONTRAST = 2.1f
+    private const val MIN_RINGED_INK_CONTRAST = 1.45f
+
     /** One quantised colour bucket of a box: how many samples it holds and their channel sums. */
     private const val BUCKET_COUNT = 0
     private const val BUCKET_RED = 1
@@ -156,6 +164,8 @@ object RenderPalette {
         // paper under the block can still carry it. That is the answer for most coloured bubbles.
         val artist = measured != null && isStylisedInk(measured, paper.argb)
         if (artist) {
+            // A measured design keeps the bar it always had: a gold gradient on pale paper is a
+            // choice the artist made, not a colour to overrule on contrast alone.
             val ink = measured!!.gradient?.meanArgb ?: measured.ink
             if (LetteringStyler.isLegible(measured, paper.argb)) {
                 return drawnIn(ink, measured, style, paper, textSizePx, sourceTextSizePx, gradient = measured.gradient)
@@ -170,7 +180,7 @@ object RenderPalette {
         if (vivid != null) {
             val candidate = LetteringStyle(ink = vivid, outline = measured?.outline ?: 0)
             if (LetteringStyler.isLegible(candidate, paper.argb)) {
-                return drawnIn(
+                val palette = drawnIn(
                     vivid,
                     measured,
                     style,
@@ -180,6 +190,7 @@ object RenderPalette {
                     fellBackToAutoContrast = fellBack,
                     usedStandardInk = usedStandardInk,
                 )
+                if (carriesItself(palette)) return palette
             }
         }
 
@@ -199,6 +210,21 @@ object RenderPalette {
         )
     }
 
+    /**
+     * True when the ink this block would be drawn in can be read on the paper it lands on: either
+     * it contrasts enough by itself, or the ring it carries does the separating. A colour that only
+     * repeats the paper is not a style, it is a block nobody can read.
+     */
+    private fun carriesItself(palette: TextPalette): Boolean {
+        val ink = palette.gradient?.meanArgb ?: palette.text
+        val floor = if (palette.strokeScale > 0f && palette.stroke != 0) {
+            MIN_RINGED_INK_CONTRAST
+        } else {
+            MIN_BARE_INK_CONTRAST
+        }
+        return Colors.contrastRatio(ink, palette.backgroundArgb) >= floor
+    }
+
     /** The block palette, with a line's own vivid ink colour when it stands out from the paper. */
     fun forLine(block: TextPalette, style: RenderStyle, originalTextColorArgb: Int): TextPalette {
         if (block.gradient != null) return block
@@ -211,11 +237,12 @@ object RenderPalette {
         // which was already chosen for this paper, stays.
         if (!LetteringStyler.isLegible(line, paper.argb)) return block
         val ring = LetteringStyler.usableOutline(line, paper.argb)
-        return block.copy(
+        val candidate = block.copy(
             text = originalTextColorArgb,
             stroke = ring,
             strokeScale = if (ring == 0) 0f else 1f,
         )
+        return if (carriesItself(candidate)) candidate else block
     }
 
     /**

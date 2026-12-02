@@ -15,6 +15,11 @@ enum class EraseMode {
     DIFFUSION,
     /** Rebuild the hidden background with the trained on-device fill model (FillNet). */
     MODEL,
+    /**
+     * Copy the page's own patches into the hole. The only fill that continues structure — streaks,
+     * highlights, thin lines — across the lettering, which is what textured paper needs.
+     */
+    PATCH,
 }
 
 data class EraseOptions(
@@ -55,6 +60,14 @@ data class EraseOptions(
      * and say so in [EraseStats.budgetExhausted].
      */
     val modelBudgetMillis: Long = 600,
+
+    /**
+     * Wall-clock milliseconds of patch fill one page may spend, across all of its regions. Patches
+     * are the fill that keeps a streaky page looking like itself, and they cost real time on a
+     * phone; a page spends the budget on its most structured regions and the rest take the surface
+     * fill instead of the reader waiting.
+     */
+    val patchBudgetMillis: Long = 2000,
 )
 
 data class EraseStats(
@@ -89,6 +102,10 @@ class TextEraser(
     var modelMillis: Long = 0L
         private set
 
+    /** Patch-fill milliseconds spent on the page this eraser was built for. */
+    var patchMillis: Long = 0L
+        private set
+
     /** Regions that took the geometric fill because the page budget was gone. */
     var budgetSkips: Int = 0
         private set
@@ -118,6 +135,8 @@ class TextEraser(
             }
         } else if (requested == EraseMode.SOLID) {
             erased = eraseSolid(target, mask, mask.surface)
+        } else if (requested == EraseMode.PATCH) {
+            erased = fillWithPatches(target, mask) + finishRegion(target, mask)
         } else {
             erased = diffuse(target, mask)
             if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
@@ -144,8 +163,49 @@ class TextEraser(
      * neural fill earns its windows.
      */
     private fun eraseAuto(target: ArgbImage, mask: TextMask): EraseStats {
-        val geometric = if (solidCovers(mask)) EraseMode.SOLID else EraseMode.DIFFUSION
-        if (geometric == EraseMode.SOLID) {
+        // Structure first. Paper that varies from pixel to pixel is not a flat bubble, and filling
+        // it with one colour is the smooth patch a reader sees inside a streaky page; copying the
+        // page's own patches continues those streaks. Flat paper keeps the cheaper surface fill.
+        val structure = ringGrain(target, mask)
+        // A solid fill carries one tone. That is right on paper of one colour and wrong on a glow:
+        // the fitted surface is a quadratic read from the collar, and a bubble whose glow peaks
+        // inside the hole is not what that fit describes, so the patch comes out nineteen levels
+        // off where the letters were and they read as flat silhouettes of themselves. The harmonic
+        // fill meets the rim exactly and flows the shading through the hole, which is what a
+        // background that travels needs.
+        val tone = surfaceSpread(mask)
+        val geometric = when {
+            structure > PATCH_GRAIN_FLOOR &&
+                mask.markedCount() <= PATCH_MAX_PIXELS &&
+                patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
+            solidCovers(mask) && tone <= SOLID_TONE_LIMIT -> EraseMode.SOLID
+            else -> EraseMode.DIFFUSION
+        }
+        if (System.getProperty("erase.debug") != null) {
+            println("AUTO region=${mask.left},${mask.top} structure=$structure tone=$tone surface=${mask.surface != null} marked=${mask.markedCount()} -> $geometric")
+        }
+        if (geometric == EraseMode.DIFFUSION) {
+            // A background that travels is finished the moment it is filled: the harmonic fill meets
+            // the rim exactly, so the matching and grain steps below would only pull it off the page
+            // again. Measured on the glow bubble, the same fill reads 1.3 levels off the page here
+            // and 19.1 when those steps are allowed to run over it.
+            val erased = diffuse(target, mask)
+            if (options.removeResidualInk) eraseResidualInk(target, mask)
+            return EraseStats(
+                mode = EraseMode.DIFFUSION,
+                pixelsErased = erased,
+                usedSurface = true,
+                choice = "diffusion, the background travels %d levels".format(tone),
+            )
+        }
+        if (geometric == EraseMode.PATCH) {
+            val began = System.nanoTime()
+            fillWithPatches(target, mask)
+            patchMillis += (System.nanoTime() - began) / 1_000_000
+            if (System.getProperty("erase.debug") != null) {
+                println("PATCH region=${mask.left},${mask.top} millis=${(System.nanoTime() - began) / 1_000_000} structure=$structure marked=${mask.markedCount()}")
+            }
+        } else if (geometric == EraseMode.SOLID) {
             eraseSolid(target, mask, mask.surface)
         } else {
             diffuse(target, mask)
@@ -175,7 +235,7 @@ class TextEraser(
         // paper's own colour and grain, there is nothing for a network to improve and the windows are
         // not paid for; when it does not, the model runs and has to beat it on the same two numbers.
         if (surfaceScore.total <= SURFACE_EXACT) {
-            val erased = coords.size + finishRegion(target, mask)
+            val erased = coords.size
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
@@ -370,6 +430,34 @@ class TextEraser(
         return FillScore(Colors.distance(mean, paperMean), abs(grain - paperGrain))
     }
 
+    /**
+     * How far the region's background tone travels across the mask, in levels.
+     *
+     * Zero on paper of one colour; a hundred on a bubble with a glow in it. It is read off the
+     * fitted surface rather than the pixels, because the pixels under the letters are the ones that
+     * were erased.
+     */
+    private fun surfaceSpread(mask: TextMask): Int {
+        val surface = mask.surface ?: return 0
+        var min = Int.MAX_VALUE
+        var max = Int.MIN_VALUE
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val levels = intArrayOf(
+                    surface.redAt(x, y).toInt(),
+                    surface.greenAt(x, y).toInt(),
+                    surface.blueAt(x, y).toInt(),
+                )
+                for (level in levels) {
+                    if (level < min) min = level
+                    if (level > max) max = level
+                }
+            }
+        }
+        return if (min > max) 0 else max - min
+    }
+
     private fun surfaceMean(mask: TextMask): Int {
         val surface = mask.surface ?: return mask.backgroundArgb
         var r = 0f
@@ -416,6 +504,69 @@ class TextEraser(
             }
         }
         return if (count > 0) sum / count else 0f
+    }
+
+    /**
+     * Puts the page's own grain back into the fill.
+     *
+     * A solid fill is mathematically smooth, and on a page the eye reads as grainy — printed paper,
+     * JPEG, a soft glow — a perfectly smooth block inside it looks painted on. Measured on the
+     * page this came from: pixel-to-pixel detail inside the fill 0.16 against 2.26 in the paper
+     * beside it, a fill fourteen times smoother than its own surroundings. The grain is copied from
+     * the ring rather than invented, so the patch carries the same texture the page has.
+     */
+    private fun carryPaperGrain(target: ArgbImage, mask: TextMask) {
+        val distance = ringDistance(mask, RING_FAR + 1)
+        val red = ArrayList<Int>(256)
+        val green = ArrayList<Int>(256)
+        val blue = ArrayList<Int>(256)
+        for (y in 1 until mask.height - 1) {
+            for (x in 1 until mask.width - 1) {
+                val d = distance[y * mask.width + x]
+                if (d <= RING_NEAR || d > RING_FAR) continue
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        val pixel = target.get(mask.left + x + dx, mask.top + y + dy)
+                        sumR += Colors.red(pixel)
+                        sumG += Colors.green(pixel)
+                        sumB += Colors.blue(pixel)
+                    }
+                }
+                val pixel = target.get(mask.left + x, mask.top + y)
+                red += (Colors.red(pixel) - sumR / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                green += (Colors.green(pixel) - sumG / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                blue += (Colors.blue(pixel) - sumB / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+            }
+        }
+        if (red.size < 8) return
+        var cursor = 0
+        val step = 7919
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                val pixel = target.get(px, py)
+                target.set(
+                    px,
+                    py,
+                    Colors.opaque(
+                        (Colors.red(pixel) + red[cursor]).coerceIn(0, 255),
+                        (Colors.green(pixel) + green[cursor]).coerceIn(0, 255),
+                        (Colors.blue(pixel) + blue[cursor]).coerceIn(0, 255),
+                    ),
+                )
+                cursor = (cursor + step) % red.size
+            }
+        }
+    }
+
+    private fun median(values: MutableList<Int>): Int {
+        values.sort()
+        return values[values.size / 2]
     }
 
     /**
@@ -562,11 +713,91 @@ class TextEraser(
     }
 
     /** Cleanup that is the same whichever fill won: leftover ink and the compression halo. */
+    /** Copies real page patches into the mask; see [PatchFill]. */
+    private fun fillWithPatches(target: ArgbImage, mask: TextMask): Int =
+        PatchFill(
+            pixels = target.pixels,
+            pageWidth = target.width,
+            pageHeight = target.height,
+            cropLeft = mask.left,
+            cropTop = mask.top,
+            cropWidth = mask.width,
+            cropHeight = mask.height,
+            mask = mask.data,
+        ).fill()
+
     private fun finishRegion(target: ArgbImage, mask: TextMask): Int {
         var erased = 0
         if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
         if (options.matchBackground && isFlatPaper(mask)) flattenPaperHalo(target, mask)
+        if (options.matchBackground) matchSurroundTint(target, mask)
+        if (options.matchBackground) carryPaperGrain(target, mask)
         return erased
+    }
+
+    /**
+     * Shifts what the fill laid down so its average colour matches the paper ring around the mask.
+     *
+     * A solid fill reproduces the paper colour measured for the region, and that measurement can
+     * sit a few levels off the pixels right beside the patch: on a warm cream page the patch comes
+     * out cooler than its surroundings, and a slightly colder rectangle the size of the text block
+     * is what a reader notices before any detail. The shift is bounded — a difference wider than
+     * [TINT_LIMIT] is not a tint, it is a paper that was read wrong, and the region's own guards
+     * decide what happens to it.
+     */
+    private fun matchSurroundTint(target: ArgbImage, mask: TextMask) {
+        val distance = ringDistance(mask, RING_FAR + 1)
+        val ringRed = ArrayList<Int>(256)
+        val ringGreen = ArrayList<Int>(256)
+        val ringBlue = ArrayList<Int>(256)
+        var fillR = 0L
+        var fillG = 0L
+        var fillB = 0L
+        var fillCount = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val index = y * mask.width + x
+                val d = distance[index]
+                val pixel = target.get(mask.left + x, mask.top + y)
+                when {
+                    d == 0 -> {
+                        fillR += Colors.red(pixel)
+                        fillG += Colors.green(pixel)
+                        fillB += Colors.blue(pixel)
+                        fillCount++
+                    }
+                    d > RING_NEAR && d <= RING_FAR -> {
+                        ringRed += Colors.red(pixel)
+                        ringGreen += Colors.green(pixel)
+                        ringBlue += Colors.blue(pixel)
+                    }
+                }
+            }
+        }
+        if (fillCount == 0 || ringRed.isEmpty()) return
+        // The median, not the mean: the ring can still hold a stroke the mask missed or a bubble
+        // outline, and one dark stripe in a mean drags the whole patch with it.
+        val dr = (median(ringRed) - (fillR / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        val dg = (median(ringGreen) - (fillG / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        val db = (median(ringBlue) - (fillB / fillCount)).toInt().coerceIn(-TINT_LIMIT, TINT_LIMIT)
+        if (dr == 0 && dg == 0 && db == 0) return
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val px = mask.left + x
+                val py = mask.top + y
+                val pixel = target.get(px, py)
+                target.set(
+                    px,
+                    py,
+                    Colors.opaque(
+                        (Colors.red(pixel) + dr).coerceIn(0, 255),
+                        (Colors.green(pixel) + dg).coerceIn(0, 255),
+                        (Colors.blue(pixel) + db).coerceIn(0, 255),
+                    ),
+                )
+            }
+        }
     }
 
     private companion object {
@@ -579,8 +810,22 @@ class TextEraser(
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
         const val HALO_RADIUS = 4
+        /** Tone travel across a region past which one colour cannot stand in for the page. */
+        const val SOLID_TONE_LIMIT = 10
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
+
+        /** Largest tint shift the fill may take to sit on the paper around it, per channel. */
+        const val TINT_LIMIT = 24
+
+        /** Largest grain deviation copied from the paper, so a hard edge cannot become noise. */
+        const val GRAIN_LIMIT = 16
+
+        /** Ring grain above which the paper counts as structured and gets the patch fill. */
+        const val PATCH_GRAIN_FLOOR = 1.5f
+
+        /** Largest mask the patch search runs on, so a whole panel cannot stall a phone. */
+        const val PATCH_MAX_PIXELS = 260_000
     }
 
     /**
