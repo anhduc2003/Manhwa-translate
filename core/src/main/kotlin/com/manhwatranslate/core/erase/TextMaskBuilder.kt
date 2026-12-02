@@ -532,11 +532,6 @@ class TextMaskBuilder(
     }
 
     /**
-     * Keeps whatever the segmenter judged to be artwork out of the mask, one pixel of its edge
-     * included. A bubble wall that a wide box put next to a letter, or a drawing the letters touch,
-     * is painted over by nothing after this: a gap in a container's outline reads as a broken page.
-     */
-    /**
      * Takes the rest of a letter's own body into the mask.
      *
      * A glyph is not always one colour. On the page this was measured on, the title runs from dark
@@ -560,7 +555,7 @@ class TextMaskBuilder(
         texture: Float,
         reach: Int,
     ): Int {
-        val tolerance = maxOf(24f, texture * 1.5f)
+        val tolerance = maxOf(45f, texture * 2.2f)
         val distance = IntArray(width * height) { -1 }
         val seed = IntArray(width * height)
         val queue = ArrayDeque<Int>()
@@ -604,6 +599,11 @@ class TextMaskBuilder(
         return absorbed
     }
 
+    /**
+     * Keeps whatever the segmenter judged to be artwork out of the mask, one pixel of its edge
+     * included. A bubble wall that a wide box put next to a letter, or a drawing the letters touch,
+     * is painted over by nothing after this: a gap in a container's outline reads as a broken page.
+     */
     private fun protectArtwork(mask: ByteArray, notLettering: ByteArray, width: Int, height: Int) {
         val protectedPixels = notLettering.copyOf()
         for (y in 0 until height) {

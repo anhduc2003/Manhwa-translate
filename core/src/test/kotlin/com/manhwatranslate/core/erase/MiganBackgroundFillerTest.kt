@@ -302,15 +302,29 @@ class MiganBackgroundFillerTest {
         assertEquals(EraseMode.SOLID, flatStats.mode, "a flat page must score the surface exact: ${flatStats.choice}")
         assertEquals(0, flatStats.modelTiles, "the surface is measured exact, so no window is paid for")
 
-        // Hatched art: the surface smooths the stripes away, so the network has to be measured here
-        // too and its score reported, whichever of the two wins.
+        // Hatched art: the surface smooths the stripes away, so the region is filled from its own
+        // patches instead. Once that fill carries the stripes it scores exact against the paper and
+        // the network is not paid for — what has to hold is that the art survives the erase, which
+        // the surface fill could not do.
         val hatched = hatch(300, 140)
         paintLetters(hatched, RectI(60, 50, 240, 90))
         val hatchMask = maskOf(hatched, RectI(60, 50, 240, 90))
         val hatchModel = MiganBackgroundFiller(GrainModel(level = 232f / 255f, amplitude = 0.028f))
+        val hatchWorking = hatched.copy()
         val hatchStats = TextEraser(EraseOptions(mode = EraseMode.AUTO), filler = hatchModel)
-            .erase(hatched.copy(), hatchMask)
-        assertTrue(hatchStats.modelTiles > 0, "AUTO must run the network over painted art")
+            .erase(hatchWorking, hatchMask)
+        assertEquals(
+            EraseMode.PATCH,
+            hatchStats.mode,
+            "painted art must be filled from its own patches: ${hatchStats.choice}",
+        )
+        val hatchRing = stepMean(hatched, hatchMask, inside = false)
+        val hatchFill = stepMean(hatchWorking, hatchMask, inside = true)
+        assertTrue(
+            hatchFill > hatchRing * 0.5f,
+            "the fill must carry the art's own stripes: ${"%.1f".format(hatchFill)} " +
+                "against ${"%.1f".format(hatchRing)} in the paper beside it",
+        )
         val choice = requireNotNull(hatchStats.choice) { "AUTO must report how it chose" }
         assertTrue(choice.contains("surface"), "the surface score must be reported: $choice")
         assertTrue(
@@ -390,5 +404,40 @@ class MiganBackgroundFillerTest {
                 image.set(x, y, Colors.opaque(18, 18, 20))
             }
         }
+    }
+
+    /** Mean pixel-to-pixel step inside the mask, or in the clean paper just outside it. */
+    private fun stepMean(image: ArgbImage, mask: TextMask, inside: Boolean): Float {
+        var sum = 0f
+        var count = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                val here = mask.at(x, y)
+                if (inside != here) continue
+                if (!inside && nearMask(mask, x, y)) continue
+                if (x + 1 < mask.width && mask.at(x + 1, y) == here) {
+                    sum += Colors.distance(image.get(mask.left + x, mask.top + y), image.get(mask.left + x + 1, mask.top + y))
+                    count++
+                }
+                if (y + 1 < mask.height && mask.at(x, y + 1) == here) {
+                    sum += Colors.distance(image.get(mask.left + x, mask.top + y), image.get(mask.left + x, mask.top + y + 1))
+                    count++
+                }
+            }
+        }
+        return if (count > 0) sum / count else 0f
+    }
+
+    /** True for paper touching the mask, so the outside sample is the page rather than the seam. */
+    private fun nearMask(mask: TextMask, x: Int, y: Int): Boolean {
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                val nx = x + dx
+                val ny = y + dy
+                if (nx < 0 || ny < 0 || nx >= mask.width || ny >= mask.height) continue
+                if (mask.at(nx, ny)) return true
+            }
+        }
+        return false
     }
 }
