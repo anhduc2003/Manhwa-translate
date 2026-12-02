@@ -13,7 +13,10 @@ enum class EraseMode {
     SOLID,
     /** Grow the surrounding colours into the letters (harmonic + texture-preserving diffusion). */
     DIFFUSION,
-    /** Rebuild the hidden background with the trained on-device fill model (FillNet). */
+    /**
+     * Rebuild the hidden background with the trained on-device fill model (MI-GAN, or the smaller
+     * FillNet while the larger graph is still being fetched).
+     */
     MODEL,
     /**
      * Copy the page's own patches into the hole. The only fill that continues structure — streaks,
