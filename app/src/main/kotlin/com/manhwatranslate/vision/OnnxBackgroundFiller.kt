@@ -12,13 +12,15 @@ import java.nio.FloatBuffer
 import java.util.Arrays
 
 /**
- * Bundled on-device neural background inpainter running directly inside the app via [OnnxAccelerator]:
- * - Primary: `assets/inpaint/migan-core-fp16.onnx` (Picsart MI-GAN `[1, 4, 128, 256]`)
- * - Fallback: `assets/fillnet.onnx` (7-channel inpainter)
+ * On-device neural background inpainter running directly inside the app via [OnnxAccelerator]:
+ * - Primary: MI-GAN `[1, 4, 128, 256]`, fetched once by [OptionalModelStore] rather than shipped
+ * - Fallback: `assets/fillnet.onnx` (7-channel inpainter), which answers every page until it lands
  */
 class OnnxBackgroundFiller(
     context: Context,
     private val accelerator: OnnxAccelerator,
+    /** Where the graph this build no longer carries comes from; null keeps it to the assets. */
+    private val models: OptionalModelStore? = null,
 ) : BackgroundFiller, Closeable {
 
     private val assets = context.applicationContext.assets
@@ -32,12 +34,16 @@ class OnnxBackgroundFiller(
         if (miganFailed) return null
         val current = miganSession
         if (current != null && current.modeAtCreation == accelerator.mode) return current
+        // No graph yet is not a failure: the fetch may still be running, and the next page retries.
+        val graph = models?.bytes(OptionalModelStore.Model.MIGAN)
+            ?: runCatching { assets.open(MIGAN_ASSET).use { it.readBytes() } }.getOrNull()
+            ?: return null
         current?.let { runCatching { it.close() } }
+        miganSession = null
         return runCatching {
-            val bytes = assets.open(MIGAN_ASSET).use { it.readBytes() }
             accelerator.openFromBytes(
                 modelName = "Inpaint (MI-GAN)",
-                bytes = bytes,
+                bytes = graph,
                 preferGpuForAuto = false,
             ).also { miganSession = it }
         }.getOrElse {

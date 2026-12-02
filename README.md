@@ -62,7 +62,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew :demo:realPage -Pargs="page.jpg ocr.json out/"  # hoặc dùng khung chữ có sẵn
 ```
 
-`:demo:realPage` chạy `tiny_det.onnx` + `small_rec.onnx` (bộ dò và bộ đọc chữ đóng gói trong app)
+`:demo:realPage` chạy `tiny_det.onnx` + `small_rec.onnx` (bộ dò đóng gói trong app, bộ đọc tải từ release `models-v2` vào `models/`)
 bằng ONNX Runtime trên desktop, nên một trang thật đi hết pipeline mà không cần khung chữ viết tay;
 `-Ptruth=ocr.json` in ra độ phủ của bộ dò so với khung tay, `-Ptruth` đi kèm `-Ptranslations=pairs.json`
 để layout dùng bản dịch thật, và `-Pfont=condensed` để đặt mọi khối bằng phông tiêu đề.

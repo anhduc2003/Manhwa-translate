@@ -27,7 +27,8 @@ import javax.imageio.ImageIO
 fun main(args: Array<String>) {
     System.setProperty("java.awt.headless", "true")
     val outputDir = File(args.firstOrNull() ?: "out/erase").apply { mkdirs() }
-    val modelPath = File("app/src/main/assets/inpaint/migan-core-fp16.onnx")
+    // The graph is no longer in the repository: fetch it from the models-v1 release once.
+    val modelPath = File(System.getProperty("migan") ?: "models/migan-core-fp16.onnx")
 
     DesktopInpaintModel(modelPath.toPath()).use { model ->
         println("MI-GAN window ${model.inputWidth}x${model.inputHeight}, graph load ${model.loadMillis}ms")
