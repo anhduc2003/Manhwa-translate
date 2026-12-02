@@ -167,12 +167,36 @@ class TextEraser(
         // it with one colour is the smooth patch a reader sees inside a streaky page; copying the
         // page's own patches continues those streaks. Flat paper keeps the cheaper surface fill.
         val structure = ringGrain(target, mask)
+        // A solid fill carries one tone. That is right on paper of one colour and wrong on a glow:
+        // the fitted surface is a quadratic read from the collar, and a bubble whose glow peaks
+        // inside the hole is not what that fit describes, so the patch comes out nineteen levels
+        // off where the letters were and they read as flat silhouettes of themselves. The harmonic
+        // fill meets the rim exactly and flows the shading through the hole, which is what a
+        // background that travels needs.
+        val tone = surfaceSpread(mask)
         val geometric = when {
             structure > PATCH_GRAIN_FLOOR &&
                 mask.markedCount() <= PATCH_MAX_PIXELS &&
                 patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
-            solidCovers(mask) -> EraseMode.SOLID
+            solidCovers(mask) && tone <= SOLID_TONE_LIMIT -> EraseMode.SOLID
             else -> EraseMode.DIFFUSION
+        }
+        if (System.getProperty("erase.debug") != null) {
+            println("AUTO region=${mask.left},${mask.top} structure=$structure tone=$tone surface=${mask.surface != null} marked=${mask.markedCount()} -> $geometric")
+        }
+        if (geometric == EraseMode.DIFFUSION) {
+            // A background that travels is finished the moment it is filled: the harmonic fill meets
+            // the rim exactly, so the matching and grain steps below would only pull it off the page
+            // again. Measured on the glow bubble, the same fill reads 1.3 levels off the page here
+            // and 19.1 when those steps are allowed to run over it.
+            val erased = diffuse(target, mask)
+            if (options.removeResidualInk) eraseResidualInk(target, mask)
+            return EraseStats(
+                mode = EraseMode.DIFFUSION,
+                pixelsErased = erased,
+                usedSurface = true,
+                choice = "diffusion, the background travels %d levels".format(tone),
+            )
         }
         if (geometric == EraseMode.PATCH) {
             val began = System.nanoTime()
@@ -211,7 +235,7 @@ class TextEraser(
         // paper's own colour and grain, there is nothing for a network to improve and the windows are
         // not paid for; when it does not, the model runs and has to beat it on the same two numbers.
         if (surfaceScore.total <= SURFACE_EXACT) {
-            val erased = coords.size + finishRegion(target, mask)
+            val erased = coords.size
             return EraseStats(
                 mode = geometric,
                 pixelsErased = erased,
@@ -404,6 +428,34 @@ class TextEraser(
         }
         val grain = if (pairs > 0) sum / pairs else 0f
         return FillScore(Colors.distance(mean, paperMean), abs(grain - paperGrain))
+    }
+
+    /**
+     * How far the region's background tone travels across the mask, in levels.
+     *
+     * Zero on paper of one colour; a hundred on a bubble with a glow in it. It is read off the
+     * fitted surface rather than the pixels, because the pixels under the letters are the ones that
+     * were erased.
+     */
+    private fun surfaceSpread(mask: TextMask): Int {
+        val surface = mask.surface ?: return 0
+        var min = Int.MAX_VALUE
+        var max = Int.MIN_VALUE
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (mask.data[y * mask.width + x].toInt() == 0) continue
+                val levels = intArrayOf(
+                    surface.redAt(x, y).toInt(),
+                    surface.greenAt(x, y).toInt(),
+                    surface.blueAt(x, y).toInt(),
+                )
+                for (level in levels) {
+                    if (level < min) min = level
+                    if (level > max) max = level
+                }
+            }
+        }
+        return if (min > max) 0 else max - min
     }
 
     private fun surfaceMean(mask: TextMask): Int {
@@ -758,6 +810,8 @@ class TextEraser(
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
         const val HALO_RADIUS = 4
+        /** Tone travel across a region past which one colour cannot stand in for the page. */
+        const val SOLID_TONE_LIMIT = 10
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
 
