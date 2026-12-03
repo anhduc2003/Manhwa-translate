@@ -124,6 +124,24 @@ class AiAssistantPlannerTest {
     }
 
     @Test
+    fun `a half-written reply is shown as far as it has been written`() {
+        val partial = """{"thinking":"xong","reply":"Khung 1 hơi chật, tôi đã nới"""
+        assertEquals("Khung 1 hơi chật, tôi đã nới", AiAssistantPlanParser.partialReply(partial))
+    }
+
+    @Test
+    fun `a reply that is already closed stops at its quote and decodes escapes`() {
+        val raw = """{"reply":"dòng một\ndòng \"hai\"","actions":[]}"""
+        assertEquals("dòng một\ndòng \"hai\"", AiAssistantPlanParser.partialReply(raw))
+    }
+
+    @Test
+    fun `an output with no reply yet shows nothing rather than its json`() {
+        assertEquals("", AiAssistantPlanParser.partialReply("""{"thinking":"đang nghĩ"""))
+        assertEquals("", AiAssistantPlanParser.partialReply(""))
+    }
+
+    @Test
     fun `every region is named in the prompt even past the detailed cap`() {
         val snapshot = AiPageSnapshot(
             pageWidth = 800,

@@ -299,6 +299,49 @@ Các action hỗ trợ:
 }
 
 object AiAssistantPlanParser {
+
+    /**
+     * The reply as far as a still-arriving plan has written it, so the chat can show the sentence
+     * forming instead of a spinner. An unterminated string is fine: everything read so far is the
+     * answer, and the escapes a JSON string can carry are decoded as they come.
+     */
+    fun partialReply(raw: String): String {
+        val marker = Regex("(?is)\"reply\"\\s*:\\s*").find(raw) ?: return ""
+        val sb = StringBuilder()
+        var index = marker.range.last + 1
+        if (index >= raw.length || raw[index] != '"') return ""
+        index++
+        while (index < raw.length) {
+            val ch = raw[index]
+            when {
+                ch == '"' -> return sb.toString()
+                ch == '\\' && index + 1 < raw.length -> {
+                    when (val escaped = raw[index + 1]) {
+                        'n' -> sb.append('\n')
+                        't' -> sb.append('\t')
+                        'r' -> sb.append('\r')
+                        'u' -> {
+                            // A half-written \uXXXX is simply not shown yet.
+                            val end = (index + 6).coerceAtMost(raw.length)
+                            val hex = raw.substring(index + 2, end)
+                            if (hex.length == 4) {
+                                hex.toIntOrNull(16)?.let { sb.append(it.toChar()) }
+                                index += 4
+                            }
+                        }
+                        else -> sb.append(escaped)
+                    }
+                    index += 2
+                }
+                else -> {
+                    sb.append(ch)
+                    index++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
     private val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true

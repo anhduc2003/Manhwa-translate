@@ -50,6 +50,7 @@ class AiAssistantService(
         userCommand: String,
         hybridInstantOffline: Boolean = true,
         deepThinking: Boolean = true,
+        onDelta: (suspend (String) -> Unit)? = null,
     ): AiAssistantResponse {
         val started = System.currentTimeMillis()
         val rawBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
@@ -119,6 +120,7 @@ class AiAssistantService(
                 system = systemPrompt,
                 user = userPrompt,
                 deepThinking = deepThinking,
+                onDelta = onDelta,
             )
         } catch (primaryErr: Exception) {
             // A dead provider must not leave the page uneditable when the phone can plan the edit
@@ -191,9 +193,23 @@ class AiAssistantService(
         system: String,
         user: String,
         deepThinking: Boolean,
+        onDelta: (suspend (String) -> Unit)? = null,
     ): Pair<RawLlmOutput, String> = try {
         val output = if (preset == AiProviderPreset.GEMINI) {
             callGemini(apiKey = apiKey, model = model, system = system, user = user, deepThinking = deepThinking)
+        } else if (onDelta != null) {
+            // Streaming only changes when the words appear, never what the plan is: the whole
+            // answer is re-parsed from the assembled text exactly as the non-streamed one was.
+            callOpenAiStreaming(
+                preset = preset,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = model,
+                system = system,
+                user = user,
+                deepThinking = deepThinking,
+                onDelta = onDelta,
+            )
         } else {
             callOpenAiCompatible(
                 preset = preset,
@@ -321,6 +337,65 @@ class AiAssistantService(
         )
     }
 
+    /**
+     * The same request as [callOpenAiCompatible], asked to stream, with the plan's reply shown as it
+     * forms. [onDelta] receives the reply text parsed out of the half-written JSON, so what appears
+     * in the chat is the answer rather than braces and field names.
+     */
+    private fun headersFor(preset: AiProviderPreset, baseUrl: String, cleanKey: String): Map<String, String> =
+        buildMap {
+            if (cleanKey.isNotBlank()) put("Authorization", "Bearer $cleanKey")
+            if (preset == AiProviderPreset.OPENROUTER_FREE || baseUrl.contains("openrouter.ai")) {
+                put("HTTP-Referer", "https://github.com/anhduc2003/Manhwa-translate")
+                put("X-Title", "Manhwa Translate Studio")
+            }
+        }
+
+    private suspend fun callOpenAiStreaming(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+        deepThinking: Boolean,
+        onDelta: suspend (String) -> Unit,
+    ): RawLlmOutput {
+        val cleanKey = apiKey.trim()
+        if (preset.requiresApiKey && cleanKey.isBlank()) {
+            throw TranslationException("Chưa nhập API key cho ${preset.shortLabel}. Hãy bấm Đổi Model / API để dán key hoặc chuyển sang Kilo Free.")
+        }
+        val payload = buildJsonObject {
+            put("model", model)
+            put("temperature", if (deepThinking) 0.25 else 0.18)
+            put("max_tokens", if (deepThinking) 2400 else 1400)
+            put("stream", true)
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", system)
+                })
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", user)
+                })
+            })
+        }
+        val answer = HttpJson.streamAi(
+            url = baseUrl.trimEnd('/') + "/chat/completions",
+            body = payload.toString(),
+            headers = headersFor(preset, baseUrl, cleanKey),
+            onDelta = { assembled ->
+                val visible = AiAssistantPlanParser.partialReply(assembled)
+                if (visible.isNotBlank()) onDelta(visible)
+            },
+        )
+        if (answer.content.isBlank() && answer.reasoning.isBlank()) {
+            throw TranslationException("${preset.shortLabel} không trả về nội dung")
+        }
+        return RawLlmOutput(answer.content.ifBlank { answer.reasoning }, answer.reasoning)
+    }
+
     private suspend fun callOpenAiCompatible(
         preset: AiProviderPreset,
         baseUrl: String,
@@ -350,13 +425,7 @@ class AiAssistantService(
                 })
             })
         }
-        val headers = buildMap {
-            if (cleanKey.isNotBlank()) put("Authorization", "Bearer $cleanKey")
-            if (preset == AiProviderPreset.OPENROUTER_FREE || baseUrl.contains("openrouter.ai")) {
-                put("HTTP-Referer", "https://github.com/anhduc2003/Manhwa-translate")
-                put("X-Title", "Manhwa Translate Studio")
-            }
-        }
+        val headers = headersFor(preset, baseUrl, cleanKey)
         val response = HttpJson.postAi(url = endpoint, body = payload.toString(), headers = headers)
         val msgObj = response["choices"]
             ?.jsonArray

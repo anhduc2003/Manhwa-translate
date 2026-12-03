@@ -137,6 +137,8 @@ data class EditorUiState(
     val showAiAssistantSheet: Boolean = false,
     val aiBusy: Boolean = false,
     val aiBusyStatus: String = "",
+    /** The reply as it is still being written, shown under the spinner while the model streams. */
+    val aiStreamingText: String = "",
     val aiPreset: AiProviderPreset = AiProviderPreset.KILO_FREE,
     val aiBaseUrl: String = AiProviderPreset.KILO_FREE.defaultBaseUrl,
     val aiModel: String = AiProviderPreset.KILO_FREE.defaultModel,
@@ -2526,10 +2528,16 @@ class EditorViewModel(
             aiChatMessages = cur.aiChatMessages + userMsg,
             aiBusy = true,
             aiBusyStatus = if (cur.aiPreset.isOffline) "Đang chạy trên CPU/GPU máy..." else "Đang gọi ${cur.aiPreset.shortLabel}...",
+            aiStreamingText = "",
         )
 
         val snapshot = buildAiPageSnapshot(page, cur)
         val recentHistory = cur.aiChatMessages.takeLast(6).map { (if (it.isUser) "User" else "Assistant") to it.text }
+        // Only the cloud path streams; an offline answer is already immediate, so the field stays
+        // blank there and the sheet keeps its plain spinner.
+        val streamToUi: suspend (String) -> Unit = { partial ->
+            _state.value = _state.value.copy(aiStreamingText = partial, aiBusyStatus = "")
+        }
 
         aiChatJob = viewModelScope.launch {
             try {
@@ -2543,6 +2551,7 @@ class EditorViewModel(
                     userCommand = prompt,
                     hybridInstantOffline = cur.aiHybridInstant,
                     deepThinking = cur.aiDeepThinking,
+                    onDelta = if (cur.aiPreset.isOffline) null else streamToUi,
                 )
                 val plan = response.plan
                 if (plan.actions.isNotEmpty() && _state.value.aiAutoExecute) {
@@ -2612,6 +2621,7 @@ class EditorViewModel(
                     _state.value = _state.value.copy(
                         aiBusy = false,
                         aiBusyStatus = "",
+                        aiStreamingText = "",
                         aiChatMessages = _state.value.aiChatMessages + aiMsg,
                     )
                 } else {
@@ -2630,6 +2640,7 @@ class EditorViewModel(
                     _state.value = _state.value.copy(
                         aiBusy = false,
                         aiBusyStatus = "",
+                        aiStreamingText = "",
                         aiChatMessages = _state.value.aiChatMessages + aiMsg,
                     )
                 }
@@ -2643,6 +2654,7 @@ class EditorViewModel(
                 _state.value = _state.value.copy(
                     aiBusy = false,
                     aiBusyStatus = "",
+                    aiStreamingText = "",
                     aiChatMessages = _state.value.aiChatMessages + aiMsg,
                 )
             } catch (error: Exception) {
@@ -2656,6 +2668,7 @@ class EditorViewModel(
                 _state.value = _state.value.copy(
                     aiBusy = false,
                     aiBusyStatus = "",
+                    aiStreamingText = "",
                     aiChatMessages = _state.value.aiChatMessages + aiMsg,
                 )
             }
