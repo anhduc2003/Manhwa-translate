@@ -124,6 +124,52 @@ class AiAssistantPlannerTest {
     }
 
     @Test
+    fun `every region is named in the prompt even past the detailed cap`() {
+        val snapshot = AiPageSnapshot(
+            pageWidth = 800,
+            pageHeight = 4000,
+            selectedRegionId = null,
+            activeTool = EditorTool.SELECT_MOVE,
+            comicStyle = ComicTranslationStyle.NATURAL_CASUAL,
+            targetLanguageLabel = "Tiếng Việt",
+            regions = (0 until 45).map { id ->
+                AiRegionSnapshot(
+                    id = id,
+                    box = RectI(40 + id * 10, 60 + id * 30, 240 + id * 10, 140 + id * 30),
+                    originalText = "원문$id",
+                    translatedText = "bản dịch $id",
+                    fontSizePx = 22f,
+                    locked = false,
+                    hidden = false,
+                    rotationDeg = 0f,
+                    isSfx = false,
+                )
+            },
+        )
+
+        val prompt = AiAssistantPromptBuilder.userPrompt(snapshot, emptyList(), "sửa hết", maxRegionsInPrompt = 40)
+
+        // The detailed lines stop at the cap, but the other five still have to be addressable.
+        (0 until 45).forEach { id ->
+            assertTrue(prompt.contains("id=$id"), "region $id must be named somewhere in the prompt")
+        }
+        assertTrue(prompt.contains("[CÒN LẠI 5 khung"), "the five past the cap are listed as an index")
+    }
+
+    @Test
+    fun `a page inside the cap has no leftover index`() {
+        val prompt = AiAssistantPromptBuilder.userPrompt(sampleSnapshot(), emptyList(), "sửa hết", maxRegionsInPrompt = 40)
+        assertTrue(!prompt.contains("[CÒN LẠI"), "nothing is left over when every region is detailed")
+    }
+
+    @Test
+    fun `the offline planner answers a directive the chat can fall back on`() {
+        // What the rescue path needs: the rules engine must be able to act on an ordinary directive,
+        // or a dead provider leaves the user with an error instead of an edit.
+        assertNotNull(OfflineRuleAiPlanner.plan("làm chữ to hơn và căn giữa hết", sampleSnapshot()))
+    }
+
+    @Test
     fun `system prompt compact stays brief for offline mobile models`() {
         val full = AiAssistantPromptBuilder.systemPrompt(compact = false)
         assertTrue(full.contains("150:NEXT_PAGE"))

@@ -35,6 +35,11 @@ class AiAssistantService(
     private val localLlmResolver: () -> LocalLlmTranslationProvider,
 ) {
 
+    private companion object {
+        /** What Kilo Free is retried on when the routed model is slow or unavailable. */
+        const val KILO_FAST_MODEL = "nvidia/nemotron-3.5-lightning:free"
+    }
+
     suspend fun askAndPlan(
         preset: AiProviderPreset,
         baseUrl: String,
@@ -105,38 +110,25 @@ class AiAssistantService(
 
         val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false, deepThinking = deepThinking)
         val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand, includeDiagnostics = true)
-        var actualModelUsed = effectiveModel
-        val rawOutput = try {
-            if (preset == AiProviderPreset.GEMINI) {
-                callGemini(apiKey = apiKey, model = effectiveModel, system = systemPrompt, user = userPrompt, deepThinking = deepThinking)
-            } else {
-                callOpenAiCompatible(
-                    preset = preset,
-                    baseUrl = effectiveBase,
-                    apiKey = apiKey,
-                    model = effectiveModel,
-                    system = systemPrompt,
-                    user = userPrompt,
-                    deepThinking = deepThinking,
-                )
-            }
+        val call = try {
+            callPlannedProvider(
+                preset = preset,
+                baseUrl = effectiveBase,
+                apiKey = apiKey,
+                model = effectiveModel,
+                system = systemPrompt,
+                user = userPrompt,
+                deepThinking = deepThinking,
+            )
         } catch (primaryErr: Exception) {
-            // Fast automatic fallback on Kilo Free if router picked a slow/unavailable model
-            if (preset == AiProviderPreset.KILO_FREE && effectiveModel != "nvidia/nemotron-3.5-lightning:free") {
-                actualModelUsed = "nvidia/nemotron-3.5-lightning:free"
-                callOpenAiCompatible(
-                    preset = preset,
-                    baseUrl = preset.defaultBaseUrl,
-                    apiKey = apiKey,
-                    model = actualModelUsed,
-                    system = systemPrompt,
-                    user = userPrompt,
-                    deepThinking = deepThinking,
-                )
-            } else {
-                throw primaryErr
-            }
+            // A dead provider must not leave the page uneditable when the phone can plan the edit
+            // itself: the rules engine answers the same directive, so the chat degrades to offline
+            // instead of to an error. A question the rules cannot answer still reports the failure.
+            offlineRescue(userCommand, snapshot, deepThinking, preset, primaryErr)?.let { return it }
+            throw primaryErr
         }
+        val rawOutput = call.first
+        val actualModelUsed = call.second
 
         val parsed = AiAssistantPlanParser.parse(rawOutput.content, snapshot, externalReasoning = rawOutput.externalReasoning)
             ?: AiAssistantPlan(
@@ -181,6 +173,81 @@ class AiAssistantService(
             callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, sys, usr, deepThinking = true)
         }
         return AiAssistantPlanParser.parse(raw.content, afterSnapshot, externalReasoning = raw.externalReasoning)
+    }
+
+    /**
+     * The chosen provider's answer, and which model actually produced it.
+     *
+     * Kilo Free routes to whatever model its gateway picks, and a routed model that is slow or
+     * down fails the request; one retry on the small model it always serves turns that into an
+     * answer instead of an error. Every other provider fails as it comes, and the caller decides
+     * what to fall back to.
+     */
+    private suspend fun callPlannedProvider(
+        preset: AiProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+        deepThinking: Boolean,
+    ): Pair<RawLlmOutput, String> = try {
+        val output = if (preset == AiProviderPreset.GEMINI) {
+            callGemini(apiKey = apiKey, model = model, system = system, user = user, deepThinking = deepThinking)
+        } else {
+            callOpenAiCompatible(
+                preset = preset,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = model,
+                system = system,
+                user = user,
+                deepThinking = deepThinking,
+            )
+        }
+        output to model
+    } catch (primaryErr: Exception) {
+        if (preset == AiProviderPreset.KILO_FREE && model != KILO_FAST_MODEL) {
+            val retried = callOpenAiCompatible(
+                preset = preset,
+                baseUrl = preset.defaultBaseUrl,
+                apiKey = apiKey,
+                model = KILO_FAST_MODEL,
+                system = system,
+                user = user,
+                deepThinking = deepThinking,
+            )
+            retried to KILO_FAST_MODEL
+        } else {
+            throw primaryErr
+        }
+    }
+
+    /**
+     * The on-device planner's answer to [userCommand], used when the chosen provider could not be
+     * reached. Null when the rules cannot do anything with the command, so the caller reports the
+     * provider's own error rather than a reply that pretends to have understood a question.
+     */
+    private fun offlineRescue(
+        userCommand: String,
+        snapshot: AiPageSnapshot,
+        deepThinking: Boolean,
+        preset: AiProviderPreset,
+        failure: Exception,
+    ): AiAssistantResponse? {
+        val started = System.currentTimeMillis()
+        val plan = OfflineRuleAiPlanner.plan(userCommand, snapshot, deepThinking = deepThinking) ?: return null
+        val reason = failure.message?.take(140)?.ifBlank { null } ?: failure.javaClass.simpleName
+        return AiAssistantResponse(
+            plan = plan.copy(
+                reply = plan.reply + "\n\nKhông gọi được ${preset.shortLabel} ($reason), nên lệnh này " +
+                    "đã được xử lý bằng bộ máy trên máy.",
+                sourceLabel = "Offline dự phòng",
+            ),
+            latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+            backendBadge = "Offline dự phòng",
+            modelUsed = if (deepThinking) "Manhwa Reasoner" else "Manhwa NLU",
+        )
     }
 
     private suspend fun runLocalGguf(
