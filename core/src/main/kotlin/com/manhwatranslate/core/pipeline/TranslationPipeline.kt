@@ -1362,7 +1362,7 @@ class TranslationPipeline(
             measured += updated
         }
         if (unerased.isNotEmpty()) {
-            warnings += "Giữ nguyên $unerased.size vùng chưa xoá được chữ gốc"
+            warnings += "Giữ nguyên ${unerased.size} vùng chưa xoá được chữ gốc"
         }
         if (eraser.budgetSkips > 0) {
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"

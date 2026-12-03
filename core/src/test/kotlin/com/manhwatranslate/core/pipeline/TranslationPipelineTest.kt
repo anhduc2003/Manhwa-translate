@@ -340,8 +340,8 @@ class TranslationPipelineTest {
         assertTrue(drawn.isEmpty(), "nothing may be drawn over lettering that is still on the page")
         assertTrue(result.image.pixels.contentEquals(page.pixels), "the page stays exactly as the artist drew it")
         assertTrue(
-            result.warnings.any { it.contains("chưa xoá được chữ") },
-            "the report tells the reader why the block is still in the original language",
+            result.warnings.any { it == "Giữ nguyên 1 vùng chưa xoá được chữ gốc" },
+            "the report tells the reader how many blocks are still in the original language: ${result.warnings}",
         )
     }
 
