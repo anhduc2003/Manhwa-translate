@@ -6,7 +6,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -27,6 +30,12 @@ class TranslationException(
     cause: Throwable? = null,
     transient: Boolean = false,
 ) : TranslationFailure(message, cause, transient)
+
+/** What a streamed completion said: the visible answer, and the model's separate reasoning. */
+data class StreamedAnswer(
+    val content: String,
+    val reasoning: String = "",
+)
 
 internal object HttpJson {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -116,6 +125,95 @@ internal object HttpJson {
         headers.forEach { (key, value) -> builder.header(key, value) }
         execute(builder.build(), client)
     }
+
+    /**
+     * Streams an OpenAI-compatible `chat/completions` answer, handing each new piece of text to
+     * [onDelta] as it arrives, and returns everything that was said.
+     *
+     * The point is the first token: without this the chat shows a spinner for the whole generation,
+     * which on a deep-thinking model is most of a minute. A server that ignores `stream: true` and
+     * answers with one JSON body still works — the body is parsed as a single delta — because a
+     * provider silently declining to stream must not break the call.
+     */
+    suspend fun streamAi(
+        url: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+        onDelta: suspend (String) -> Unit,
+    ): StreamedAnswer = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody(jsonMedia))
+            .header("Accept", "text/event-stream")
+        headers.forEach { (key, value) -> builder.header(key, value) }
+        val response = try {
+            aiClient.newCall(builder.build()).execute()
+        } catch (error: Exception) {
+            throw TranslationException("Không kết nối được tới máy chủ AI: ${error.message}", error, transient = true)
+        }
+        response.use { result ->
+            val source = result.body?.source() ?: throw TranslationException("Máy chủ AI trả về nội dung rỗng")
+            if (!result.isSuccessful) {
+                val raw = runCatching { source.readUtf8() }.getOrDefault("")
+                throw TranslationException(messageFor(result.code, raw), transient = transientFor(result.code))
+            }
+            if (result.header("content-type")?.contains("event-stream") != true) {
+                val raw = source.readUtf8()
+                val answer = runCatching { parseCompletion(json.parseToJsonElement(raw).jsonObject) }.getOrNull()
+                    ?: throw TranslationException("Phản hồi không phải JSON hợp lệ")
+                onDelta(answer.content)
+                return@use answer
+            }
+            val content = StringBuilder()
+            val reasoning = StringBuilder()
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                if (line.isBlank() || !line.startsWith("data:")) continue
+                val payload = line.removePrefix("data:").trim()
+                if (payload == "[DONE]") break
+                val chunk = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+                val delta = parseDelta(chunk)
+                if (delta.first.isNotEmpty()) {
+                    content.append(delta.first)
+                    onDelta(content.toString())
+                }
+                reasoning.append(delta.second)
+            }
+            StreamedAnswer(content.toString(), reasoning.toString())
+        }
+    }
+
+    private data class Delta(val content: String, val reasoning: String)
+
+    private fun parseDelta(chunk: JsonObject): Pair<String, String> {
+        val delta = chunk["choices"]
+            ?.jsonArray
+            ?.firstOrNull()
+            ?.jsonObject
+            ?.get("delta")
+            ?.jsonObject
+        val content = delta?.get("content")?.stringOrEmpty().orEmpty()
+        val reasoning = (delta?.get("reasoning_content")?.stringOrEmpty()
+            ?: delta?.get("reasoning")?.stringOrEmpty()).orEmpty()
+        return content to reasoning
+    }
+
+    private fun parseCompletion(response: JsonObject): StreamedAnswer {
+        val message = response["choices"]
+            ?.jsonArray
+            ?.firstOrNull()
+            ?.jsonObject
+            ?.get("message")
+            ?.jsonObject
+        val content = message?.get("content")?.stringOrEmpty().orEmpty()
+        val reasoning = (message?.get("reasoning_content")?.stringOrEmpty()
+            ?: message?.get("reasoning")?.stringOrEmpty()).orEmpty()
+        if (content.isBlank() && reasoning.isBlank()) throw TranslationException("AI không trả về nội dung")
+        return StreamedAnswer(content.ifBlank { reasoning }, reasoning)
+    }
+
+    private fun JsonElement?.stringOrEmpty(): String? =
+        (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     /** Form-encoded POST, for endpoints that reject a JSON body. */
     suspend fun postForm(

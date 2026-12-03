@@ -168,6 +168,9 @@ data class AiAssistantPlan(
 
 object AiAssistantPromptBuilder {
 
+    /** Most regions the box-only index lists; bounds the prompt on a page with hundreds of boxes. */
+    const val INDEX_LIMIT = 120
+
     fun systemPrompt(compact: Boolean, deepThinking: Boolean = false): String {
         if (compact) {
             val thinkHint = if (deepThinking) {
@@ -246,7 +249,9 @@ Các action hỗ trợ:
                 snapshot.regions.sortedBy { if (it.id == selId) 0 else 1 }
             } ?: snapshot.regions
             val textCap = if (compact) 36 else 72
-            selectedFirst.take(maxRegionsInPrompt).forEach { r ->
+            val detailed = selectedFirst.take(maxRegionsInPrompt)
+            val rest = selectedFirst.drop(maxRegionsInPrompt)
+            detailed.forEach { r ->
                 val flags = buildString {
                     if (r.locked) append("[K]")
                     if (r.hidden) append("[Ẩn]")
@@ -256,6 +261,17 @@ Các action hỗ trợ:
                         "gốc=\"${r.originalText.replace('\n', ' ').take(textCap)}\" " +
                         "dịch=\"${r.translatedText.replace('\n', ' ').take(textCap)}\"",
                 )
+            }
+            // The detailed lines stop at [maxRegionsInPrompt] to bound the prompt, but a page with
+            // more boxes still has to be fully known: the assistant addresses regions by id, and an
+            // id it never saw reads as a region that does not exist. The rest go out as one
+            // box-only index, a few characters each.
+            if (rest.isNotEmpty()) {
+                val index = rest.take(INDEX_LIMIT).joinToString("; ") { r ->
+                    "id=${r.id}[${r.box.left},${r.box.top},${r.box.width}x${r.box.height}]"
+                }
+                val more = if (rest.size > INDEX_LIMIT) " (+${rest.size - INDEX_LIMIT} nữa)" else ""
+                sb.appendLine("[CÒN LẠI ${rest.size} khung, chỉ vị trí]$more: $index")
             }
         }
         if (!compact && recentHistory.isNotEmpty()) {
@@ -283,6 +299,49 @@ Các action hỗ trợ:
 }
 
 object AiAssistantPlanParser {
+
+    /**
+     * The reply as far as a still-arriving plan has written it, so the chat can show the sentence
+     * forming instead of a spinner. An unterminated string is fine: everything read so far is the
+     * answer, and the escapes a JSON string can carry are decoded as they come.
+     */
+    fun partialReply(raw: String): String {
+        val marker = Regex("(?is)\"reply\"\\s*:\\s*").find(raw) ?: return ""
+        val sb = StringBuilder()
+        var index = marker.range.last + 1
+        if (index >= raw.length || raw[index] != '"') return ""
+        index++
+        while (index < raw.length) {
+            val ch = raw[index]
+            when {
+                ch == '"' -> return sb.toString()
+                ch == '\\' && index + 1 < raw.length -> {
+                    when (val escaped = raw[index + 1]) {
+                        'n' -> sb.append('\n')
+                        't' -> sb.append('\t')
+                        'r' -> sb.append('\r')
+                        'u' -> {
+                            // A half-written \uXXXX is simply not shown yet.
+                            val end = (index + 6).coerceAtMost(raw.length)
+                            val hex = raw.substring(index + 2, end)
+                            if (hex.length == 4) {
+                                hex.toIntOrNull(16)?.let { sb.append(it.toChar()) }
+                                index += 4
+                            }
+                        }
+                        else -> sb.append(escaped)
+                    }
+                    index += 2
+                }
+                else -> {
+                    sb.append(ch)
+                    index++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
     private val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true

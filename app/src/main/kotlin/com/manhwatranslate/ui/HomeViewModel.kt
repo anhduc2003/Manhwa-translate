@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.manhwatranslate.core.model.PipelineProgress
+import com.manhwatranslate.core.pipeline.PipelineStageTimer
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.SavedPage
@@ -97,11 +98,14 @@ class HomeViewModel(
                 )
                 try {
                     val source = container.imageStore.import(uri, settings.maxPagePixels)
+                    val stageTimer = PipelineStageTimer()
                     val result = withContext(Dispatchers.Default) {
                         container.engine.processPage(source, settings) { progress ->
+                            stageTimer.onProgress(progress.stage)
                             updateProgress(progress.toProcessing(title, index, total))
                         }
                     }
+                    stageTimer.finish()
                     val page = container.projectStore.save(
                         source = source,
                         cleaned = result.cleanedImage,
@@ -118,6 +122,7 @@ class HomeViewModel(
                     )
                     if (firstPageId == null) firstPageId = page.id
                     val summary = buildSummary(result.regions.size, result.translations, result.warnings, result.skipped.size)
+                        .let { line -> stageTimer.summaryLine().takeIf { it.isNotBlank() }?.let { "$line\n⏱ $it" } ?: line }
                     if (index == total - 1) _events.tryEmit(HomeEvent.Message(summary))
                 } catch (error: OutOfMemoryError) {
                     _events.tryEmit(
