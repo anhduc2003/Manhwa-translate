@@ -205,10 +205,20 @@ fun WebReaderScreen(
 
     LaunchedEffect(Unit) {
         viewModel.onApplyImage = { index, url ->
-            webView?.evaluateJavascript(
-                "window.__mtApply && window.__mtApply($index, ${JSONObject.quote(url)})",
-                null,
-            )
+            val view = webView
+            if (view != null) {
+                val script = "window.__mtApply && window.__mtApply($index, ${JSONObject.quote(url)})"
+                fun apply(attempt: Int) {
+                    view.evaluateJavascript(script) { result ->
+                        // The image node can be re-created by a lazy loader just as the result
+                        // lands. Retry briefly instead of waiting for the next whole-page scan.
+                        if (result == "false" && attempt < 4 && webView === view) {
+                            view.postDelayed({ apply(attempt + 1) }, 250L)
+                        }
+                    }
+                }
+                apply(0)
+            }
         }
         viewModel.onApplyFailed = { index ->
             webView?.evaluateJavascript("window.__mtFail && window.__mtFail($index)", null)

@@ -593,6 +593,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             var revealMs = (window.__mtAutoConfig && window.__mtAutoConfig.revealDelayMs) || 600;
             setTimeout(reveal, revealMs);
             img.src = url;
+            img.__mtKeep = url;
             img.__mtTranslated = true;
             img.__mtQueued = true;
           }
@@ -640,6 +641,25 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             }
             return JSON.stringify(found);
           };
+          // A site can replace a lazy image node or rewrite its src after the swap. Waiting for
+          // the next full scan made the translated page appear seconds later; reassert completed
+          // translations against both the old node and any replacement that has the same source.
+          window.__mtReapply = function () {
+            if (!window.__mtDoneSrc || !Object.keys(window.__mtDoneSrc).length) return;
+            var images = document.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var img = images[i];
+              if (!img.isConnected) continue;
+              var original = img.__mtOriginal || mtBestSrc(img);
+              if (!original) continue;
+              var translated = window.__mtDoneSrc[original];
+              if (!translated) continue;
+              var current = img.src || '';
+              if (current !== translated && current !== original) continue;
+              if (current !== translated) mtSwap(img, original, translated);
+            }
+          };
+
           window.__mtApply = function (index, url) {
             var img = window.__mtImages[index];
             var origSrc = window.__mtMeta[index];
@@ -678,6 +698,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               }
               img.__mtTranslated = false;
               img.__mtQueued = false;
+              img.__mtKeep = null;
               img.__mtFails = 0;
               img.style.opacity = '1';
             }
@@ -686,6 +707,24 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             window.__mtDoneSrc = {};
             return restored;
           };
+
+          if (typeof MutationObserver === 'function' && !window.__mtReapplyObserver) {
+            var reapplyScheduled = false;
+            window.__mtReapplyObserver = new MutationObserver(function () {
+              if (reapplyScheduled) return;
+              reapplyScheduled = true;
+              setTimeout(function () {
+                reapplyScheduled = false;
+                window.__mtReapply();
+              }, 40);
+            });
+            window.__mtReapplyObserver.observe(document.documentElement, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['src']
+            });
+          }
         })();
     """.trimIndent()
 
