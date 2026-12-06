@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Compare
@@ -146,6 +147,7 @@ fun EditorScreen(
     viewModel: EditorViewModel,
     onBack: () -> Unit,
     onNavigateToPage: (String) -> Unit,
+    studioMode: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -155,6 +157,10 @@ fun EditorScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) viewModel.saveToGallery()
+    }
+
+    LaunchedEffect(studioMode) {
+        if (studioMode) viewModel.enterCanvasStudio()
     }
 
     LaunchedEffect(Unit) {
@@ -174,6 +180,7 @@ fun EditorScreen(
         viewModel = viewModel,
         onBack = onBack,
         onNavigateToPage = onNavigateToPage,
+        studioMode = studioMode,
         onSave = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
                 ContextCompat.checkSelfPermission(
@@ -196,6 +203,7 @@ internal fun EditorContent(
     viewModel: EditorViewModel,
     onBack: () -> Unit,
     onNavigateToPage: (String) -> Unit,
+    studioMode: Boolean = false,
     onSave: () -> Unit,
 ) {
     val page = state.page
@@ -209,10 +217,10 @@ internal fun EditorContent(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             AppTopBar(
-                title = if (page != null && page.pageCount > 1) {
-                    "Trang ${page.pageIndex + 1}/${page.pageCount}"
-                } else {
-                    "Canvas"
+                title = when {
+                    studioMode -> "Canvas Studio"
+                    page != null && page.pageCount > 1 -> "Trang ${page.pageIndex + 1}/${page.pageCount}"
+                    else -> "Canvas"
                 },
                 subtitle = page?.let {
                     listOfNotNull(
@@ -223,6 +231,18 @@ internal fun EditorContent(
                 },
                 onBack = onBack,
                 actions = {
+                    if (!studioMode) {
+                        IconButton(
+                            onClick = { viewModel.enterCanvasStudio() },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Brush,
+                                contentDescription = "Canvas Studio",
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
                     IconButton(onClick = { viewModel.setAiAssistantVisible(true) }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             Icons.Outlined.AutoAwesome,

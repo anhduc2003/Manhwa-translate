@@ -2320,6 +2320,18 @@ class EditorViewModel(
         }
     }
 
+    /** Fullscreen canvas-first mode using the same 150-tool studio and AI assistant. */
+    fun enterCanvasStudio() {
+        _state.value = _state.value.copy(
+            activeCategory = ToolCategory.RETOUCH,
+            activeTool = EditorTool.BRUSH_PAINT,
+            dockCollapsed = true,
+            showBoxes = false,
+            showGrid = false,
+            message = "Canvas Studio · ${EditorTool.entries.size} công cụ + AI",
+        )
+    }
+
     fun deletePage() {
         viewModelScope.launch {
             container.projectStore.delete(pageId)

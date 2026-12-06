@@ -152,6 +152,27 @@ private fun AppRoot(
                 )
             }
 
+            composable(
+                route = "canvas/{pageId}",
+                arguments = listOf(navArgument("pageId") { type = NavType.StringType }),
+            ) { entry ->
+                val pageId = entry.arguments?.getString("pageId").orEmpty()
+                val factory = remember(pageId) {
+                    viewModelFactory { initializer { EditorViewModel(application, container, pageId) } }
+                }
+                val canvasViewModel: EditorViewModel = viewModel(key = "canvas-$pageId", factory = factory)
+                EditorScreen(
+                    viewModel = canvasViewModel,
+                    onBack = { navController.popBackStack() },
+                    onNavigateToPage = { nextId ->
+                        navController.navigate("canvas/$nextId") {
+                            popUpTo("canvas/{pageId}") { inclusive = true }
+                        }
+                    },
+                    studioMode = true,
+                )
+            }
+
             composable("web") {
                 val factory = remember(container) {
                     viewModelFactory { initializer { WebReaderViewModel(application, container) } }
@@ -160,6 +181,7 @@ private fun AppRoot(
                 WebReaderScreen(
                     viewModel = webViewModel,
                     onBack = { navController.popBackStack() },
+                    onOpenEditor = { pageId -> navController.navigate("canvas/$pageId") },
                 )
             }
 
