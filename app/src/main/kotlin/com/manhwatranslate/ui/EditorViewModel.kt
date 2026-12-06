@@ -190,6 +190,8 @@ class EditorViewModel(
     private var initialCleanedBackup: ArgbImage? = null
     private var source: ArgbImage? = null
     private var composed: ArgbImage? = null
+    private var cleanedRevision = 0
+    private var savedCleanedRevision = 0
     private val history = EditorHistory(maxSteps = 40)
     private var copiedStyle: RegionStyleOverride? = null
     private var zoomNonce = 0
@@ -2255,6 +2257,7 @@ class EditorViewModel(
         writeCleaned: Boolean = true,
     ) {
         val cleanedImage = cleaned ?: return
+        if (writeCleaned) cleanedRevision++
         _state.value = _state.value.copy(
             page = page,
             canUndo = history.canUndo,
@@ -2282,16 +2285,21 @@ class EditorViewModel(
                 canUndo = history.canUndo,
                 canRedo = history.canRedo,
             )
-            runCatching {
+            val revisionToSave = cleanedRevision
+            val needsCleaned = revisionToSave > savedCleanedRevision
+            try {
                 withContext(Dispatchers.IO) {
                     container.projectStore.updatePage(
                         page = page,
                         cleaned = cleanedImage,
                         preview = composedImage,
-                        writeCleaned = writeCleaned,
+                        writeCleaned = needsCleaned,
                     )
                 }
-            }.onFailure { error ->
+                if (needsCleaned) savedCleanedRevision = revisionToSave
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     message = "Không lưu được dự án: ${error.message}",
                 )
