@@ -49,6 +49,7 @@ import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -222,11 +223,14 @@ class TranslationPipeline(
         options: PipelineOptions,
         onTranslating: suspend () -> Unit = {},
         onDetected: (List<TextRegion>) -> Unit = {},
+        translationContext: TranslationContext? = null,
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         pageScript = null
         val bands = planBands(page, options)
-        if (bands.size > 1) return processBands(page, bands, options, onTranslating, onDetected, onProgress)
+        if (bands.size > 1) {
+            return processBands(page, bands, options, onTranslating, onDetected, onProgress, translationContext)
+        }
         return processBand(
             page = page,
             bandTop = 0,
@@ -239,6 +243,7 @@ class TranslationPipeline(
             progressBase = 0f,
             progressSpan = 1f,
             onProgress = onProgress,
+            translationContext = translationContext,
         )
     }
 
@@ -353,6 +358,7 @@ class TranslationPipeline(
         onTranslating: suspend () -> Unit,
         onDetected: (List<TextRegion>) -> Unit = {},
         onProgress: (PipelineProgress) -> Unit,
+        translationContext: TranslationContext? = null,
     ): PageProcessingResult {
         val started = System.currentTimeMillis()
         val cleaned = ArgbImage(page.width, page.height, IntArray(page.width * page.height))
@@ -463,6 +469,7 @@ class TranslationPipeline(
             script = options.script,
             target = options.target,
             minLetterCount = options.minLetterCount,
+            context = translationContext,
             onProgress = { fraction ->
                 onProgress(
                     PipelineProgress.of(
@@ -548,6 +555,7 @@ class TranslationPipeline(
         progressBase: Float,
         progressSpan: Float,
         onProgress: (PipelineProgress) -> Unit,
+        translationContext: TranslationContext? = null,
     ): PageProcessingResult {
         val slice = if (contextTop == 0 && contextBottom == page.height) {
             page
@@ -566,7 +574,17 @@ class TranslationPipeline(
             )
         }
         scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
-        return processSlice(slice, options, onTranslating, onDetected, coreTop, coreBottom, contextTop, scoped)
+        return processSlice(
+            slice,
+            options,
+            onTranslating,
+            onDetected,
+            coreTop,
+            coreBottom,
+            contextTop,
+            scoped,
+            translationContext,
+        )
     }
 
     private suspend fun processSlice(
@@ -578,6 +596,7 @@ class TranslationPipeline(
         coreBottom: Int = Int.MAX_VALUE,
         pageOffsetY: Int = 0,
         onProgress: (PipelineProgress) -> Unit,
+        translationContext: TranslationContext? = null,
     ): PageProcessingResult {
         val started = System.currentTimeMillis()
         val warnings = ArrayList<String>()
@@ -623,6 +642,7 @@ class TranslationPipeline(
             script = options.script,
             target = options.target,
             minLetterCount = options.minLetterCount,
+            context = translationContext,
             onProgress = { fraction ->
                 onProgress(
                     PipelineProgress.of(

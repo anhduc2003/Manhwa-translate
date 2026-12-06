@@ -4,7 +4,8 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.ComicStyleLocalizer
-import com.manhwatranslate.core.translate.TranslationProvider
+import com.manhwatranslate.core.translate.ContextualTranslationProvider
+import com.manhwatranslate.core.translate.TranslationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -20,16 +21,19 @@ class OpenAiTranslationProvider(
     private val model: String,
     private val tuning: TranslationTuning = TranslationTuning(),
     private val requireKey: Boolean = true,
-) : TranslationProvider {
+) : ContextualTranslationProvider {
 
     override val id: String = "openai"
     override val displayName: String = "OpenAI ($model)"
-    override val recommendedBatchSize: Int = 24
 
-    override suspend fun translate(
+    // A whole page in one call keeps the speaker/relationship context in a single generation.
+    override val recommendedBatchSize: Int = 64
+
+    override suspend fun translateWithContext(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
+        context: TranslationContext,
     ): List<String> {
         val cleanKey = apiKey.trim()
         val isFreeGateway = baseUrl.contains("kilo.ai", ignoreCase = true) ||
@@ -53,7 +57,7 @@ class OpenAiTranslationProvider(
                 add(
                     buildJsonObject {
                         put("role", "user")
-                        put("content", LlmPrompt.user(texts))
+                        put("content", LlmPrompt.user(texts, context))
                     },
                 )
             })
@@ -81,6 +85,7 @@ class OpenAiTranslationProvider(
                 source = texts[index],
                 target = target,
                 tuning = tuning,
+                applyComicStyle = false,
             )
         }
     }
@@ -91,21 +96,22 @@ class GeminiTranslationProvider(
     private val apiKey: String,
     private val model: String,
     private val tuning: TranslationTuning = TranslationTuning(),
-) : TranslationProvider {
+) : ContextualTranslationProvider {
 
     override val id: String = "gemini"
     override val displayName: String = "Gemini ($model)"
-    override val recommendedBatchSize: Int = 24
+    override val recommendedBatchSize: Int = 64
 
-    override suspend fun translate(
+    override suspend fun translateWithContext(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
+        context: TranslationContext,
     ): List<String> {
         if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
-        val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts)
+        val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
         val payload = buildJsonObject {
             put("contents", buildJsonArray {
                 add(
@@ -155,6 +161,7 @@ class GeminiTranslationProvider(
                 source = texts[index],
                 target = target,
                 tuning = tuning,
+                applyComicStyle = false,
             )
         }
     }
