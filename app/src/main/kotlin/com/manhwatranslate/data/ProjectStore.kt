@@ -148,15 +148,18 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         page: SavedPage,
         cleaned: com.manhwatranslate.core.image.ArgbImage,
         preview: com.manhwatranslate.core.image.ArgbImage = cleaned,
+        writeCleaned: Boolean = true,
     ) =
         withContext(Dispatchers.IO) {
             val dir = directoryOf(page.id)
             coroutineScope {
-                awaitAll(
-                    async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) },
-                    async { writeThumbnail(preview, File(dir, page.fileNameThumb)) },
-                    async { writeRecord(page) },
-                )
+                val writes = mutableListOf<kotlinx.coroutines.Deferred<*>>()
+                if (writeCleaned) {
+                    writes += async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) }
+                }
+                writes += async { writeThumbnail(preview, File(dir, page.fileNameThumb)) }
+                writes += async { writeRecord(page) }
+                awaitAll(*writes.toTypedArray())
             }
             awaitIndexLoaded()
             storeMutex.withLock {
