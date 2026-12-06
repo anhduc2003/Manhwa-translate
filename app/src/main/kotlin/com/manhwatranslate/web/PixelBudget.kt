@@ -22,6 +22,7 @@ internal class PixelBudget(total: Int) {
 
     private class Waiter(val units: Int) {
         val granted = CompletableDeferred<Unit>()
+        var admitted = false
     }
 
     private val mutex = Mutex()
@@ -52,7 +53,7 @@ internal class PixelBudget(total: Int) {
         } catch (error: CancellationException) {
             withContext(NonCancellable) {
                 mutex.withLock {
-                    if (waiter.granted.isCompleted) {
+                    if (waiter.granted.isCompleted && waiter.admitted) {
                         used -= waiter.units
                     } else {
                         queue.remove(waiter)
@@ -97,6 +98,7 @@ internal class PixelBudget(total: Int) {
             if (used + head.units > total) return
             queue.removeFirst()
             used += head.units
+            head.admitted = true
             head.granted.complete(Unit)
         }
     }
