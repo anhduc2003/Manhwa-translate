@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.system.Os
 import androidx.core.content.FileProvider
 import com.manhwatranslate.core.export.ChapterIdentity
 import com.manhwatranslate.core.export.ChapterZipStream
@@ -27,7 +28,7 @@ import java.util.UUID
 /** A translated page waiting in the chapter draft, already encoded as the bridge's JPEG. */
 data class DraftPage(val index: Int, val file: File)
 
-/** Pages copied out of the live draft, plus how many copies failed and where they live. */
+/** Pages linked out of the live draft, plus how many links failed and where they live. */
 data class DraftSnapshot(
     val pages: List<DraftPage>,
     val failed: Int,
@@ -43,7 +44,6 @@ class ChapterDraftStore(context: Context) {
     data class DraftSession(val id: Int, val directory: File)
 
     private val root = File(context.cacheDir, "chapter-draft")
-    private val cleanup = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var sessionId = 0
     private var sessionDir = File(root, "0").apply { mkdirs() }
 
@@ -96,29 +96,47 @@ class ChapterDraftStore(context: Context) {
     }
 
     /**
-     * Hands the current session to an export by renaming its directory. Rename is O(1), so a
-     * 100 MB chapter does not spend seconds copying while holding the store lock. A new empty
-     * session is ready for pages that arrive after the snapshot.
+     * Hard-links the live pages into an export directory. A link is O(1) per page and keeps
+     * the bytes alive independently of the live draft, so a failed export can be retried and
+     * the reader keeps a usable draft after a successful one. Filesystems without hard links
+     * fall back to a copy.
      */
     @Synchronized
     fun snapshot(): DraftSnapshot {
         val current = pages()
         if (current.isEmpty()) return DraftSnapshot(emptyList(), 0, null)
-        val dir = File(root.parentFile, "chapter-export-${UUID.randomUUID()}")
-        if (!sessionDir.renameTo(dir)) {
-            return DraftSnapshot(emptyList(), current.size, null)
+        val dir = File(root.parentFile, "chapter-export-${UUID.randomUUID()}").apply { mkdirs() }
+        var failed = 0
+        val linked = current.mapNotNull { page ->
+            val target = File(dir, page.file.name)
+            val ok = runCatching {
+                Os.link(page.file.absolutePath, target.absolutePath)
+            }.isSuccess || runCatching {
+                page.file.copyTo(target, overwrite = true)
+                true
+            }.getOrDefault(false)
+            if (ok) DraftPage(page.index, target) else {
+                failed++
+                null
+            }
         }
-        sessionId++
-        sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
-        return DraftSnapshot(
-            pages = current.map { DraftPage(it.index, File(dir, it.file.name)) },
-            failed = 0,
-            directory = dir,
-        )
+        if (linked.isEmpty()) {
+            dir.deleteRecursively()
+            return DraftSnapshot(emptyList(), failed, null)
+        }
+        return DraftSnapshot(pages = linked, failed = failed, directory = dir)
     }
 
     fun discard(snapshot: DraftSnapshot) {
         snapshot.directory?.let { dir -> cleanup.execute { dir.deleteRecursively() } }
+    }
+
+    private companion object {
+        /** One daemon cleanup thread for every reader, instead of one leaked thread per store. */
+        val cleanup: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "chapter-draft-cleanup").apply { isDaemon = true }
+            }
     }
 }
 

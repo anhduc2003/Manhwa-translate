@@ -275,7 +275,7 @@ class WebReaderViewModel(
         viewModelScope.launch {
             var snapshot: DraftSnapshot? = null
             try {
-                // Copying a 100 MB chapter out of the live draft belongs on IO, not the main
+                // Building the export's hard-linked snapshot belongs on IO, not on the main
                 // thread that delivered the export tap.
                 snapshot = withContext(Dispatchers.IO) { draftStore.snapshot() }
                 val prepared = snapshot
