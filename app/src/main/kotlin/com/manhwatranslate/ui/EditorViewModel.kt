@@ -2299,7 +2299,7 @@ class EditorViewModel(
                 if (needsCleaned) savedCleanedRevision = revisionToSave
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 _state.value = _state.value.copy(
                     message = "Không lưu được dự án: ${error.message}",
                 )
