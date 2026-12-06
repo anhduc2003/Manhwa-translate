@@ -2226,7 +2226,9 @@ class EditorViewModel(
                 label = label,
             ),
         )
-        renderAndPersist(after, label = label)
+        // Geometry and text changes never touch the cleaned artwork, so the page can move
+        // without re-encoding a full-page PNG or flashing a blocking busy chip.
+        renderAndPersist(after, label = label, showBusy = false, writeCleaned = false)
     }
 
     private fun isSelectedLocked(page: SavedPage, regionId: Int): Boolean {
@@ -2246,23 +2248,25 @@ class EditorViewModel(
         return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
     }
 
-    private fun renderAndPersist(page: SavedPage, label: String) {
+    private fun renderAndPersist(
+        page: SavedPage,
+        label: String,
+        showBusy: Boolean = true,
+        writeCleaned: Boolean = true,
+    ) {
         val cleanedImage = cleaned ?: return
         _state.value = _state.value.copy(
             page = page,
             canUndo = history.canUndo,
             canRedo = history.canRedo,
-            busy = true,
-            busyLabel = label,
+            busy = _state.value.busy || showBusy,
+            busyLabel = if (showBusy) label else _state.value.busyLabel,
         )
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { composeResult(page, cleanedImage) }
             val composedImage = result.image
             composed = composedImage
-            withContext(Dispatchers.IO) {
-                container.projectStore.updatePage(page, cleanedImage, preview = composedImage)
-            }
             val display = when {
                 _state.value.showOriginal -> sourceImage(page)?.toImageBitmap()
                 _state.value.peekCleanedOnly -> cleanedImage.toImageBitmap()
@@ -2278,6 +2282,20 @@ class EditorViewModel(
                 canUndo = history.canUndo,
                 canRedo = history.canRedo,
             )
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    container.projectStore.updatePage(
+                        page = page,
+                        cleaned = cleanedImage,
+                        preview = composedImage,
+                        writeCleaned = writeCleaned,
+                    )
+                }
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    message = "Không lưu được dự án: ${error.message}",
+                )
+            }
         }
     }
 
