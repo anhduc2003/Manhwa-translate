@@ -3,8 +3,6 @@ package com.manhwatranslate.ui
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipboardManager
-import android.content.ComponentCallbacks2
-import android.content.res.Configuration
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -215,23 +213,6 @@ fun WebReaderScreen(
         viewModel.onApplyFailed = { index ->
             webView?.evaluateJavascript("window.__mtFail && window.__mtFail($index)", null)
         }
-    }
-
-    DisposableEffect(context.applicationContext) {
-        val callbacks = object : ComponentCallbacks2 {
-            override fun onConfigurationChanged(newConfig: Configuration) = Unit
-            override fun onLowMemory() = viewModel.bridge.onSystemTrim()
-            override fun onTrimMemory(level: Int) {
-                when (level) {
-                    ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
-                    ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
-                    -> viewModel.bridge.onSystemTrim()
-                }
-            }
-        }
-        val application = context.applicationContext
-        application.registerComponentCallbacks(callbacks)
-        onDispose { application.unregisterComponentCallbacks(callbacks) }
     }
 
     LaunchedEffect(state.message) {
