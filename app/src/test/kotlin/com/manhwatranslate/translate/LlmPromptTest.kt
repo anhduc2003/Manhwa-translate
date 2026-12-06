@@ -4,6 +4,7 @@ import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.TranslationContext
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -47,6 +48,24 @@ class LlmPromptTest {
         )
         assertFalse(user.contains("BỐI CẢNH TRANG"))
         assertTrue(user.contains("toàn bộ thoại của trang"))
+    }
+
+    @Test
+    fun `ordinary think blocks are stripped before parsing`() {
+        assertEquals(
+            listOf("Xin chào"),
+            LlmPrompt.parse("<think>internal reasoning</think>\nXin chào", 1),
+        )
+    }
+
+    @Test
+    fun `hybrid rewriting uses the compact prompt for the small local context`() {
+        val prompt = LlmPrompt.hybridPolishSystem(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+        )
+        assertFalse(prompt.contains("TRƯỚC KHI DỊCH"))
+        assertTrue(prompt.contains("tôi–cậu"))
     }
 
     @Test

@@ -117,7 +117,9 @@ internal object LlmPrompt {
         target: TranslationLanguage,
         tuning: TranslationTuning,
     ): String {
-        val base = system(target, tuning)
+        // Hybrid rewriting runs on the same small local GGUF context as normal batch
+        // translation, so it gets the compact rules rather than the full cloud prompt.
+        val base = system(target, tuning, compact = true)
         return """
             $base
             Lưu ý biên tập: đầu vào có dạng [[n]] Câu gốc => Bản nháp (hoặc kèm câu gốc + bản nháp). Dựa vào cả hai để viết lại câu thoại ${target.label} tự nhiên nhất, KHÔNG lặp lại câu gốc hay dấu =>. Chỉ xuất dòng kết quả [[n]].
@@ -165,7 +167,7 @@ internal object LlmPrompt {
 
     fun parse(raw: String, expected: Int): List<String> {
         val cleaned = raw
-            .replace(Regex("""(?is)<​think>.*?<​/think>"""), "")
+            .replace(Regex("""(?is)<think>.*?</think>"""), "")
             .trim()
         BatchFormatter.parse(cleaned, expected)?.let { return it }
         BatchFormatter.parseLenient(cleaned, expected)?.let { return it }

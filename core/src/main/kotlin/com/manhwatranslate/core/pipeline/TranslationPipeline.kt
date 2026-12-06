@@ -223,8 +223,8 @@ class TranslationPipeline(
         options: PipelineOptions,
         onTranslating: suspend () -> Unit = {},
         onDetected: (List<TextRegion>) -> Unit = {},
-        onProgress: (PipelineProgress) -> Unit = {},
         translationContext: TranslationContext? = null,
+        onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         pageScript = null
         val bands = planBands(page, options)
