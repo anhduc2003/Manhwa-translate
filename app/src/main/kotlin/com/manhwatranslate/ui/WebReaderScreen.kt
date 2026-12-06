@@ -179,6 +179,9 @@ fun WebReaderScreen(
     var pageLoaded by remember { mutableStateOf(false) }
     var lastPageUrl by remember { mutableStateOf("") }
     var pageLoadTick by remember { mutableIntStateOf(0) }
+    // Advances when the document changes, so an apply retry from an old chapter cannot land on
+    // an image at the same index in the next one.
+    val documentGeneration = remember { mutableIntStateOf(0) }
     // A manual clear stops the automatic pass for this page; the next load or press starts it again.
     var autoPaused by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -207,12 +210,16 @@ fun WebReaderScreen(
         viewModel.onApplyImage = { index, url ->
             val view = webView
             if (view != null) {
+                val generation = documentGeneration.intValue
                 val script = "window.__mtApply && window.__mtApply($index, ${JSONObject.quote(url)})"
                 fun apply(attempt: Int) {
+                    if (webView !== view || documentGeneration.intValue != generation) return
                     view.evaluateJavascript(script) { result ->
                         // The image node can be re-created by a lazy loader just as the result
                         // lands. Retry briefly instead of waiting for the next whole-page scan.
-                        if (result == "false" && attempt < 4 && webView === view) {
+                        if (result == "false" && attempt < 4 &&
+                            webView === view && documentGeneration.intValue == generation
+                        ) {
                             view.postDelayed({ apply(attempt + 1) }, 250L)
                         }
                     }
@@ -612,6 +619,7 @@ fun WebReaderScreen(
                             }
 
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                                documentGeneration.intValue++
                                 pageLoaded = false
                                 lastPageUrl = url.orEmpty()
                                 addressBar = url.orEmpty()
@@ -635,6 +643,7 @@ fun WebReaderScreen(
                                 super.doUpdateVisitedHistory(view, url, isReload)
                                 val nextUrl = url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: return
                                 if (!isReload && pageLoaded && nextUrl != lastPageUrl) {
+                                    documentGeneration.intValue++
                                     lastPageUrl = nextUrl
                                     addressBar = nextUrl
                                     viewModel.onUrlChanged(nextUrl)

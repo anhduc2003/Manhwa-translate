@@ -584,9 +584,15 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             // site's own image back and let the next press try again.
             img.addEventListener('error', function () {
               revealed = true;
-              if (img.__mtOriginal) img.src = img.__mtOriginal;
+              if (img.__mtOriginal) {
+                img.src = img.__mtOriginal;
+                // The bytes are gone or the local request failed. Forget the mapping so the
+                // reapply observer cannot swap the same broken URL in a loop.
+                if (window.__mtDoneSrc) delete window.__mtDoneSrc[img.__mtOriginal];
+              }
               img.__mtTranslated = false;
               img.__mtQueued = false;
+              img.__mtKeep = null;
               img.__mtFails = (img.__mtFails || 0) + 1;
               img.style.opacity = '1';
             }, { once: true });
@@ -650,6 +656,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (!img.isConnected) continue;
+              if ((img.__mtFails || 0) >= MT_MAX_ATTEMPTS) continue;
               var original = img.__mtOriginal || mtBestSrc(img);
               if (!original) continue;
               var translated = window.__mtDoneSrc[original];
