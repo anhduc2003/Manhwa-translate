@@ -14,6 +14,10 @@ import kotlinx.coroutines.sync.withLock
  * page ran out of memory, and the pages behind that one then run one at a time until the pages
  * already running hand their memory back.
  */
+internal class BudgetTooSmallException(val available: Int) : RuntimeException(
+    "page reservation no longer fits the $available MB budget",
+)
+
 internal class PixelBudget(total: Int) {
 
     private class Waiter(val units: Int) {
@@ -43,6 +47,8 @@ internal class PixelBudget(total: Int) {
         }
         try {
             waiter.granted.await()
+        } catch (error: BudgetTooSmallException) {
+            throw error
         } catch (error: CancellationException) {
             withContext(NonCancellable) {
                 mutex.withLock {
@@ -73,12 +79,9 @@ internal class PixelBudget(total: Int) {
      */
     suspend fun resize(total: Int) {
         mutex.withLock {
-            // A waiter already holds a full reservation in the queue. Shrinking below it would
-            // leave that page permanently unable to fit while smaller pages behind it wait too.
-            // Keep enough room for queued reservations; the smaller total applies to new pages
-            // as soon as the queue drains.
-            val queuedFloor = queue.maxOfOrNull { it.units } ?: 0
-            this.total = maxOf(total, queuedFloor).coerceAtLeast(1)
+            this.total = total.coerceAtLeast(1)
+            // A queued reservation that no longer fits is rejected so its page can be replanned
+            // at the smaller size instead of waiting forever or running past the new limit.
             admitWaiting()
         }
     }
@@ -86,6 +89,11 @@ internal class PixelBudget(total: Int) {
     private fun admitWaiting() {
         while (true) {
             val head = queue.firstOrNull() ?: return
+            if (head.units > total) {
+                queue.removeFirst()
+                head.granted.completeExceptionally(BudgetTooSmallException(total))
+                continue
+            }
             if (used + head.units > total) return
             queue.removeFirst()
             used += head.units

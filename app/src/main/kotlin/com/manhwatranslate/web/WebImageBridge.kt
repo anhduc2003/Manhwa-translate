@@ -246,8 +246,11 @@ class WebImageBridge(
         generation: Long,
         isScriptLeader: Boolean = false,
         scriptGate: CompletableDeferred<Unit>? = null,
+        budgetOverrideMb: Int? = null,
+        allowBudgetRetry: Boolean = true,
     ) {
         scope.launch(Dispatchers.Default) {
+            var retryBudgetMb: Int? = null
             try {
                 if (sessionGeneration.get() != generation) return@launch
                 val policy = policyProvider()
@@ -259,7 +262,10 @@ class WebImageBridge(
                     val fetched = download(image.src, policy)
                     if (sessionGeneration.get() != generation) return@withPermit
                     val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
-                    val pageBudgetMb = PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes)
+                    val pageBudgetMb = minOf(
+                        PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes),
+                        budgetOverrideMb ?: Int.MAX_VALUE,
+                    ).coerceAtLeast(1)
                     val speed = settingsProvider().translationSpeed
                     // A page that needs row-band decoding is sharper at the full cap, but that
                     // also means more OCR and erase work. Balanced and fast stay close to the
@@ -415,6 +421,16 @@ class WebImageBridge(
                 }
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: BudgetTooSmallException) {
+                if (sessionGeneration.get() != generation) return@launch
+                if (allowBudgetRetry) {
+                    // The shared budget shrank beneath this page's reservation. Plan it again
+                    // against the new total instead of running past the limit or waiting forever.
+                    retryBudgetMb = error.available
+                } else {
+                    reports[image.index] = "không đủ bộ nhớ cho ảnh"
+                    onFailed(image.index, "Không đủ bộ nhớ cho ảnh")
+                }
             } catch (error: OutOfMemoryError) {
                 if (sessionGeneration.get() != generation) return@launch
                 // The rest of the chapter runs under the smaller budget the reader's memory
@@ -436,7 +452,17 @@ class WebImageBridge(
                 reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
                 onFailed(image.index, reason)
             } finally {
-                if (sessionGeneration.get() == generation) {
+                val retry = retryBudgetMb
+                if (retry != null && sessionGeneration.get() == generation) {
+                    queue(
+                        image = image,
+                        generation = generation,
+                        isScriptLeader = isScriptLeader,
+                        scriptGate = scriptGate,
+                        budgetOverrideMb = retry,
+                        allowBudgetRetry = false,
+                    )
+                } else if (sessionGeneration.get() == generation) {
                     val done = completed.incrementAndGet()
                     onProgress(done, pending.get())
                     if (done >= pending.get()) onFinished(report())
