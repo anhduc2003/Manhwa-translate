@@ -8,7 +8,6 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
-import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.pipeline.AreaReading
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
@@ -19,6 +18,7 @@ import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
+import com.manhwatranslate.core.web.WebPipelineProfile
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.render.AndroidTextMeasurer
 
@@ -89,23 +89,22 @@ class TranslationEngine(
     }
 
     /**
+     * Starts whatever the page would load lazily before the first pixel arrives: the optional
+     * graphs a cold start has to fetch, and whatever native state the recognizer opens on its
+     * first tile. Safe to call as soon as the reader opens so the first strip does not pay for it.
+     */
+    fun prepare(settings: AppSettings) {
+        prepareModels(settings)
+        runCatching { recognizerResolver(settings).warmUp() }
+    }
+
+    /**
      * Fast webtoon profile for WebReader: preserves full bubble erasing, SFX filtering and layout,
      * while skipping expensive triple-angle OCR rotations and duplicate full-page ONNX heatmap
      * scanning unless the user explicitly requested maximum quality preset.
      */
-    fun webOptions(settings: AppSettings, pageHeight: Int): PipelineOptions {
-        val base = settings.toPipelineOptions()
-        if (settings.translationSpeed == TranslationSpeedPreset.QUALITY) {
-            return base.copy(maxTileHeight = tileHeightFor(pageHeight))
-        }
-        return base.copy(
-            rotationAngles = emptyList(),
-            detectMissedText = settings.translationSpeed != TranslationSpeedPreset.FAST,
-            maxBandHeight = 4800,
-            maxTileHeight = tileHeightFor(pageHeight),
-            tileOverlap = 80,
-        )
-    }
+    fun webOptions(settings: AppSettings, pageHeight: Int): PipelineOptions =
+        WebPipelineProfile.options(settings.toPipelineOptions(), settings.translationSpeed, pageHeight)
 
     /**
      * Re-translates a finished page with the backend the user picked and draws it back over the

@@ -35,6 +35,7 @@ class WebAutoToolsTest {
         assertEquals(6, policy.maxConcurrentDownloads)
         assertEquals(8_500_000, policy.maxPagePixels)
         assertEquals(192, policy.pixelBudgetUnits)
+        assertEquals(92, policy.jpegQuality)
         assertEquals(3, policy.retryAttempts.size)
 
         val domConfig = policy.toDomConfigJson()
@@ -64,7 +65,7 @@ class WebAutoToolsTest {
         )
         assertTrue(stressed.maxPagePixels <= 6_000_000)
         assertEquals(96, stressed.pixelBudgetUnits)
-        assertEquals(82, stressed.jpegQuality)
+        assertEquals(88, stressed.jpegQuality)
         assertEquals(3, stressed.maxConcurrentDownloads)
 
         val paused = WebAutoTools.buildPolicy(autoTranslateEnabled = false)

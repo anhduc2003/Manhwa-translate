@@ -42,6 +42,12 @@ class MlKitTextRecognizer : TileRecognizer {
         TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     }
 
+    override fun warmUp() {
+        // Touching the lazy clients loads ML Kit's native library and each script's model before
+        // the first strip needs them. A failure here is not fatal: recognize() will try again.
+        runCatching { listOf(latin, korean, chinese, japanese) }
+    }
+
     override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
         val scale = recognizeScale(tile.image.width, tile.image.height)
         val bitmap = tile.image.toBitmap().let { original ->

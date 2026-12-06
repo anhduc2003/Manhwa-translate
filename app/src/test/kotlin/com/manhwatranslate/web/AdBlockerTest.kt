@@ -71,6 +71,21 @@ class AdBlockerTest {
     }
 
     @Test
+    fun `the bridge picks the sharpest lazy source instead of the first URL`() {
+        val bridge = AdBlocker { null }.imageBridgeScript
+        assertFalse(
+            bridge.contains("srcset.split(',')[0]"),
+            "the first srcset entry is usually the smallest and made pages soft",
+        )
+        assertTrue(bridge.contains("mtParseSrcset"), "srcset descriptors must be parsed")
+        assertTrue(bridge.contains("mtPickSource"), "lazy/data-src/srcset candidates must be compared")
+        assertTrue(bridge.contains("data-srcset"), "the lazy srcset must be considered")
+        assertTrue(bridge.contains("devicePixelRatio"), "the picker should know how wide the column is")
+        assertTrue(bridge.contains("__mtPictureSources"), "<picture> sources must be released on swap")
+        assertTrue(bridge.contains("mtReleasePicture"), "<picture> sources must be restored on reset")
+    }
+
+    @Test
     fun `reader scripts do not discard wide first pages or scrolled containers`() {
         val cleaner = AdBlocker { null }.pageScript
         val bridge = AdBlocker { null }.imageBridgeScript

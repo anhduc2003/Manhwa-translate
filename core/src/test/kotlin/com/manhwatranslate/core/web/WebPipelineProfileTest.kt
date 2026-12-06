@@ -1,0 +1,47 @@
+package com.manhwatranslate.core.web
+
+import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.pipeline.PipelineOptions
+import com.manhwatranslate.core.scan.ImageTiler
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class WebPipelineProfileTest {
+
+    private val base = PipelineOptions(
+        rotationAngles = listOf(-20f, 20f),
+        detectMissedText = true,
+        maxBandHeight = 6000,
+        maxTileHeight = ImageTiler.DEFAULT_MAX_TILE_HEIGHT,
+        tileOverlap = ImageTiler.DEFAULT_OVERLAP,
+    )
+
+    @Test
+    fun `fast and balanced web profiles skip the detector and tilted OCR passes`() {
+        listOf(TranslationSpeedPreset.FAST, TranslationSpeedPreset.BALANCED).forEach { speed ->
+            val options = WebPipelineProfile.options(base, speed, pageHeight = 12000)
+            assertTrue(options.rotationAngles.isEmpty(), "tilted passes still run at $speed")
+            assertFalse(options.detectMissedText, "the full-page detector still runs at $speed")
+            assertEquals(4800, options.maxBandHeight)
+            assertEquals(80, options.tileOverlap)
+        }
+    }
+
+    @Test
+    fun `quality keeps the detector, the tilted passes and the page's own banding`() {
+        val options = WebPipelineProfile.options(base, TranslationSpeedPreset.QUALITY, pageHeight = 12000)
+        assertEquals(listOf(-20f, 20f), options.rotationAngles)
+        assertTrue(options.detectMissedText)
+        assertEquals(6000, options.maxBandHeight)
+        assertEquals(ImageTiler.DEFAULT_OVERLAP, options.tileOverlap)
+    }
+
+    @Test
+    fun `tiles never exceed what the OCR engines handle and never go below a readable strip`() {
+        assertEquals(1800, WebPipelineProfile.tileHeightFor(20000))
+        assertEquals(1800, WebPipelineProfile.tileHeightFor(6000))
+        assertEquals(600, WebPipelineProfile.tileHeightFor(100))
+    }
+}

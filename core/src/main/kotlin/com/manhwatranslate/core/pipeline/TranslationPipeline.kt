@@ -61,6 +61,12 @@ import kotlinx.coroutines.sync.withPermit
 /** OCR backend operating on one tile of the page. */
 interface TileRecognizer {
     suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion>
+
+    /**
+     * Opens whatever the recognizer loads lazily so the first tile does not pay for it. Called on
+     * a worker thread when the reader opens; a recognizer with nothing to warm keeps the default.
+     */
+    fun warmUp() {}
 }
 
 /** One area read again by [TranslationPipeline.readArea]; translation ids follow the region order. */
