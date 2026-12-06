@@ -28,6 +28,25 @@ class ImageStore(private val context: Context) {
         decodeScaled(uri, maxPixels)
     }
 
+    /** Decodes an image already in memory (for example a page received from the web reader). */
+    fun decodeBytes(bytes: ByteArray, maxPixels: Int = DEFAULT_MAX_PIXELS): ArgbImage {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth > 0 && bounds.outHeight > 0 &&
+            bounds.outWidth.toLong() * bounds.outHeight.toLong() / (sample.toLong() * sample) > maxPixels
+        ) {
+            sample *= 2
+        }
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: throw IOException("Không đọc được ảnh")
+        return decodeBitmapToArgb(bitmap)
+    }
+
     fun decodeFile(file: File, maxPixels: Int = DEFAULT_MAX_PIXELS): ArgbImage {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)

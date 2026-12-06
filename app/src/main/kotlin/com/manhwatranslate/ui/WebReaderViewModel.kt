@@ -1,22 +1,36 @@
 package com.manhwatranslate.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.manhwatranslate.core.export.ChapterNaming
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoSkillSummary
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
+import com.manhwatranslate.export.ChapterExportOptions
+import com.manhwatranslate.export.ChapterDraftStore
+import com.manhwatranslate.export.DraftSnapshot
+import com.manhwatranslate.export.ChapterZipExporter
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.WebImageBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 data class WebReaderUiState(
     val url: String = "",
@@ -37,6 +51,10 @@ data class WebReaderUiState(
     val elapsedSeconds: Int = 0,
     val timing: String = "",
     val details: List<String> = emptyList(),
+    val pageTitle: String = "",
+    val draftPageCount: Int = 0,
+    val exportReady: Boolean = false,
+    val exporting: Boolean = false,
     val message: String? = null,
     val clearSignal: Int = 0,
     val enabledAutoSkills: Set<WebAutoSkill> = WebAutoSkill.entries.toSet(),
@@ -45,6 +63,11 @@ data class WebReaderUiState(
     val autoPolicy: WebAutoExecutionPolicy = WebAutoTools.buildPolicy(),
     val skillSummaries: List<WebAutoSkillSummary> = WebAutoTools.summarizeSkills(autoPolicy),
 )
+
+sealed interface WebReaderEvent {
+    data class Share(val intent: Intent) : WebReaderEvent
+    data class OpenEditor(val pageId: String) : WebReaderEvent
+}
 
 class WebReaderViewModel(
     application: Application,
@@ -55,6 +78,18 @@ class WebReaderViewModel(
 
     private val _state = MutableStateFlow(WebReaderUiState())
     val state: StateFlow<WebReaderUiState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<WebReaderEvent>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
+
+    private val draftStore = ChapterDraftStore(application)
+    private val draftJobs = ArrayList<Job>()
+    private val draftWriteFailures = AtomicInteger(0)
+    private val draftGeneration = AtomicInteger(0)
+    private val draftLock = Any()
+    private val exporter by lazy {
+        ChapterZipExporter(application, container.imageStore, container.projectStore)
+    }
 
     private var settings: AppSettings = AppSettings()
 
@@ -73,6 +108,26 @@ class WebReaderViewModel(
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
         onTranslated = { index, token ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
+            val bytes = this@WebReaderViewModel.bridge.serve(token)
+            if (bytes != null) {
+                val generation = draftGeneration.get()
+                val session = draftStore.session()
+                synchronized(draftLock) {
+                    draftJobs += viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { draftStore.savePage(index, bytes, session) }.onFailure { error ->
+                            if (error is CancellationException) return@onFailure
+                            if (draftGeneration.get() != generation) return@onFailure
+                            draftWriteFailures.incrementAndGet()
+                            _state.update { current ->
+                                current.copy(
+                                    message = "Không lưu được trang ${index + 1} để xuất ZIP: " +
+                                        (error.message ?: error.javaClass.simpleName),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             onApplyImage?.invoke(index, url)
         },
         onFailed = { index, reason ->
@@ -98,19 +153,32 @@ class WebReaderViewModel(
             }
         },
         onFinished = { report ->
-            _state.update { current ->
-                val base = if (current.failedCount > 0) {
-                    "Đã dịch ${current.translatedCount} ảnh trong ${report.seconds}s, " +
-                        "${current.failedCount} ảnh lỗi"
-                } else {
-                    "Đã dịch xong ${current.translatedCount} ảnh trong ${report.seconds}s"
+            val jobs = synchronized(draftLock) { draftJobs.toList() }
+            viewModelScope.launch {
+                jobs.joinAll()
+                val pages = draftStore.pages().size
+                val draftFailures = draftWriteFailures.get()
+                _state.update { current ->
+                    val base = if (current.failedCount > 0) {
+                        "Đã dịch ${current.translatedCount} ảnh trong ${report.seconds}s, " +
+                            "${current.failedCount} ảnh lỗi"
+                    } else {
+                        "Đã dịch xong ${current.translatedCount} ảnh trong ${report.seconds}s"
+                    }
+                    current.copy(
+                        elapsedSeconds = report.seconds,
+                        timing = report.summary,
+                        details = report.details,
+                        draftPageCount = pages,
+                        exportReady = pages > 0,
+                        message = buildString {
+                            append(base)
+                            if (pages > 0) append(" · sẵn sàng xuất ZIP")
+                            if (draftFailures > 0) append(" · $draftFailures trang không lưu được")
+                            if (report.warnings.isNotBlank()) append(" — ").append(report.warnings)
+                        },
+                    )
                 }
-                current.copy(
-                    elapsedSeconds = report.seconds,
-                    timing = report.summary,
-                    details = report.details,
-                    message = if (report.warnings.isBlank()) base else "$base — ${report.warnings}",
-                )
             }
         },
     )
@@ -152,6 +220,13 @@ class WebReaderViewModel(
 
     fun onLoadStarted() {
         bridge.clear()
+        draftStore.reset()
+        draftWriteFailures.set(0)
+        draftGeneration.incrementAndGet()
+        synchronized(draftLock) {
+            draftJobs.forEach { it.cancel() }
+            draftJobs.clear()
+        }
         _state.update { current ->
             rebuildPolicy(
                 current.copy(
@@ -163,6 +238,10 @@ class WebReaderViewModel(
                     elapsedSeconds = 0,
                     timing = "",
                     details = emptyList(),
+                    pageTitle = "",
+                    draftPageCount = 0,
+                    exportReady = false,
+                    exporting = false,
                     memoryPressureActive = false,
                     rateLimitShieldActive = false,
                 ),
@@ -180,6 +259,81 @@ class WebReaderViewModel(
 
     fun onPageUrl(url: String) {
         bridge.setPageUrl(url)
+    }
+
+    fun onPageTitle(title: String) {
+        _state.value = _state.value.copy(pageTitle = title)
+    }
+
+    /** The identity the export sheet starts with; the user can edit every field before writing. */
+    fun suggestedIdentity(): com.manhwatranslate.core.export.ChapterIdentity =
+        ChapterNaming.from(_state.value.url, _state.value.pageTitle)
+
+    fun exportChapter(options: ChapterExportOptions) {
+        if (_state.value.exporting) return
+        _state.value = _state.value.copy(exporting = true, message = "Đang chuẩn bị ZIP…")
+        viewModelScope.launch {
+            var snapshot: DraftSnapshot? = null
+            try {
+                // Building the export's hard-linked snapshot belongs on IO, not on the main
+                // thread that delivered the export tap.
+                snapshot = withContext(Dispatchers.IO) { draftStore.snapshot() }
+                val prepared = snapshot
+                if (prepared.pages.isEmpty()) {
+                    _state.value = _state.value.copy(
+                        exporting = false,
+                        message = if (prepared.failed > 0) {
+                            "Không sao chép được trang nào để xuất ZIP"
+                        } else {
+                            "Chưa có trang dịch nào để xuất ZIP"
+                        },
+                    )
+                    return@launch
+                }
+                _state.value = _state.value.copy(message = "Đang xuất ZIP…")
+                val result = exporter.export(
+                    pages = prepared.pages,
+                    options = options.copy(saveProject = options.saveProject || options.openInEditor),
+                    settings = settings,
+                )
+                val suffix = buildString {
+                    val skipped = result.skipped + prepared.failed
+                    if (skipped > 0) append(", bỏ qua $skipped trang lỗi")
+                }
+                val projectNote = when {
+                    result.projectSaved > 0 && result.projectFailed == 0 ->
+                        ", đã lưu ${result.projectSaved} trang vào dự án"
+                    result.projectSaved > 0 ->
+                        ", đã lưu ${result.projectSaved} trang dự án, ${result.projectFailed} trang lỗi dự án"
+                    result.projectError != null ->
+                        ", không lưu được dự án: ${result.projectError}"
+                    else -> ""
+                }
+                _state.value = _state.value.copy(
+                    exporting = false,
+                    message = "Đã xuất ${result.pageCount} trang: ${result.file.name}$suffix$projectNote",
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, result.uri)
+                    clipData = ClipData.newRawUri("chapter", result.uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                _events.emit(WebReaderEvent.Share(intent))
+                if (options.openInEditor) {
+                    result.firstProjectPageId?.let { _events.emit(WebReaderEvent.OpenEditor(it)) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    exporting = false,
+                    message = "Không xuất được ZIP: ${error.message}",
+                )
+            } finally {
+                snapshot?.let { draftStore.discard(it) }
+            }
+        }
     }
 
     /**
@@ -213,6 +367,13 @@ class WebReaderViewModel(
 
     fun clearTranslatedPages() {
         bridge.clear()
+        draftStore.reset()
+        draftWriteFailures.set(0)
+        draftGeneration.incrementAndGet()
+        synchronized(draftLock) {
+            draftJobs.forEach { it.cancel() }
+            draftJobs.clear()
+        }
         _state.value = _state.value.copy(
             translatedCount = 0,
             totalImages = 0,
@@ -220,6 +381,9 @@ class WebReaderViewModel(
             elapsedSeconds = 0,
             timing = "",
             details = emptyList(),
+            draftPageCount = 0,
+            exportReady = false,
+            exporting = false,
             translating = false,
             clearSignal = _state.value.clearSignal + 1,
         )

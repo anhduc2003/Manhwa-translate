@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
@@ -165,6 +166,7 @@ import androidx.compose.ui.unit.sp
 fun WebReaderScreen(
     viewModel: WebReaderViewModel,
     onBack: () -> Unit,
+    onOpenEditor: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -183,11 +185,23 @@ fun WebReaderScreen(
     // The sheet answers the everyday toggles; the long list lives one tap away.
     var showAllSettings by remember { mutableStateOf(false) }
     var detailsOpen by remember { mutableStateOf(false) }
+    var exportOpen by remember { mutableStateOf(false) }
     var skillsDialogOpen by remember { mutableStateOf(false) }
     val currentPolicy by rememberUpdatedState(state.autoPolicy)
     // The reading page stays in view: the sheet opens at its half height and expands on a drag,
     // instead of covering the whole chapter the moment it is opened.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is WebReaderEvent.Share -> context.startActivity(
+                    Intent.createChooser(event.intent, "Xuất chương"),
+                )
+                is WebReaderEvent.OpenEditor -> onOpenEditor(event.pageId)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.onApplyImage = { index, url ->
@@ -203,13 +217,20 @@ fun WebReaderScreen(
 
     LaunchedEffect(state.message) {
         state.message?.let { text ->
+            val action = when {
+                state.exportReady && !state.exporting -> "Xuất ZIP"
+                state.details.isNotEmpty() -> "Chi tiết"
+                else -> null
+            }
             val result = snackbar.showSnackbar(
                 message = text,
-                actionLabel = if (state.details.isEmpty()) null else "Chi tiết",
-                withDismissAction = state.details.isEmpty(),
+                actionLabel = action,
+                withDismissAction = action == null,
                 duration = SnackbarDuration.Long,
             )
-            if (result == SnackbarResult.ActionPerformed) detailsOpen = true
+            if (result == SnackbarResult.ActionPerformed) {
+                if (state.exportReady) exportOpen = true else detailsOpen = true
+            }
             viewModel.consumeMessage()
         }
     }
@@ -358,6 +379,19 @@ fun WebReaderScreen(
         )
     }
 
+    if (exportOpen) {
+        ChapterExportDialog(
+            initial = viewModel.suggestedIdentity(),
+            pageCount = state.draftPageCount,
+            exporting = state.exporting,
+            onDismiss = { exportOpen = false },
+            onExport = { options ->
+                viewModel.exportChapter(options)
+                exportOpen = false
+            },
+        )
+    }
+
     BackHandler {
         val view = webView
         if (view != null && view.canGoBack()) view.goBack() else onBack()
@@ -376,6 +410,11 @@ fun WebReaderScreen(
                         if (state.details.isNotEmpty()) {
                             IconButton(onClick = { detailsOpen = true }) {
                                 Icon(Icons.Outlined.Info, contentDescription = "Chi tiết dịch")
+                            }
+                        }
+                        if (state.exportReady) {
+                            IconButton(onClick = { exportOpen = true }, enabled = !state.exporting) {
+                                Icon(Icons.Outlined.Archive, contentDescription = "Xuất chương ZIP")
                             }
                         }
                         IconButton(onClick = { webView?.reload() }) {
@@ -577,6 +616,7 @@ fun WebReaderScreen(
                                 viewModel.onUrlChanged(loadedUrl)
                                 viewModel.onLoadFinished()
                                 viewModel.onPageUrl(loadedUrl)
+                                viewModel.onPageTitle(view.title.orEmpty())
                                 injectReaderScripts(view, loadedUrl, viewModel, blocker, darkPage)
                                 pageLoadTick += 1
                             }
