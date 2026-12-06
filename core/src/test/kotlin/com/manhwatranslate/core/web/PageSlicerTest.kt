@@ -98,6 +98,30 @@ class PageSlicerTest {
     }
 
     @Test
+    fun `cuts score only rows that map inside the allowed range`() {
+        // The feasible first cut is 6000..7000. A white gutter at 5700 is outside it; the old
+        // clamping scored that gutter and then returned 6000, which crosses lettering.
+        val width = 20
+        val height = 13_000
+        val ink = 0xFF202020.toInt()
+        val paper = 0xFFFFFFFF.toInt()
+        val pixels = IntArray(width * height) { paper }
+        for (y in 0 until height) {
+            val gutter = (y in 5650..5750) || (y in 6450..6550)
+            if (gutter) continue
+            for (x in 0 until width) pixels[y * width + x] = ink
+        }
+        val cuts = PageSlicer.cutRows(
+            preview = ArgbImage(width, height, pixels),
+            sourceHeight = height,
+            count = 2,
+            maxSliceHeight = 7000,
+        )
+        assertEquals(1, cuts.size)
+        assertTrue(cuts[0] in 6450..6550, "cut was ${cuts[0]}")
+    }
+
+    @Test
     fun `an impossible slice plan returns no cuts so the caller can fall back`() {
         val preview = ArgbImage.filled(20, 100, 0xFFFFFFFF.toInt())
         assertTrue(

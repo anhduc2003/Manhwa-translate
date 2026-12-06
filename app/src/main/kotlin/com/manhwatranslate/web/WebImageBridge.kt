@@ -110,10 +110,9 @@ class WebImageBridge(
 
         /** A cheap page preview for choosing slice cuts; only the row profile is needed. */
         private const val PREVIEW_PIXELS = 400_000L
-        /** One native-width slice may cost this much of the heap (measured pipeline peak). */
-        private const val SLICE_BYTES_PER_PIXEL = 32L
         /** Stitching the slices needs a native bitmap; a bigger page stays on the downscaled path. */
         private const val MAX_NATIVE_SLICE_PIXELS = 20_000_000L
+        private const val MB = 1024L * 1024L
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -284,10 +283,23 @@ class WebImageBridge(
                     ) {
                         withTimeoutOrNull(2_500L) { scriptGate.await() }
                     }
-                    val slicePixels = (pageBudgetMb.toLong() * 1024L * 1024L / SLICE_BYTES_PER_PIXEL)
-                        .toInt()
-                        .coerceAtMost(MAX_IMAGE_PIXELS)
+                    // The stitched page stays alive while the slices are processed, so it has to
+                    // come out of the same reservation as their working buffers. Without this,
+                    // a four-slice strip could reserve the whole page budget and still allocate
+                    // another native-sized bitmap on top of it.
+                    val stitchMb = ((plan.sourceWidth.toLong() * plan.sourceHeight *
+                        PageMemory.BYTES_PER_PIXEL + MB - 1) / MB).toInt()
+                    val sliceBudgetMb = pageBudgetMb - stitchMb
+                    val slicePixels = if (sliceBudgetMb > 0) {
+                        (sliceBudgetMb.toLong() * MB /
+                            (PageMemory.BYTES_PER_PIXEL * PageMemory.READING_COPIES))
+                            .toInt()
+                            .coerceAtMost(MAX_IMAGE_PIXELS)
+                    } else {
+                        0
+                    }
                     val slices = if (
+                        sliceBudgetMb > 0 &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         speed != TranslationSpeedPreset.FAST &&
                         plan.sourceWidth.toLong() * plan.sourceHeight <= MAX_NATIVE_SLICE_PIXELS
@@ -301,8 +313,10 @@ class WebImageBridge(
                     } else {
                         null
                     }
-                    var readingMb = PageMemory.readingMb(if (slices != null) slicePixels else plan.pixels)
-                    var waitingMb = PageMemory.waitingMb(if (slices != null) slicePixels else plan.pixels)
+                    var readingMb = (PageMemory.readingMb(if (slices != null) slicePixels else plan.pixels) +
+                        if (slices != null) stitchMb else 0).coerceAtMost(pageBudgetMb)
+                    var waitingMb = (PageMemory.waitingMb(if (slices != null) slicePixels else plan.pixels) +
+                        if (slices != null) stitchMb else 0).coerceAtMost(pageBudgetMb)
                     pixelBudget.resize(pageBudgetMb)
                     held = pixelBudget.acquire(readingMb)
                     try {
@@ -314,6 +328,7 @@ class WebImageBridge(
                                 plan = plan,
                                 slices = slices,
                                 slicePixels = slicePixels,
+                                stitchMb = stitchMb,
                                 generation = generation,
                                 policy = policy,
                                 isScriptLeader = isScriptLeader,
@@ -458,6 +473,7 @@ class WebImageBridge(
         plan: ImagePlan,
         slices: Int,
         slicePixels: Int,
+        stitchMb: Int,
         generation: Long,
         policy: WebAutoExecutionPolicy,
         isScriptLeader: Boolean,
@@ -548,7 +564,7 @@ class WebImageBridge(
                 "WebImageBridge",
                 "ảnh $index: ${plan.sourceWidth}x${plan.sourceHeight} native, $slices phần, " +
                     "xử lý ${sumDeviceNanos / 1_000_000}ms, dịch ${sumTranslateNanos / 1_000_000}ms, " +
-                    "ram=${PageMemory.readingMb(slicePixels)}MB/${pixelBudget.capacity()}MB",
+                    "ram=${PageMemory.readingMb(slicePixels) + stitchMb}MB/${pixelBudget.capacity()}MB",
             )
             describeCounts(index, regions, translated, skipped, unerased)
             if (!policy.enableSafeOriginalPreserve || translated > 0) {

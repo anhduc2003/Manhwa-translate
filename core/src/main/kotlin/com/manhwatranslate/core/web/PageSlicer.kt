@@ -87,9 +87,10 @@ object PageSlicer {
             var bestRow = ideal.coerceIn(minCut, maxCut)
             var bestScore = Long.MAX_VALUE
             for (y in from..to) {
-                val sourceRow = (y.toLong() * sourceHeight / preview.height)
-                    .toInt()
-                    .coerceIn(minCut, maxCut)
+                val sourceRow = (y.toLong() * sourceHeight / preview.height).toInt()
+                // A row outside the feasible interval cannot become a cut by clamping: its score
+                // belongs to a different row than the one that would be returned.
+                if (sourceRow < minCut || sourceRow > maxCut) continue
                 val score = rowInk(preview, y)
                 if (score < bestScore) {
                     bestScore = score
