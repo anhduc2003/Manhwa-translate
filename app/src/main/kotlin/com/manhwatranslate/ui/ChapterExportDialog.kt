@@ -126,8 +126,21 @@ fun ChapterExportDialog(
 
                 CheckRow("Kèm metadata.json", includeMetadata) { includeMetadata = it }
                 CheckRow("Kèm README.txt", includeReadme) { includeReadme = it }
-                CheckRow("Lưu các trang thành dự án canvas để sửa trong app", saveProject) { saveProject = it }
-                CheckRow("Mở trang đầu trong Canvas Studio sau khi xuất", openInEditor) { openInEditor = it }
+                CheckRow(
+                    label = "Lưu các trang thành dự án canvas để sửa trong app",
+                    checked = saveProject,
+                ) { checked ->
+                    saveProject = checked
+                    if (!checked) openInEditor = false
+                }
+                CheckRow(
+                    label = "Mở trang đầu trong Canvas Studio sau khi xuất (cần lưu dự án)",
+                    checked = openInEditor,
+                    enabled = saveProject,
+                ) { checked ->
+                    openInEditor = checked
+                    if (checked) saveProject = true
+                }
 
                 TextButton(onClick = { advanced = !advanced }) {
                     Text(if (advanced) "Ẩn tuỳ chọn nâng cao" else "Tuỳ chọn nâng cao")
@@ -176,15 +189,21 @@ fun ChapterExportDialog(
 }
 
 @Composable
-private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun CheckRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
+        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp),
         )
     }

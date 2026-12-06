@@ -2,8 +2,6 @@ package com.manhwatranslate.core.export
 
 import java.io.OutputStream
 import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /** One already-encoded page inside the archive; the caller chooses the extension. */
 data class ChapterZipPage(
@@ -14,7 +12,7 @@ data class ChapterZipPage(
 /**
  * Packs an exported chapter into a ZIP without touching Android bitmaps, so the naming and
  * archive layout can be tested on the JVM. The app layer converts/scales images before calling
- * this writer.
+ * this writer; long exports use [ChapterZipStream] directly to avoid retaining every page.
  */
 object ChapterZipWriter {
 
@@ -27,38 +25,15 @@ object ChapterZipWriter {
         folder: String = "",
         compressionLevel: Int = Deflater.DEFAULT_COMPRESSION,
     ) {
-        val root = ChapterNaming.sanitize(folder).trim('/', ' ')
-        val zip = ZipOutputStream(output)
-        zip.setLevel(compressionLevel.coerceIn(Deflater.NO_COMPRESSION, Deflater.BEST_COMPRESSION))
-        try {
+        ChapterZipStream(output, folder, compressionLevel).use { zip ->
             pages.forEachIndexed { index, page ->
-                val name = pageName(root, page.name, index)
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(page.bytes)
-                zip.closeEntry()
+                zip.addPage(pageName(page.name, index), page.bytes)
             }
-            if (metadataJson != null) {
-                zip.putNextEntry(ZipEntry(entryPath(root, "metadata.json")))
-                zip.write(metadataJson.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-            }
-            if (readme != null) {
-                zip.putNextEntry(ZipEntry(entryPath(root, "README.txt")))
-                zip.write(readme.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-            }
-        } finally {
-            zip.finish()
+            if (metadataJson != null) zip.addText("metadata.json", metadataJson)
+            if (readme != null) zip.addText("README.txt", readme)
         }
     }
 
-    private fun pageName(root: String, raw: String, index: Int): String {
-        val safe = ChapterNaming.sanitize(raw).trim('/', ' ').ifBlank {
-            "%03d.jpg".format(index + 1)
-        }
-        return entryPath(root, safe)
-    }
-
-    private fun entryPath(root: String, name: String): String =
-        if (root.isBlank()) name else "$root/$name"
+    private fun pageName(raw: String, index: Int): String =
+        ChapterNaming.sanitize(raw).trim('/', ' ').ifBlank { "%03d.jpg".format(index + 1) }
 }

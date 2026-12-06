@@ -6,8 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.manhwatranslate.core.export.ChapterIdentity
-import com.manhwatranslate.core.export.ChapterZipPage
-import com.manhwatranslate.core.export.ChapterZipWriter
+import com.manhwatranslate.core.export.ChapterZipStream
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.data.ProjectStore
@@ -68,6 +67,29 @@ class ChapterDraftStore(context: Context) {
     fun clear() {
         root.deleteRecursively()
     }
+
+    /**
+     * Copies the current draft to a session directory that a running export owns. Navigation can
+     * then reset/reuse the live draft without deleting pages the exporter is still reading.
+     */
+    @Synchronized
+    fun snapshot(): List<DraftPage> {
+        val current = pages()
+        if (current.isEmpty()) return emptyList()
+        val dir = File(root.parentFile, "chapter-export-${UUID.randomUUID()}")
+        dir.mkdirs()
+        return current.mapNotNull { page ->
+            val target = File(dir, page.file.name)
+            runCatching {
+                page.file.copyTo(target, overwrite = true)
+                DraftPage(page.index, target)
+            }.getOrNull()
+        }
+    }
+
+    fun discard(pages: List<DraftPage>) {
+        pages.firstOrNull()?.file?.parentFile?.deleteRecursively()
+    }
 }
 
 enum class ChapterImageFormat(
@@ -101,6 +123,9 @@ data class ChapterExportResult(
     val pageCount: Int,
     val skipped: Int,
     val firstProjectPageId: String?,
+    val projectSaved: Int = 0,
+    val projectFailed: Int = 0,
+    val projectError: String? = null,
 )
 
 /**
@@ -125,43 +150,45 @@ class ChapterZipExporter(
             .apply { mkdirs() }
         val zipFile = File(outputRoot, "${identity.fileStem}.zip")
 
-        val archivePages = ArrayList<ChapterZipPage>(pages.size)
         val manifestPages = ArrayList<ManifestPage>(pages.size)
         var skipped = 0
-        pages.forEachIndexed { position, draft ->
-            val encoded = try {
-                encode(draft, position, options)
-            } catch (_: OutOfMemoryError) {
-                null
-            } catch (_: IOException) {
-                null
+        var encodedCount = 0
+        val readmeText = if (options.includeReadme) readme(identity, options) else null
+        try {
+            FileOutputStream(zipFile).use { stream ->
+                ChapterZipStream(stream, options.folder).use { zip ->
+                    pages.forEachIndexed { position, draft ->
+                        val encoded = try {
+                            encode(draft, position, options)
+                        } catch (_: OutOfMemoryError) {
+                            null
+                        } catch (_: IOException) {
+                            null
+                        }
+                        if (encoded == null) {
+                            skipped++
+                        } else {
+                            zip.addPage(encoded.name, encoded.bytes)
+                            manifestPages += encoded.manifest
+                            encodedCount++
+                        }
+                    }
+                    if (encodedCount == 0) throw IOException("Không mã hoá được trang nào")
+                    if (options.includeMetadata) {
+                        zip.addText("metadata.json", metadata(identity, manifestPages, options))
+                    }
+                    if (readmeText != null) zip.addText("README.txt", readmeText)
+                }
             }
-            if (encoded == null) {
-                skipped++
-            } else {
-                archivePages += ChapterZipPage(encoded.name, encoded.bytes)
-                manifestPages += encoded.manifest
-            }
-        }
-        if (archivePages.isEmpty()) throw IOException("Không mã hoá được trang nào")
-
-        val metadata = if (options.includeMetadata) metadata(identity, manifestPages, options) else null
-        val readme = if (options.includeReadme) readme(identity, manifestPages.size, options) else null
-        FileOutputStream(zipFile).use { stream ->
-            ChapterZipWriter.write(
-                output = stream,
-                identity = identity,
-                pages = archivePages,
-                metadataJson = metadata,
-                readme = readme,
-                folder = options.folder,
-            )
+        } catch (error: Throwable) {
+            zipFile.delete()
+            throw error
         }
 
-        val firstProjectPageId = if (options.saveProject) {
-            runCatching { saveProjects(pages, identity, settings) }.getOrNull()
+        val project = if (options.saveProject || options.openInEditor) {
+            saveProjects(pages, identity, settings)
         } else {
-            null
+            ProjectOutcome()
         }
         val uri = FileProvider.getUriForFile(
             context,
@@ -171,9 +198,12 @@ class ChapterZipExporter(
         ChapterExportResult(
             file = zipFile,
             uri = uri,
-            pageCount = archivePages.size,
+            pageCount = encodedCount,
             skipped = skipped,
-            firstProjectPageId = firstProjectPageId,
+            firstProjectPageId = project.firstPageId,
+            projectSaved = project.saved,
+            projectFailed = project.failed,
+            projectError = project.error,
         )
     }
 
@@ -233,29 +263,39 @@ class ChapterZipExporter(
         pages: List<DraftPage>,
         identity: ChapterIdentity,
         settings: AppSettings,
-    ): String? {
+    ): ProjectOutcome {
         val groupId = UUID.randomUUID().toString()
         var first: String? = null
+        var savedCount = 0
+        var failedCount = 0
+        var lastError: String? = null
         pages.forEachIndexed { position, draft ->
-            val bytes = draft.file.readBytes()
-            val image = runCatching { imageStore.decodeBytes(bytes, settings.maxPagePixels) }.getOrNull()
-                ?: return@forEachIndexed
-            val saved = projectStore.save(
-                source = image,
-                cleaned = image,
-                regions = emptyList(),
-                translations = emptyList(),
-                settings = settings,
-                title = identity.displayName,
-                groupId = groupId,
-                pageIndex = position,
-                pageCount = pages.size,
-                durationMs = 0,
-                warnings = emptyList(),
-            )
-            if (first == null) first = saved.id
+            try {
+                val bytes = draft.file.readBytes()
+                val image = imageStore.decodeBytes(bytes, settings.maxPagePixels)
+                val saved = projectStore.save(
+                    source = image,
+                    cleaned = image,
+                    regions = emptyList(),
+                    translations = emptyList(),
+                    settings = settings,
+                    title = identity.displayName,
+                    groupId = groupId,
+                    pageIndex = position,
+                    pageCount = pages.size,
+                    durationMs = 0,
+                    warnings = emptyList(),
+                )
+                savedCount++
+                if (first == null) first = saved.id
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                failedCount++
+                lastError = error.message ?: error.javaClass.simpleName
+            }
         }
-        return first
+        return ProjectOutcome(first, savedCount, failedCount, lastError)
     }
 
     private fun metadata(
@@ -288,24 +328,29 @@ class ChapterZipExporter(
 
     private fun readme(
         identity: ChapterIdentity,
-        pageCount: Int,
         options: ChapterExportOptions,
     ): String = buildString {
         append(identity.displayName).append('\n')
-        append("Số trang: ").append(pageCount).append('\n')
         if (identity.sourceUrl.isNotBlank()) append("Nguồn: ").append(identity.sourceUrl).append('\n')
         append("Định dạng: ").append(options.format.label).append('\n')
         if (options.scalePercent != 100) append("Tỉ lệ: ").append(options.scalePercent).append("%\n")
         append('\n')
         append("Các trang nằm trong thư mục ").append(if (options.folder.isBlank()) "gốc" else options.folder)
             .append(".\n")
-        if (options.saveProject) {
-            append("Các trang cũng đã được lưu vào mục Dự án của ứng dụng Manhwa Translate; ")
-            append("mở một trang để chỉnh bằng bộ 150 công cụ canvas + AI.\n")
+        if (options.saveProject || options.openInEditor) {
+            append("Ứng dụng Manhwa Translate cũng lưu các trang thành dự án canvas để chỉnh bằng bộ 150 công cụ + AI; ")
+            append("nếu lưu dự án thất bại, thông báo trong ứng dụng sẽ ghi rõ.\n")
         } else {
             append("Bật tùy chọn lưu dự án khi xuất để có thể chỉnh lại từng trang trong ứng dụng.\n")
         }
     }
+
+    private data class ProjectOutcome(
+        val firstPageId: String? = null,
+        val saved: Int = 0,
+        val failed: Int = 0,
+        val error: String? = null,
+    )
 
     private data class EncodedPage(
         val name: String,
