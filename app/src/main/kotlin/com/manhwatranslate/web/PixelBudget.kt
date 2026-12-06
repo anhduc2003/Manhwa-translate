@@ -73,7 +73,12 @@ internal class PixelBudget(total: Int) {
      */
     suspend fun resize(total: Int) {
         mutex.withLock {
-            this.total = total.coerceAtLeast(1)
+            // A waiter already holds a full reservation in the queue. Shrinking below it would
+            // leave that page permanently unable to fit while every smaller page behind it waits
+            // too. Keep enough room for queued reservations; the smaller total applies to new
+            // pages as soon as the queue drains.
+            val queuedFloor = queue.maxOfOrNull { it.units } ?: 0
+            this.total = maxOf(total, queuedFloor).coerceAtLeast(1)
             admitWaiting()
         }
     }

@@ -41,6 +41,22 @@ class PageMemoryTest {
     }
 
     @Test
+    fun `a heap that is already busy shrinks the next page instead of overcommitting`() {
+        val policy = PageMemory.budgetMb(WebAutoTools.buildPolicy().pixelBudgetUnits, heap512)
+        assertEquals(policy, PageMemory.liveBudgetMb(policy, heap512, usedBytes = 100 * mb))
+        assertEquals(50, PageMemory.liveBudgetMb(policy, heap512, usedBytes = 360 * mb))
+        assertEquals(
+            PageMemory.MIN_BUDGET_MB,
+            PageMemory.liveBudgetMb(policy, heap512, usedBytes = 500 * mb),
+        )
+        assertEquals(
+            PageMemory.MIN_BUDGET_MB,
+            PageMemory.liveBudgetMb(policy, heap512, usedBytes = 900 * mb),
+        )
+        assertTrue(PageMemory.liveBudgetMb(policy, heap512, usedBytes = 0) <= policy)
+    }
+
+    @Test
     fun `the largest page the reader decodes fits the budget alone and never two at once`() {
         val policy = WebAutoTools.buildPolicy()
         listOf(heap512, heap256).forEach { heap ->
