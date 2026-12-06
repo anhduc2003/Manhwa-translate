@@ -3,6 +3,7 @@ package com.manhwatranslate.web
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.os.Build
 import android.webkit.CookieManager
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.ImagePlan
@@ -13,6 +14,7 @@ import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
+import com.manhwatranslate.core.web.PageSlicer
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
@@ -105,6 +107,12 @@ class WebImageBridge(
         private const val REGION_HARD_TILE_PIXELS = 12_000_000L
         private const val REGION_MIN_TILE_ROWS = 512
         private const val REGION_MAX_TILE_ROWS = 4096
+
+        /** A cheap page preview for choosing slice cuts; only the row profile is needed. */
+        private const val PREVIEW_PIXELS = 400_000L
+        /** Stitching the slices needs a native bitmap; a bigger page stays on the downscaled path. */
+        private const val MAX_NATIVE_SLICE_PIXELS = 20_000_000L
+        private const val MB = 1024L * 1024L
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -275,12 +283,67 @@ class WebImageBridge(
                     ) {
                         withTimeoutOrNull(2_500L) { scriptGate.await() }
                     }
-                    val readingMb = PageMemory.readingMb(plan.pixels)
-                    val waitingMb = PageMemory.waitingMb(plan.pixels)
+                    // The stitched page stays alive while the slices are processed, so it has to
+                    // come out of the same reservation as their working buffers. Without this,
+                    // a four-slice strip could reserve the whole page budget and still allocate
+                    // another native-sized bitmap on top of it.
+                    val stitchMb = ((plan.sourceWidth.toLong() * plan.sourceHeight *
+                        PageMemory.BYTES_PER_PIXEL + MB - 1) / MB).toInt()
+                    val sliceBudgetMb = pageBudgetMb - stitchMb
+                    val slicePixels = if (sliceBudgetMb > 0) {
+                        (sliceBudgetMb.toLong() * MB /
+                            (PageMemory.BYTES_PER_PIXEL * PageMemory.READING_COPIES))
+                            .toInt()
+                            .coerceAtMost(MAX_IMAGE_PIXELS)
+                    } else {
+                        0
+                    }
+                    val slices = if (
+                        sliceBudgetMb > 0 &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        speed != TranslationSpeedPreset.FAST &&
+                        plan.sourceWidth.toLong() * plan.sourceHeight <= MAX_NATIVE_SLICE_PIXELS
+                    ) {
+                        PageSlicer.sliceCount(
+                            sourceWidth = plan.sourceWidth,
+                            sourceHeight = plan.sourceHeight,
+                            maxSlicePixels = slicePixels,
+                            downscaledWidth = plan.width,
+                        )
+                    } else {
+                        null
+                    }
+                    var readingMb = (PageMemory.readingMb(if (slices != null) slicePixels else plan.pixels) +
+                        if (slices != null) stitchMb else 0).coerceAtMost(pageBudgetMb)
+                    var waitingMb = (PageMemory.waitingMb(if (slices != null) slicePixels else plan.pixels) +
+                        if (slices != null) stitchMb else 0).coerceAtMost(pageBudgetMb)
                     pixelBudget.resize(pageBudgetMb)
                     held = pixelBudget.acquire(readingMb)
                     try {
                         if (sessionGeneration.get() != generation) return@withPermit
+                        if (slices != null) {
+                            val sliced = translateSlices(
+                                index = image.index,
+                                bytes = bytes,
+                                plan = plan,
+                                slices = slices,
+                                slicePixels = slicePixels,
+                                stitchMb = stitchMb,
+                                generation = generation,
+                                policy = policy,
+                                isScriptLeader = isScriptLeader,
+                                scriptGate = scriptGate,
+                            )
+                            if (sliced) return@withPermit
+                            // The native-width slices could not be built on this image; fall
+                            // back to the one-page path with its smaller reservation.
+                            pixelBudget.release(held)
+                            held = 0
+                            readingMb = PageMemory.readingMb(plan.pixels)
+                            waitingMb = PageMemory.waitingMb(plan.pixels)
+                            held = pixelBudget.acquire(readingMb)
+                            if (sessionGeneration.get() != generation) return@withPermit
+                        }
                         val page = decode(bytes, plan)
                             ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
                         val rawSettings = settingsProvider()
@@ -393,6 +456,192 @@ class WebImageBridge(
     }
 
     /**
+     * Translates a tall page in native-width slices and stitches them back into one bitmap.
+     *
+     * A 720x16196 strip does not fit the page budget, so the one-page path scales it to ~537 px
+     * wide and the WebView stretches the result. Cutting it at quiet rows keeps every glyph at the
+     * source's own resolution; the pieces are copied into one native bitmap and encoded once, so
+     * the WebView still receives a single image and none of the page's layout changes.
+     *
+     * Returns true when the page was published or deliberately left original; false means the
+     * caller should run the normal one-page path.
+     */
+    @Suppress("DEPRECATION")
+    private suspend fun translateSlices(
+        index: Int,
+        bytes: ByteArray,
+        plan: ImagePlan,
+        slices: Int,
+        slicePixels: Int,
+        stitchMb: Int,
+        generation: Long,
+        policy: WebAutoExecutionPolicy,
+        isScriptLeader: Boolean,
+        scriptGate: CompletableDeferred<Unit>?,
+    ): Boolean {
+        val maxSliceHeight = slicePixels / plan.sourceWidth
+        if (maxSliceHeight < PageSlicer.MIN_SLICE_HEIGHT) return false
+        val preview = decodePreview(bytes, plan.sourceWidth, plan.sourceHeight) ?: return false
+        val cuts = PageSlicer.cutRows(preview, plan.sourceHeight, slices, maxSliceHeight)
+        if (cuts.size != slices - 1) return false
+        val bounds = ArrayList<Int>(slices + 1)
+        bounds += 0
+        bounds += cuts
+        bounds += plan.sourceHeight
+        if (bounds.zipWithNext().any { (top, bottom) -> bottom <= top || bottom - top > maxSliceHeight }) {
+            return false
+        }
+        val full = try {
+            Bitmap.createBitmap(plan.sourceWidth, plan.sourceHeight, Bitmap.Config.ARGB_8888)
+        } catch (error: OutOfMemoryError) {
+            return false
+        }
+        val decoder = runCatching {
+            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        }.getOrNull()
+        if (decoder == null) {
+            full.recycle()
+            return false
+        }
+        var translated = 0
+        var regions = 0
+        var skipped = 0
+        var unerased = 0
+        var sumDeviceNanos = 0L
+        var sumTranslateNanos = 0L
+        return try {
+            for (part in 0 until slices) {
+                if (sessionGeneration.get() != generation) return true
+                val top = bounds[part]
+                val bottom = bounds[part + 1]
+                val segment = decodeSegment(decoder, plan.sourceWidth, top, bottom) ?: return false
+                val rawSettings = settingsProvider()
+                val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
+                val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
+                val clock = StageClock()
+                val result = engine.processPage(
+                    segment,
+                    effectiveSettings,
+                    options = engine.webOptions(effectiveSettings, segment.height),
+                    // The whole page's reservation is held until every slice is copied; releasing
+                    // it on one slice's network wait would let another page take the same memory.
+                    onTranslating = {},
+                    onDetected = { found ->
+                        tryLockChapterScriptFromRegions(rawSettings, found, policy)
+                        if (isScriptLeader || chapterScript != null) {
+                            scriptBootstrapDone = true
+                            scriptGate?.complete(Unit)
+                        }
+                    },
+                    onProgress = { progress -> clock.onProgress(progress) },
+                )
+                if (sessionGeneration.get() != generation) return true
+                clock.finish()
+                result.warnings.forEach { warnings.add(it) }
+                sumDeviceNanos += clock.deviceNanos
+                sumTranslateNanos += clock.translateNanos
+                translated += result.translations.count { it.isRealTranslation() }
+                regions += result.regions.size
+                skipped += result.skipped.size
+                unerased += result.unerased.size
+                tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
+                if (result.image.width != plan.sourceWidth || result.image.height != segment.height) {
+                    return false
+                }
+                full.setPixels(
+                    result.image.pixels,
+                    0,
+                    plan.sourceWidth,
+                    0,
+                    top,
+                    plan.sourceWidth,
+                    result.image.height,
+                )
+            }
+            detectNanos.addAndGet(sumDeviceNanos)
+            translateNanos.addAndGet(sumTranslateNanos)
+            android.util.Log.d(
+                "WebImageBridge",
+                "ảnh $index: ${plan.sourceWidth}x${plan.sourceHeight} native, $slices phần, " +
+                    "xử lý ${sumDeviceNanos / 1_000_000}ms, dịch ${sumTranslateNanos / 1_000_000}ms, " +
+                    "ram=${PageMemory.readingMb(slicePixels) + stitchMb}MB/${pixelBudget.capacity()}MB",
+            )
+            describeCounts(index, regions, translated, skipped, unerased)
+            if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                publishBitmap(index, full, policy.jpegQuality)
+            }
+            return true
+        } catch (error: OutOfMemoryError) {
+            // The stitched bitmap is an extra allocation the one-page path does not make. Falling
+            // back there is slower but keeps a tight heap from losing the page altogether.
+            false
+        } finally {
+            runCatching { full.recycle() }
+            runCatching { decoder.recycle() }
+        }
+    }
+
+    /** A downsample only used to find the quietest rows for the slice cuts. */
+    private fun decodePreview(bytes: ByteArray, sourceWidth: Int, sourceHeight: Int): ArgbImage? {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null
+        var sample = 1
+        while ((sourceWidth / sample).toLong() * (sourceHeight / sample) > PREVIEW_PIXELS) {
+            sample *= 2
+        }
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        return try {
+            imageStore.fromBitmap(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun decodeSegment(
+        decoder: BitmapRegionDecoder,
+        width: Int,
+        top: Int,
+        bottom: Int,
+    ): ArgbImage? {
+        if (bottom <= top) return null
+        val bitmap = runCatching {
+            decoder.decodeRegion(
+                android.graphics.Rect(0, top, width, bottom),
+                BitmapFactory.Options().apply { inSampleSize = 1 },
+            )
+        }.getOrNull() ?: return null
+        return try {
+            imageStore.fromBitmap(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Encodes one stitched native bitmap and hands it to the WebView under a fresh token. */
+    private suspend fun publishBitmap(index: Int, bitmap: Bitmap, jpegQuality: Int) {
+        val token = "$index-${System.currentTimeMillis()}.jpg"
+        val jpeg = withContext(Dispatchers.Default) {
+            try {
+                ByteArrayOutputStream().use { out ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(70, 98), out)) {
+                        throw IOException("Không mã hoá được ảnh")
+                    }
+                    out.toByteArray()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        cache[token] = jpeg
+        remember(token)
+        withContext(Dispatchers.Main) { onTranslated(index, token) }
+    }
+
+    /**
      * Records when the heap forced the page below its source width. A page that comes back soft
      * now says why instead of leaving the reader to guess between a low-resolution source and a
      * decode that had to shrink.
@@ -407,25 +656,33 @@ class WebImageBridge(
 
     /** Notes what happened to an image, so a page that comes back untranslated says why. */
     private fun describe(image: PageImage, result: PageProcessingResult) {
-        val unerased = result.unerased.size
-        if (result.regions.isEmpty()) {
-            reports[image.index] = when {
+        describeCounts(
+            index = image.index,
+            regions = result.regions.size,
+            translated = result.translations.count { it.isRealTranslation() },
+            skipped = result.skipped.size,
+            unerased = result.unerased.size,
+        )
+    }
+
+    private fun describeCounts(index: Int, regions: Int, translated: Int, skipped: Int, unerased: Int) {
+        if (regions == 0) {
+            reports[index] = when {
                 unerased > 0 -> "giữ nguyên $unerased vùng chưa xoá được chữ"
-                result.skipped.isEmpty() -> "không thấy vùng chữ"
-                else -> "chỉ thấy ${result.skipped.size} vùng hiệu ứng âm thanh"
+                skipped == 0 -> "không thấy vùng chữ"
+                else -> "chỉ thấy $skipped vùng hiệu ứng âm thanh"
             }
             return
         }
-        val translated = result.translations.count { it.isRealTranslation() }
         val kept = ArrayList<String>(2)
         if (translated == 0) {
             kept += "không dịch được vùng nào, giữ ảnh gốc của trang"
-        } else if (translated < result.regions.size) {
-            kept += "${result.regions.size - translated}/${result.regions.size} vùng giữ chữ gốc"
+        } else if (translated < regions) {
+            kept += "${regions - translated}/$regions vùng giữ chữ gốc"
         }
         if (unerased > 0) kept += "giữ nguyên $unerased vùng chưa xoá được chữ"
-        if (result.skipped.isNotEmpty()) kept += "bỏ qua ${result.skipped.size} vùng hiệu ứng âm thanh"
-        if (kept.isEmpty()) reports.remove(image.index) else reports[image.index] = kept.joinToString(", ")
+        if (skipped > 0) kept += "bỏ qua $skipped vùng hiệu ứng âm thanh"
+        if (kept.isEmpty()) reports.remove(index) else reports[index] = kept.joinToString(", ")
     }
 
     fun serve(token: String): ByteArray? = cache[token]
