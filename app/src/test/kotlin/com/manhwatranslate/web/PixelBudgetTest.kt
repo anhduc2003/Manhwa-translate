@@ -75,22 +75,28 @@ class PixelBudgetTest {
         }
 
     @Test
-    fun `shrinking cannot leave a queued reservation too large to ever fit`() = runBlocking {
+    fun `shrinking rejects a queued reservation so its page can be replanned`() = runBlocking {
         val budget = PixelBudget(200)
         budget.acquire(179)
-        var granted = 0
-        val queued = launch { granted = budget.acquire(179) }
+        var rejected: BudgetTooSmallException? = null
+        val queued = launch {
+            try {
+                budget.acquire(179)
+            } catch (error: BudgetTooSmallException) {
+                rejected = error
+            }
+        }
         awaitWaiting(budget, 1)
 
         budget.resize(96)
-        assertEquals(179, budget.capacity(), "keeps room for the page already in the queue")
+        withTimeout(2_000) { queued.join() }
+        assertEquals(96, budget.capacity())
+        assertEquals(96, rejected?.available)
+        assertEquals(0, budget.waiting())
 
         budget.release(179)
-        withTimeout(2_000) { queued.join() }
-        assertEquals(179, granted)
-        assertEquals(179, budget.used())
-        budget.release(179)
-        assertEquals(0, budget.waiting())
+        assertEquals(90, withTimeout(2_000) { budget.acquire(90) })
+        budget.release(90)
     }
 
     @Test

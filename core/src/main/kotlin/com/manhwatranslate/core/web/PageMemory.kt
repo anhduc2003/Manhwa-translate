@@ -45,9 +45,6 @@ object PageMemory {
     const val MIN_BUDGET_MB = 48
     const val MIN_PAGE_PIXELS = 1_200_000
 
-    /** Share of the heap kept free for the next WebView page, the cache and the rest of the app. */
-    const val LIVE_RESERVE_PERCENT = 20L
-
     private const val MB = 1024L * 1024L
 
     /** What one page of [pixels] costs while it is being read. */
@@ -62,21 +59,6 @@ object PageMemory {
      */
     fun budgetMb(policyMb: Int, heapBytes: Long): Int =
         minOf(policyMb, shareMb(heapBytes, HEAP_SHARE_PERCENT)).coerceAtLeast(MIN_BUDGET_MB)
-
-    /**
-     * The budget for the next page after looking at the heap that is actually free, not only its
-     * ceiling. WebView pages and the translated-image cache sit outside the page budget, so a
-     * fixed 30% can still be too much when the reader has been open for a while. A reserve is
-     * kept for the next WebView decode and the app; pages wait or decode smaller instead of
-     * running the process out of memory.
-     */
-    fun liveBudgetMb(policyMb: Int, heapBytes: Long, usedBytes: Long): Int {
-        val freeMb = ((heapBytes - usedBytes).coerceAtLeast(0L)) / MB
-        val reserveMb = (heapBytes.coerceAtLeast(0L) / MB * LIVE_RESERVE_PERCENT / 100)
-            .coerceAtLeast(MIN_BUDGET_MB.toLong())
-        val available = (freeMb - reserveMb).coerceAtLeast(MIN_BUDGET_MB.toLong()).toInt()
-        return minOf(policyMb, available).coerceAtLeast(MIN_BUDGET_MB)
-    }
 
     /**
      * The pixel count one page may be decoded at, so that a single page always fits [budgetMb] and

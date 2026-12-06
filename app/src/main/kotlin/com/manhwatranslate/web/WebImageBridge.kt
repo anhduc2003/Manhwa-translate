@@ -99,7 +99,7 @@ class WebImageBridge(
          * runs OCR per tile and render per band in parallel inside a page, so pages only need to
          * overlap enough to keep the translation API and the disk busy.
          */
-        private const val MAX_CONCURRENT_PAGES = 4
+        private const val MAX_CONCURRENT_PAGES = 3
         private const val MAX_DOWNLOADS = 6
 
         /** Decoded pixels one region-decode tile may hold; keeps a band around 24 MB. */
@@ -141,8 +141,7 @@ class WebImageBridge(
     private val pending = AtomicInteger(0)
     private val completed = AtomicInteger(0)
     private val heapBytes: Long = Runtime.getRuntime().maxMemory()
-    @Volatile
-    private var cachedBytesLimit: Long = PageMemory.cacheMb(heapBytes) * 1024L * 1024L
+    private val cachedBytesLimit: Long = PageMemory.cacheMb(heapBytes) * 1024L * 1024L
     /**
      * What page buffers may hold, in megabytes. The policy's budget is assumed until the first
      * page arrives with the session's own limit, and it is [PageMemory.budgetMb] that decides how
@@ -247,8 +246,11 @@ class WebImageBridge(
         generation: Long,
         isScriptLeader: Boolean = false,
         scriptGate: CompletableDeferred<Unit>? = null,
+        budgetOverrideMb: Int? = null,
+        allowBudgetRetry: Boolean = true,
     ) {
         scope.launch(Dispatchers.Default) {
+            var retryBudgetMb: Int? = null
             try {
                 if (sessionGeneration.get() != generation) return@launch
                 val policy = policyProvider()
@@ -259,15 +261,11 @@ class WebImageBridge(
                 pageGate.withPermit {
                     val fetched = download(image.src, policy)
                     if (sessionGeneration.get() != generation) return@withPermit
-                    var encodedBytes: ByteArray? =
-                        fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
-                    val runtime = Runtime.getRuntime()
-                    val usedBytes = runtime.totalMemory() - runtime.freeMemory()
-                    val pageBudgetMb = PageMemory.liveBudgetMb(
-                        policyMb = PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes),
-                        heapBytes = heapBytes,
-                        usedBytes = usedBytes,
-                    )
+                    val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
+                    val pageBudgetMb = minOf(
+                        PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes),
+                        budgetOverrideMb ?: Int.MAX_VALUE,
+                    ).coerceAtLeast(1)
                     val speed = settingsProvider().translationSpeed
                     // A page that needs row-band decoding is sharper at the full cap, but that
                     // also means more OCR and erase work. Balanced and fast stay close to the
@@ -281,10 +279,9 @@ class WebImageBridge(
                         caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, speedCap),
                         budgetMb = pageBudgetMb,
                     )
-                    val plan = plan(encodedBytes!!, budget)
+                    val plan = plan(bytes, budget)
                         ?: throw IOException(
-                            "ảnh không đọc được (${encodedBytes!!.size / 1024} KB, " +
-                                "${if (policy.enableMagicSniffer) sniff(encodedBytes!!) else "raw"})",
+                            "ảnh không đọc được (${bytes.size / 1024} KB, ${if (policy.enableMagicSniffer) sniff(bytes) else "raw"})",
                         )
                     // Wait briefly for the leader image to finish ONLY its OCR step so chapterScript
                     // is locked and all sibling pages skip multi-script overhead without waiting for API calls.
@@ -339,7 +336,7 @@ class WebImageBridge(
                         if (slices != null) {
                             val sliced = translateSlices(
                                 index = image.index,
-                                bytes = encodedBytes!!,
+                                bytes = bytes,
                                 plan = plan,
                                 slices = slices,
                                 slicePixels = slicePixels,
@@ -350,10 +347,7 @@ class WebImageBridge(
                                 isScriptLeader = isScriptLeader,
                                 scriptGate = scriptGate,
                             )
-                            if (sliced) {
-                                encodedBytes = null
-                                return@withPermit
-                            }
+                            if (sliced) return@withPermit
                             // The native-width slices could not be built on this image; fall
                             // back to the one-page path with its smaller reservation.
                             pixelBudget.release(held)
@@ -363,9 +357,8 @@ class WebImageBridge(
                             held = pixelBudget.acquire(readingMb)
                             if (sessionGeneration.get() != generation) return@withPermit
                         }
-                        val page = decode(encodedBytes!!, plan)
-                            ?: throw IOException("ảnh không đọc được (${encodedBytes!!.size / 1024} KB)")
-                        encodedBytes = null
+                        val page = decode(bytes, plan)
+                            ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
                         val rawSettings = settingsProvider()
                         val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
                         val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
@@ -428,11 +421,20 @@ class WebImageBridge(
                 }
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: BudgetTooSmallException) {
+                if (sessionGeneration.get() != generation) return@launch
+                if (allowBudgetRetry) {
+                    // The shared budget shrank beneath this page's reservation. Plan it again
+                    // against the new total instead of running past the limit or waiting forever.
+                    retryBudgetMb = error.available
+                } else {
+                    reports[image.index] = "không đủ bộ nhớ cho ảnh"
+                    onFailed(image.index, "Không đủ bộ nhớ cho ảnh")
+                }
             } catch (error: OutOfMemoryError) {
                 if (sessionGeneration.get() != generation) return@launch
                 // The rest of the chapter runs under the smaller budget the reader's memory
                 // pressure applies, and the image is offered again on the next scan.
-                trimCacheTo(16L * MB)
                 onFeedback(true, false)
                 pixelBudget.resize(PageMemory.budgetMb(policyProvider().pixelBudgetUnits, heapBytes))
                 reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
@@ -450,7 +452,17 @@ class WebImageBridge(
                 reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
                 onFailed(image.index, reason)
             } finally {
-                if (sessionGeneration.get() == generation) {
+                val retry = retryBudgetMb
+                if (retry != null && sessionGeneration.get() == generation) {
+                    queue(
+                        image = image,
+                        generation = generation,
+                        isScriptLeader = isScriptLeader,
+                        scriptGate = scriptGate,
+                        budgetOverrideMb = retry,
+                        allowBudgetRetry = false,
+                    )
+                } else if (sessionGeneration.get() == generation) {
                     val done = completed.incrementAndGet()
                     onProgress(done, pending.get())
                     if (done >= pending.get()) onFinished(report())
@@ -734,50 +746,13 @@ class WebImageBridge(
 
     fun cachedCount(): Int = cache.size
 
-    /**
-     * Called when Android reports memory pressure. The current chapter's translated JPEGs are a
-     * cache, not the source of truth (the draft on disk is), so dropping the oldest entries and
-     * lowering the admission budget here is much cheaper than letting the next page allocation
-     * kill the process.
-     */
-    fun onSystemTrim() {
-        trimCacheTo(16L * MB)
-        onFeedback(true, false)
-        scope.launch(Dispatchers.Default) {
-            pixelBudget.resize(PageMemory.budgetMb(96, heapBytes))
-        }
-    }
-
     private fun remember(token: String) {
         synchronized(orderLock) {
             order.addLast(token)
             cachedBytes += cache[token]?.size ?: 0
-            evictToLocked(cachedBytesLimit)
-        }
-        trimCacheWhenHeapIsTight()
-    }
-
-    private fun evictToLocked(limit: Long) {
-        while (cachedBytes > limit && order.size > 1) {
-            val oldest = order.removeFirst()
-            cachedBytes -= cache.remove(oldest)?.size ?: 0
-        }
-    }
-
-    private fun trimCacheTo(limit: Long) {
-        synchronized(orderLock) {
-            cachedBytesLimit = minOf(cachedBytesLimit, limit.coerceAtLeast(0L))
-            evictToLocked(cachedBytesLimit)
-        }
-    }
-
-    /** A page ending is a cheap moment to take pressure off the WebView and page buffers. */
-    private fun trimCacheWhenHeapIsTight() {
-        val runtime = Runtime.getRuntime()
-        val used = runtime.totalMemory() - runtime.freeMemory()
-        if (used > heapBytes * 3L / 4L) {
-            synchronized(orderLock) {
-                evictToLocked(minOf(cachedBytesLimit, 24L * MB))
+            while (cachedBytes > cachedBytesLimit && order.size > 1) {
+                val oldest = order.removeFirst()
+                cachedBytes -= cache.remove(oldest)?.size ?: 0
             }
         }
     }
