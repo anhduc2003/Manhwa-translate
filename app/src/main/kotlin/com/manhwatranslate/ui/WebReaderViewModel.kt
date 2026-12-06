@@ -11,6 +11,7 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.WebImageBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,6 +119,9 @@ class WebReaderViewModel(
         viewModelScope.launch {
             container.settingsRepository.settings.collect { value ->
                 settings = value
+                // Warm the OCR clients and start any optional graph fetch while the WebView is
+                // still loading the page, instead of making the first strip pay for both.
+                viewModelScope.launch(Dispatchers.Default) { container.engine.prepare(value) }
                 container.adBlocker.setEnabledSources(value.webBlockerSources)
                 _state.update { current ->
                     rebuildPolicy(

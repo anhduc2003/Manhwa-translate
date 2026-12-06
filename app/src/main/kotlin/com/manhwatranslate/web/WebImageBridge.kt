@@ -2,6 +2,7 @@ package com.manhwatranslate.web
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.webkit.CookieManager
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.ImagePlan
@@ -9,6 +10,7 @@ import com.manhwatranslate.core.image.planImage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
+import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
@@ -36,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 /** What a finished batch did, so the reader can show where the time and the misses went. */
 data class PageTranslationReport(
@@ -51,6 +54,9 @@ data class PageImage(
     val src: String,
     val width: Int,
     val height: Int,
+    /** The strip's top in CSS pixels; [visible] wins over it when the reader orders the batch. */
+    val top: Int = 0,
+    val visible: Boolean = false,
 )
 
 /**
@@ -78,9 +84,10 @@ class WebImageBridge(
     companion object {
         const val LOCAL_HOST = "manhwa-translate.local"
         /**
-         * Cap strips cleanly at 8.5 MP: keeps native 720-820px width razor-sharp up to ~11,800px
-         * strips while bounding huge stitched pages for 2x faster decode/OCR/erase/JPEG encode.
-         * A device whose heap cannot hold a strip that size is capped lower by [PageMemory].
+         * The most pixels one page may carry through OCR, erase and encode. A taller source is not
+         * sampled in half any more: it is read in native-resolution row bands and scaled to this
+         * budget, so the output stays as wide as the heap allows. [PageMemory] caps it lower on a
+         * phone whose heap cannot hold a page this size.
          */
         private const val MAX_IMAGE_PIXELS = 8_500_000
 
@@ -91,6 +98,13 @@ class WebImageBridge(
          */
         private const val MAX_CONCURRENT_PAGES = 3
         private const val MAX_DOWNLOADS = 6
+
+        /** Decoded pixels one region-decode tile may hold; keeps a band around 24 MB. */
+        private const val REGION_TILE_PIXELS = 6_000_000L
+        /** A tile above this is not worth trying: the whole-image fallback is safer. */
+        private const val REGION_HARD_TILE_PIXELS = 12_000_000L
+        private const val REGION_MIN_TILE_ROWS = 512
+        private const val REGION_MAX_TILE_ROWS = 4096
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -204,7 +218,7 @@ class WebImageBridge(
         val gen = sessionGeneration.get()
         pending.addAndGet(images.size)
         onProgress(completed.get(), pending.get())
-        val ordered = images.sortedBy { it.index }
+        val ordered = PageQueue.order(images)
         val bootstrapGate = synchronized(scriptBootstrapLock) {
             if (settingsProvider().sourceScript.isAuto && chapterScript == null && !scriptBootstrapDone && scriptBootstrapDeferred == null) {
                 CompletableDeferred<Unit>().also { scriptBootstrapDeferred = it }
@@ -237,8 +251,17 @@ class WebImageBridge(
                     if (sessionGeneration.get() != generation) return@withPermit
                     val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
                     val pageBudgetMb = PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes)
+                    val speed = settingsProvider().translationSpeed
+                    // A page that needs row-band decoding is sharper at the full cap, but that
+                    // also means more OCR and erase work. Balanced and fast stay close to the
+                    // pixels the old sampler produced; quality pays for the native width.
+                    val speedCap = when (speed) {
+                        TranslationSpeedPreset.QUALITY -> MAX_IMAGE_PIXELS
+                        TranslationSpeedPreset.FAST -> 5_000_000
+                        else -> 6_500_000
+                    }
                     val budget = PageMemory.pagePixels(
-                        caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, MAX_IMAGE_PIXELS),
+                        caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, speedCap),
                         budgetMb = pageBudgetMb,
                     )
                     val plan = plan(bytes, budget)
@@ -293,7 +316,9 @@ class WebImageBridge(
                         result.warnings.forEach { warnings.add(it) }
                         android.util.Log.d(
                             "WebImageBridge",
-                            "ảnh ${image.index}: ${plan.pixels / 1000}K px, " +
+                            "ảnh ${image.index}: ${plan.sourceWidth}x${plan.sourceHeight}→" +
+                                "${plan.width}x${plan.height} (${plan.pixels / 1000}K px, " +
+                                "${if (plan.regionDecode) "band" else "whole"}), " +
                                 "xử lý ${clock.deviceNanos / 1_000_000}ms, " +
                                 "dịch ${clock.translateNanos / 1_000_000}ms, " +
                                 "script=${chapterScript ?: rawSettings.sourceScript}, " +
@@ -305,6 +330,7 @@ class WebImageBridge(
                         tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
                         val translated = result.translations.count { it.isRealTranslation() }
                         describe(image, result)
+                        noteResolution(image, page, plan)
                         if (!policy.enableSafeOriginalPreserve || translated > 0) {
                             publish(image.index, result.image, policy.jpegQuality)
                         }
@@ -364,6 +390,19 @@ class WebImageBridge(
         cache[token] = jpeg
         remember(token)
         withContext(Dispatchers.Main) { onTranslated(index, token) }
+    }
+
+    /**
+     * Records when the heap forced the page below its source width. A page that comes back soft
+     * now says why instead of leaving the reader to guess between a low-resolution source and a
+     * decode that had to shrink.
+     */
+    private fun noteResolution(image: PageImage, page: ArgbImage, plan: ImagePlan) {
+        if (plan.sourceWidth <= 0 || plan.width >= plan.sourceWidth) return
+        val kept = plan.width * 100 / plan.sourceWidth
+        if (kept >= 90) return
+        val note = "xử lý ở $kept% chiều rộng gốc (${plan.sourceWidth}px → ${plan.width}px, giới hạn RAM)"
+        reports[image.index] = reports[image.index]?.let { "$it, $note" } ?: note
     }
 
     /** Notes what happened to an image, so a page that comes back untranslated says why. */
@@ -494,15 +533,103 @@ class WebImageBridge(
 
     private suspend fun decode(bytes: ByteArray, plan: ImagePlan): ArgbImage? =
         withContext(Dispatchers.Default) {
-            val bitmap = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply { inSampleSize = plan.sample },
-            ) ?: return@withContext null
-            val scaled = scaleToBudget(bitmap, plan.pixels)
-            imageStore.fromBitmap(scaled).also { scaled.recycle() }
+            if (plan.regionDecode) {
+                // Row bands at native resolution: a 17 MP strip that the budget wants at 8 MP
+                // used to be halved by inSampleSize and then stretched by the WebView. Reading
+                // it in bands keeps the width the budget allows without ever holding the whole
+                // source bitmap.
+                decodeRegions(bytes, plan) ?: decodeWhole(bytes, plan)
+            } else {
+                decodeWhole(bytes, plan)
+            }
         }
+
+    private fun decodeWhole(bytes: ByteArray, plan: ImagePlan): ArgbImage? {
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = plan.sample },
+        ) ?: return null
+        val scaled = scaleToTarget(bitmap, plan.width, plan.height)
+        return try {
+            imageStore.fromBitmap(scaled)
+        } finally {
+            scaled.recycle()
+        }
+    }
+
+    /**
+     * Reads the source once per row band and copies each band, already scaled to the plan's target
+     * width, into one target buffer. Memory follows the band height instead of the page height, so
+     * the output keeps the widest bitmap the pixel budget allows.
+     */
+    @Suppress("DEPRECATION")
+    private fun decodeRegions(bytes: ByteArray, plan: ImagePlan): ArgbImage? {
+        val decoder = runCatching {
+            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        }.getOrNull() ?: return null
+        try {
+            val tileRows = (REGION_TILE_PIXELS / plan.sourceWidth.coerceAtLeast(1))
+                .toInt()
+                .coerceIn(REGION_MIN_TILE_ROWS, REGION_MAX_TILE_ROWS)
+            val sample = regionSample(plan, tileRows)
+            val sampledWidth = (plan.sourceWidth - 1) / sample + 1
+            if (sampledWidth.toLong() * tileRows > REGION_HARD_TILE_PIXELS) return null
+            val target = IntArray(plan.pixels)
+            val rowScale = plan.height.toDouble() / plan.sourceHeight.toDouble()
+            var sourceTop = 0
+            var targetTop = 0
+            while (sourceTop < plan.sourceHeight && targetTop < plan.height) {
+                val sourceBottom = minOf(sourceTop + tileRows * sample, plan.sourceHeight)
+                val tile = runCatching {
+                    decoder.decodeRegion(
+                        android.graphics.Rect(0, sourceTop, plan.sourceWidth, sourceBottom),
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )
+                }.getOrNull() ?: return null
+                val targetBottom = if (sourceBottom >= plan.sourceHeight) {
+                    plan.height
+                } else {
+                    (sourceBottom * rowScale).roundToInt().coerceIn(targetTop + 1, plan.height)
+                }
+                val rows = targetBottom - targetTop
+                val scaled = scaleToTarget(tile, plan.width, rows)
+                try {
+                    scaled.getPixels(target, targetTop * plan.width, plan.width, 0, 0, plan.width, rows)
+                } finally {
+                    scaled.recycle()
+                }
+                sourceTop = sourceBottom
+                targetTop = targetBottom
+            }
+            if (targetTop != plan.height || sourceTop < plan.sourceHeight) return null
+            return ArgbImage(plan.width, plan.height, target)
+        } catch (error: OutOfMemoryError) {
+            throw error
+        } catch (error: Exception) {
+            return null
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+    }
+
+    /**
+     * How much the region decoder may subsample while still keeping at least the plan's target
+     * width. Only absurdly wide sources need any subsampling at all; the common 720-820 px strip
+     * reads at native resolution.
+     */
+    private fun regionSample(plan: ImagePlan, tileRows: Int): Int {
+        var sample = 1
+        while (true) {
+            val width = (plan.sourceWidth - 1) / sample + 1
+            if (width.toLong() * tileRows <= REGION_TILE_PIXELS) break
+            val nextWidth = (plan.sourceWidth - 1) / (sample * 2) + 1
+            if (nextWidth < plan.width) break
+            sample *= 2
+        }
+        return sample
+    }
 
     /** Names what the server actually sent, so an unreadable image is diagnosable. */
     private fun sniff(bytes: ByteArray): String {
@@ -551,22 +678,17 @@ class WebImageBridge(
         }
     }
 
-    private fun scaleToBudget(bitmap: Bitmap, maxPixels: Int): Bitmap {
-        val pixels = bitmap.width.toLong() * bitmap.height.toLong()
-        if (pixels <= maxPixels) return bitmap
-        val factor = kotlin.math.sqrt(maxPixels.toDouble() / pixels.toDouble()).toFloat()
-        return Bitmap.createScaledBitmap(
-            bitmap,
-            (bitmap.width * factor).toInt().coerceAtLeast(1),
-            (bitmap.height * factor).toInt().coerceAtLeast(1),
-            true,
-        ).also { bitmap.recycle() }
+    private fun scaleToTarget(bitmap: Bitmap, width: Int, height: Int): Bitmap {
+        if (bitmap.width == width && bitmap.height == height) return bitmap
+        return Bitmap.createScaledBitmap(bitmap, width, height, true)
+            .also { if (it !== bitmap) bitmap.recycle() }
     }
 
     /**
      * JPEG rather than PNG: a lossless encode of a 6-megapixel page costs a second or more on a
-     * phone and holds the bytes for a whole chapter in memory, while text at quality 98 stays
-     * crisp. The reader shows the result in a WebView, so nothing needs the lossless form.
+     * phone and holds the bytes for a whole chapter in memory. The policy's quality (92 normally)
+     * keeps glyph edges crisp; the reader shows the result in a WebView, so nothing needs the
+     * lossless form.
      */
     private suspend fun encodeJpeg(image: ArgbImage, quality: Int = 88): ByteArray? = withContext(Dispatchers.Default) {
         runCatching {

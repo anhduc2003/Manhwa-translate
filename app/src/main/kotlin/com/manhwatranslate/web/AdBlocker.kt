@@ -296,32 +296,171 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             return /(placeholder|loading|spinner|blank|spacer|lazy-load)/i.test(url);
           }
 
-          function mtBestSrc(img) {
-            var cfg = window.__mtAutoConfig || {};
-            var lazyRescue = cfg.lazyRescue !== false;
-            var direct = mtResolveUrl(img.currentSrc || img.src || '');
-            if (direct && !mtIsPlaceholder(direct)) return direct;
-            if (lazyRescue) {
-              var attrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
-              for (var k = 0; k < attrs.length; k++) {
-                var candidate = mtResolveUrl(img.getAttribute(attrs[k]));
-                if (candidate && !mtIsPlaceholder(candidate)) return candidate;
-              }
-              var srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
-              if (!srcset && img.parentElement && img.parentElement.tagName === 'PICTURE') {
-                var sources = img.parentElement.querySelectorAll('source');
-                for (var s = 0; s < sources.length; s++) {
-                  srcset = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
-                  if (srcset) break;
-                }
-              }
-              if (srcset) {
-                var firstSet = srcset.split(',')[0].trim().split(/\s+/)[0];
-                var fromSet = mtResolveUrl(firstSet);
-                if (fromSet && !mtIsPlaceholder(fromSet)) return fromSet;
+          /**
+           * One srcset entry list. A URL may itself contain a comma, so the string is walked
+           * instead of split on every comma: a URL ends at whitespace and its descriptor ends at
+           * the next comma. This is what lets the picker see the 1600w entry that the old
+           * split(',')[0] threw away.
+           */
+          function mtParseSrcset(value) {
+            var text = String(value || '');
+            var out = [];
+            var i = 0;
+            while (i < text.length) {
+              while (i < text.length && /[\s,]/.test(text.charAt(i))) i++;
+              var urlStart = i;
+              while (i < text.length && !/\s/.test(text.charAt(i))) i++;
+              var url = text.slice(urlStart, i).replace(/,$/, '');
+              while (i < text.length && /\s/.test(text.charAt(i))) i++;
+              var descriptorStart = i;
+              while (i < text.length && text.charAt(i) !== ',') i++;
+              var descriptor = text.slice(descriptorStart, i).trim();
+              var resolved = mtResolveUrl(url);
+              if (resolved) out.push({ url: resolved, descriptor: descriptor });
+              if (i < text.length && text.charAt(i) === ',') i++;
+            }
+            return out;
+          }
+
+          function mtDescriptorWidth(descriptor, img) {
+            if (!descriptor) return 0;
+            var value = parseFloat(descriptor);
+            if (!isFinite(value) || value <= 0) return 0;
+            if (/x$/i.test(descriptor)) {
+              var base = img.naturalWidth || img.width || 0;
+              return base > 0 ? Math.round(base * value) : 0;
+            }
+            return Math.round(value);
+          }
+
+          /**
+           * Whether a <picture> source applies to this screen. The browser only considers the
+           * first source whose media query matches and whose type it can decode, so taking every
+           * source at once can pick a desktop crop for a phone (or an AVIF the WebView cannot
+           * decode) and replace the image the browser had already chosen.
+           */
+          function mtSourceApplies(source) {
+            var media = source.getAttribute('media');
+            if (media) {
+              try {
+                if (window.matchMedia && !window.matchMedia(media).matches) return false;
+              } catch (error) {
+                return false;
               }
             }
-            return direct && !/\.(gif|svg)(\?|$)/i.test(direct) ? direct : '';
+            var type = source.getAttribute('type');
+            return !type || /^image\/(jpeg|jpg|png|gif|webp|avif|bmp)$/i.test(type);
+          }
+
+          /**
+           * The URL the pipeline should download. A lazy chapter usually has a small thumbnail in
+           * src/currentSrc and the real strip in data-src, srcset or a <picture> source; keeping
+           * the first URL found was why translated pages came back soft and then got stretched
+           * over the reading column.
+           */
+          function mtPickSource(img) {
+            var cfg = window.__mtAutoConfig || {};
+            var lazyRescue = cfg.lazyRescue !== false;
+            var rect = img.getBoundingClientRect();
+            var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
+            var cssWidth = rect.width > 0 ? rect.width : (parentRect.width || 0);
+            var dpr = window.devicePixelRatio || 1;
+            // The physical pixels the column shows are the sharpness floor: below that the
+            // browser upscales and the page goes soft, above it the extra bytes buy nothing at
+            // the normal reading zoom.
+            var needed = cssWidth > 0 ? Math.round(cssWidth * dpr) : 0;
+            var lazy = [];
+            var known = [];
+            var seen = {};
+
+            function entryFor(url, width) {
+              var resolved = mtResolveUrl(url);
+              if (!resolved || mtIsPlaceholder(resolved)) return null;
+              var entry = seen[resolved];
+              if (!entry) {
+                entry = { url: resolved, width: width || 0 };
+                seen[resolved] = entry;
+              } else if ((width || 0) > entry.width) {
+                entry.width = width || 0;
+              }
+              return entry;
+            }
+
+            function addLazy(url) {
+              var entry = entryFor(url, 0);
+              if (!entry) return;
+              entry.lazy = true;
+              if (lazy.indexOf(entry) < 0) lazy.push(entry);
+            }
+
+            function addKnown(url, width) {
+              var entry = entryFor(url, width);
+              if (entry && known.indexOf(entry) < 0) known.push(entry);
+            }
+
+            var current = mtResolveUrl(img.currentSrc || img.src || '');
+            var currentWidth = img.naturalWidth || 0;
+            // The browser already evaluated the <picture> media/type rules and any srcset when
+            // it chose currentSrc. If that image is at least as wide as the column, it is the
+            // right artwork and re-picking another source can only replace it with a different
+            // crop (the desktop variant of a <picture>, for example).
+            if (current && currentWidth > 0 && needed > 0 && currentWidth >= needed) {
+              return { url: current, width: currentWidth };
+            }
+
+            if (lazyRescue) {
+              var picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+              var pictureMatched = false;
+              if (picture) {
+                var sources = picture.querySelectorAll('source');
+                for (var s = 0; s < sources.length && !pictureMatched; s++) {
+                  if (!mtSourceApplies(sources[s])) continue;
+                  var sourceSet = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
+                  if (!sourceSet) continue;
+                  var parsed = mtParseSrcset(sourceSet);
+                  var before = known.length;
+                  for (var p = 0; p < parsed.length; p++) {
+                    addKnown(parsed[p].url, mtDescriptorWidth(parsed[p].descriptor, img));
+                  }
+                  pictureMatched = known.length > before;
+                }
+              }
+              // The img's own srcset only applies when no picture source is selected.
+              if (!pictureMatched) {
+                var setAttrs = ['data-srcset', 'srcset'];
+                for (var a = 0; a < setAttrs.length; a++) {
+                  var entries = mtParseSrcset(img.getAttribute(setAttrs[a]) || '');
+                  for (var e = 0; e < entries.length; e++) {
+                    addKnown(entries[e].url, mtDescriptorWidth(entries[e].descriptor, img));
+                  }
+                }
+              }
+              var lazyAttrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
+              for (var k = 0; k < lazyAttrs.length; k++) addLazy(img.getAttribute(lazyAttrs[k]));
+            }
+
+            if (current) addKnown(current, currentWidth);
+            if (!current) addKnown(img.src, 0);
+
+            var covered = known.filter(function (c) { return needed > 0 && c.width >= needed; })
+              .sort(function (a, b) { return a.width - b.width; })[0];
+            if (covered) return covered;
+            var bestKnown = known.filter(function (c) { return c.width > 0; })
+              .sort(function (a, b) { return b.width - a.width; })[0] || null;
+            // data-src/cfsrc is the real strip on every lazy theme. Take it when the declared
+            // URLs cannot cover the column, but keep the largest declared one when it almost can.
+            if (lazy.length > 0 && (!bestKnown || !needed || bestKnown.width < needed * 0.85)) {
+              return lazy[0];
+            }
+            if (bestKnown) return bestKnown;
+            if (known.length > 0) return known[0];
+            return null;
+          }
+
+          /** The picked URL only; kept for the apply fallback and for the script's own tests. */
+          function mtBestSrc(img) {
+            var pick = mtPickSource(img);
+            return pick ? pick.url : '';
           }
 
           /**
@@ -329,18 +468,22 @@ class AdBlocker(private val assetReader: (String) -> String?) {
            * reaction GIFs in the comments are not. Wide first/intro panels (e.g. 800x550) on
            * narrow phone viewports are still real chapter pages and must never be skipped.
            */
-          function mtWorthTranslating(img, src) {
-            if (/\.(gif|svg)(\?|$)/i.test(src)) return false;
+          function mtWorthTranslating(img, pick) {
+            if (!pick || /\.(gif|svg)(\?|$)/i.test(pick.url)) return false;
             var rect = img.getBoundingClientRect();
             var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
             var colWidth = Math.max(rect.width || 0, parentRect.width || 0);
-            var hintText = (img.alt || '') + ' ' + (img.className || '') + ' ' + src;
+            var hintText = (img.alt || '') + ' ' + (img.className || '') + ' ' + pick.url;
             var isUiAsset = /(^|[^a-z])(logo|avatar|icon|badge|emoji)([^a-z]|$)/i.test(hintText);
             if (rect.width > 0 && rect.height > 0 && rect.width < 150 && rect.height < 150) return false;
             var nw = img.naturalWidth || 0;
             var nh = img.naturalHeight || 0;
+            // A small current image is a page when the URL we picked for it is larger: that is
+            // exactly what a lazy thumbnail over a full-resolution data-src looks like.
+            var chosenWidth = pick.width || 0;
             if (nw > 0 && nh > 0) {
-              if (nw < 240 || nh < 180) return false;
+              var rescued = chosenWidth >= 480 || pick.lazy === true;
+              if ((nw < 240 || nh < 180) && !rescued) return false;
               if (nw >= nh * 2.6 && nh <= 280) return false;
               if (rect.width > 0 && rect.height > 0 && rect.width * rect.height < 55000) return false;
               return true;
@@ -356,18 +499,78 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             return looksLikeChapter && colWidth >= 220 && !isUiAsset;
           }
 
+          function mtRememberAttribute(img, name) {
+            if (!img.__mtAttrs) img.__mtAttrs = {};
+            if (!(name in img.__mtAttrs)) img.__mtAttrs[name] = img.getAttribute(name);
+          }
+
+          function mtRestoreAttributes(img) {
+            var saved = img.__mtAttrs;
+            if (!saved) return;
+            for (var name in saved) {
+              if (!Object.prototype.hasOwnProperty.call(saved, name)) continue;
+              if (saved[name] === null) img.removeAttribute(name);
+              else img.setAttribute(name, saved[name]);
+            }
+            img.__mtAttrs = null;
+          }
+
+          /**
+           * A <picture> keeps serving its <source> srcsets over the img src, so dropping only the
+           * img's srcset leaves the site's own artwork on screen. The sources are restored when
+           * the reader clears the translation.
+           */
+          function mtReleasePicture(img) {
+            var picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+            if (!picture || img.__mtPictureSources) return;
+            var saved = [];
+            var sources = picture.querySelectorAll('source');
+            for (var s = 0; s < sources.length; s++) {
+              var el = sources[s];
+              saved.push({
+                el: el,
+                srcset: el.getAttribute('srcset'),
+                dataSrcset: el.getAttribute('data-srcset'),
+                media: el.getAttribute('media'),
+                type: el.getAttribute('type')
+              });
+              el.removeAttribute('srcset');
+              el.removeAttribute('data-srcset');
+              el.removeAttribute('media');
+              el.removeAttribute('type');
+            }
+            img.__mtPictureSources = saved;
+          }
+
+          function mtRestorePicture(img) {
+            var saved = img.__mtPictureSources;
+            if (!saved) return;
+            for (var s = 0; s < saved.length; s++) {
+              var entry = saved[s];
+              if (!entry.el) continue;
+              if (entry.srcset === null) entry.el.removeAttribute('srcset');
+              else entry.el.setAttribute('srcset', entry.srcset);
+              if (entry.dataSrcset === null) entry.el.removeAttribute('data-srcset');
+              else entry.el.setAttribute('data-srcset', entry.dataSrcset);
+              if (entry.media === null) entry.el.removeAttribute('media');
+              else entry.el.setAttribute('media', entry.media);
+              if (entry.type === null) entry.el.removeAttribute('type');
+              else entry.el.setAttribute('type', entry.type);
+            }
+            img.__mtPictureSources = null;
+          }
+
           function mtSwap(img, origSrc, url) {
             if (img.__mtOriginal === undefined) img.__mtOriginal = origSrc || img.currentSrc || img.src;
-            img.removeAttribute('srcset');
-            img.removeAttribute('sizes');
+            var wiped = ['srcset', 'sizes', 'data-src', 'data-srcset', 'data-original',
+              'data-lazy-src', 'data-url', 'data-cfsrc', 'loading'];
+            for (var w = 0; w < wiped.length; w++) {
+              mtRememberAttribute(img, wiped[w]);
+              img.removeAttribute(wiped[w]);
+            }
+            mtReleasePicture(img);
             img.setAttribute('loading', 'eager');
             img.loading = 'eager';
-            img.removeAttribute('data-src');
-            img.removeAttribute('data-srcset');
-            img.removeAttribute('data-original');
-            img.removeAttribute('data-lazy-src');
-            img.removeAttribute('data-url');
-            img.removeAttribute('data-cfsrc');
             img.style.transition = 'opacity .2s ease';
             img.style.opacity = '0.65';
             var revealed = false;
@@ -394,12 +597,20 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             img.__mtQueued = true;
           }
 
+          window.__mtPickSource = mtPickSource;
+          window.__mtParseSrcset = mtParseSrcset;
+          window.__mtWorthTranslating = mtWorthTranslating;
+          window.__mtReleasePicture = mtReleasePicture;
+          window.__mtRestorePicture = mtRestorePicture;
+
           // retryFailed is set by the reader's own button: the auto scan gives up on an image
           // after MT_MAX_ATTEMPTS so a dead one cannot be re-read every second, and a press asks
           // for them again.
           window.__mtScan = function (retryFailed) {
             var found = [];
             var images = document.querySelectorAll('img');
+            var viewportHeight = window.innerHeight ||
+              (document.documentElement && document.documentElement.clientHeight) || 0;
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (img.__mtTranslated || img.__mtQueued) continue;
@@ -407,23 +618,25 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               // scan runs every second while the chapter is open, and offering a dead image again
               // on every pass keeps a decode that ran out of memory running until the app is killed.
               if (!retryFailed && (img.__mtFails || 0) >= MT_MAX_ATTEMPTS) continue;
-              var src = mtBestSrc(img);
-              if (!src) continue;
-              if (!mtWorthTranslating(img, src)) continue;
-              if (window.__mtDoneSrc && window.__mtDoneSrc[src]) {
-                mtSwap(img, src, window.__mtDoneSrc[src]);
+              var pick = mtPickSource(img);
+              if (!pick) continue;
+              if (!mtWorthTranslating(img, pick)) continue;
+              if (window.__mtDoneSrc && window.__mtDoneSrc[pick.url]) {
+                mtSwap(img, pick.url, window.__mtDoneSrc[pick.url]);
                 continue;
               }
               var box = img.getBoundingClientRect();
               found.push({
                 i: window.__mtImages.length,
-                src: src,
+                src: pick.url,
                 w: Math.round(box.width),
-                h: Math.round(box.height)
+                h: Math.round(box.height),
+                y: Math.round(box.top),
+                v: box.bottom > 0 && box.top < viewportHeight
               });
               img.__mtQueued = true;
               window.__mtImages.push(img);
-              window.__mtMeta.push(src);
+              window.__mtMeta.push(pick.url);
             }
             return JSON.stringify(found);
           };
@@ -457,6 +670,8 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             for (var i = 0; i < window.__mtImages.length; i++) {
               var img = window.__mtImages[i];
               if (!img) continue;
+              mtRestorePicture(img);
+              mtRestoreAttributes(img);
               if (img.__mtOriginal) {
                 img.src = img.__mtOriginal;
                 restored++;

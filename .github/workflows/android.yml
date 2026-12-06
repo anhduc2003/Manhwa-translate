@@ -57,7 +57,13 @@ jobs:
           ls "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
       - name: Unit tests
-        run: ./gradlew :core:test --stacktrace
+        run: ./gradlew :core:test :app:testDebugUnitTest --stacktrace
+
+      # The image bridge is a Kotlin raw string that runs in the WebView, so the JVM tests can
+      # only see that it exists. This runs the source picker itself against fake <img> elements:
+      # a regression to the first srcset entry is what makes translated pages blurry.
+      - name: Test the reader source picker
+        run: node tools/test_reader_src.js
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace

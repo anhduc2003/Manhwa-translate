@@ -424,7 +424,11 @@ object WebAutoTools {
             // one tall strip plus a smaller page beside it and never two strips, and PageMemory
             // cuts it further on a device whose heap is smaller than that.
             pixelBudgetUnits = if (memoryPressureMode) 96 else 192,
-            jpegQuality = if (memoryPressureMode) 82 else 85,
+            // The translated page is stretched over the reading column by the WebView, so JPEG
+            // ringing around lettering is magnified. 92 keeps glyph edges crisp and costs a few
+            // hundred KB more per strip than 85; under memory pressure 88 keeps more pages cached
+            // instead.
+            jpegQuality = if (memoryPressureMode) 88 else 92,
             lockChapterScriptThreshold = if (ocrSynergy) 2 else 999,
             retryAttempts = retryPlan,
             enableDomLazyRescue = lazyRescue,
