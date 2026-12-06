@@ -334,6 +334,25 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           }
 
           /**
+           * Whether a <picture> source applies to this screen. The browser only considers the
+           * first source whose media query matches and whose type it can decode, so taking every
+           * source at once can pick a desktop crop for a phone (or an AVIF the WebView cannot
+           * decode) and replace the image the browser had already chosen.
+           */
+          function mtSourceApplies(source) {
+            var media = source.getAttribute('media');
+            if (media) {
+              try {
+                if (window.matchMedia && !window.matchMedia(media).matches) return false;
+              } catch (error) {
+                return false;
+              }
+            }
+            var type = source.getAttribute('type');
+            return !type || /^image\/(jpeg|jpg|png|gif|webp|avif|bmp)$/i.test(type);
+          }
+
+          /**
            * The URL the pipeline should download. A lazy chapter usually has a small thumbnail in
            * src/currentSrc and the real strip in data-src, srcset or a <picture> source; keeping
            * the first URL found was why translated pages came back soft and then got stretched
@@ -379,31 +398,48 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               if (entry && known.indexOf(entry) < 0) known.push(entry);
             }
 
+            var current = mtResolveUrl(img.currentSrc || img.src || '');
+            var currentWidth = img.naturalWidth || 0;
+            // The browser already evaluated the <picture> media/type rules and any srcset when
+            // it chose currentSrc. If that image is at least as wide as the column, it is the
+            // right artwork and re-picking another source can only replace it with a different
+            // crop (the desktop variant of a <picture>, for example).
+            if (current && currentWidth > 0 && needed > 0 && currentWidth >= needed) {
+              return { url: current, width: currentWidth };
+            }
+
             if (lazyRescue) {
               var picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+              var pictureMatched = false;
               if (picture) {
                 var sources = picture.querySelectorAll('source');
-                for (var s = 0; s < sources.length; s++) {
+                for (var s = 0; s < sources.length && !pictureMatched; s++) {
+                  if (!mtSourceApplies(sources[s])) continue;
                   var sourceSet = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
+                  if (!sourceSet) continue;
                   var parsed = mtParseSrcset(sourceSet);
+                  var before = known.length;
                   for (var p = 0; p < parsed.length; p++) {
                     addKnown(parsed[p].url, mtDescriptorWidth(parsed[p].descriptor, img));
                   }
+                  pictureMatched = known.length > before;
                 }
               }
-              var setAttrs = ['data-srcset', 'srcset'];
-              for (var a = 0; a < setAttrs.length; a++) {
-                var entries = mtParseSrcset(img.getAttribute(setAttrs[a]) || '');
-                for (var e = 0; e < entries.length; e++) {
-                  addKnown(entries[e].url, mtDescriptorWidth(entries[e].descriptor, img));
+              // The img's own srcset only applies when no picture source is selected.
+              if (!pictureMatched) {
+                var setAttrs = ['data-srcset', 'srcset'];
+                for (var a = 0; a < setAttrs.length; a++) {
+                  var entries = mtParseSrcset(img.getAttribute(setAttrs[a]) || '');
+                  for (var e = 0; e < entries.length; e++) {
+                    addKnown(entries[e].url, mtDescriptorWidth(entries[e].descriptor, img));
+                  }
                 }
               }
               var lazyAttrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
               for (var k = 0; k < lazyAttrs.length; k++) addLazy(img.getAttribute(lazyAttrs[k]));
             }
 
-            var current = mtResolveUrl(img.currentSrc || img.src || '');
-            if (current) addKnown(current, img.naturalWidth || 0);
+            if (current) addKnown(current, currentWidth);
             if (!current) addKnown(img.src, 0);
 
             var covered = known.filter(function (c) { return needed > 0 && c.width >= needed; })

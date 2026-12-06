@@ -35,6 +35,14 @@ global.window = {
   devicePixelRatio: 2,
   __mtAutoConfig: { lazyRescue: true },
   innerHeight: 800,
+  matchMedia: (query) => {
+    const min = /min-width:\s*(\d+)px/.exec(query);
+    const max = /max-width:\s*(\d+)px/.exec(query);
+    let matches = true;
+    if (min) matches = matches && 400 >= Number(min[1]);
+    if (max) matches = matches && 400 <= Number(max[1]);
+    return { matches };
+  },
 };
 global.document = { querySelectorAll: () => [], documentElement: { clientHeight: 800 } };
 
@@ -59,6 +67,12 @@ function image(options) {
     parentElement: parent,
     getAttribute: (name) => (attrs[name] === undefined ? null : attrs[name]),
     getBoundingClientRect: () => rect,
+  };
+}
+
+function fakeSource(attrs) {
+  return {
+    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
   };
 }
 
@@ -167,12 +181,6 @@ check(
   false,
 );
 
-if (failures > 0) {
-  console.error(`\n${failures} check(s) failed`);
-  process.exit(1);
-}
-console.log('\nall reader source checks passed');
-
 // <picture> sources override the img src, so a swap must release them and a reset restore them.
 const sourceAttributes = {
   srcset: 'https://cdn.test/p-1600.webp 1600w',
@@ -201,3 +209,72 @@ check('<picture> media is released too', sourceAttributes.media, undefined);
 window.__mtRestorePicture(pictureImage);
 check('<picture> srcset is restored on reset', sourceAttributes.srcset, 'https://cdn.test/p-1600.webp 1600w');
 check('<picture> media is restored on reset', sourceAttributes.media, '(min-width: 600px)');
+
+const desktopSource = fakeSource({
+  media: '(min-width: 900px)',
+  srcset: 'https://cdn.test/desktop-800.jpg 800w',
+});
+const mobileSource = fakeSource({
+  media: '(max-width: 899px)',
+  srcset: 'https://cdn.test/mobile-1600.jpg 1600w',
+});
+picked = window.__mtPickSource(
+  image({
+    src: 'https://cdn.test/thumb-300.jpg',
+    parent: {
+      tagName: 'PICTURE',
+      getBoundingClientRect: () => ({ width: 400, height: 600 }),
+      querySelectorAll: () => [desktopSource, mobileSource],
+    },
+  }),
+);
+check(
+  'picture media keeps the desktop crop off a phone',
+  picked.url,
+  'https://cdn.test/mobile-1600.jpg',
+);
+
+picked = window.__mtPickSource(
+  image({
+    src: 'https://cdn.test/thumb-300.jpg',
+    currentSrc: 'https://cdn.test/mobile-1600.jpg',
+    naturalWidth: 1600,
+    naturalHeight: 2400,
+    parent: {
+      tagName: 'PICTURE',
+      getBoundingClientRect: () => ({ width: 400, height: 600 }),
+      querySelectorAll: () => [desktopSource, mobileSource],
+    },
+  }),
+);
+check(
+  'the browser-selected image wins over a non-matching picture crop',
+  picked.url,
+  'https://cdn.test/mobile-1600.jpg',
+);
+
+const svgSource = fakeSource({
+  type: 'image/svg+xml',
+  srcset: 'https://cdn.test/art.svg 1600w',
+});
+const webpSource = fakeSource({
+  type: 'image/webp',
+  srcset: 'https://cdn.test/webp-1600.webp 1600w',
+});
+picked = window.__mtPickSource(
+  image({
+    src: 'https://cdn.test/thumb-300.jpg',
+    parent: {
+      tagName: 'PICTURE',
+      getBoundingClientRect: () => ({ width: 400, height: 600 }),
+      querySelectorAll: () => [svgSource, webpSource],
+    },
+  }),
+);
+check('an SVG picture source is skipped for the WebP one', picked.url, 'https://cdn.test/webp-1600.webp');
+
+if (failures > 0) {
+  console.error(`\n${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('\nall reader source checks passed');
