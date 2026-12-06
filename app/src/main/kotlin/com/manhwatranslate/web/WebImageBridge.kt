@@ -409,7 +409,7 @@ class WebImageBridge(
                         describe(image, result)
                         noteResolution(image, page, plan)
                         if (!policy.enableSafeOriginalPreserve || translated > 0) {
-                            publish(image.index, result.image, policy.jpegQuality)
+                            publish(image.index, result.image, policy.jpegQuality, generation)
                         }
                     } finally {
                         if (isScriptLeader) {
@@ -481,8 +481,7 @@ class WebImageBridge(
     )
 
     /** Hands one rendered page to the WebView under a fresh token. */
-    private suspend fun publish(index: Int, image: ArgbImage, jpegQuality: Int) {
-        val session = sessionGeneration.get()
+    private suspend fun publish(index: Int, image: ArgbImage, jpegQuality: Int, session: Long) {
         val token = "$index-${System.currentTimeMillis()}.jpg"
         val jpeg = encodeJpeg(image, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
         if (sessionGeneration.get() != session) return
@@ -608,7 +607,7 @@ class WebImageBridge(
             )
             describeCounts(index, regions, translated, skipped, unerased)
             if (!policy.enableSafeOriginalPreserve || translated > 0) {
-                publishBitmap(index, full, policy.jpegQuality)
+                publishBitmap(index, full, policy.jpegQuality, generation)
             }
             return true
         } catch (error: OutOfMemoryError) {
@@ -662,8 +661,7 @@ class WebImageBridge(
     }
 
     /** Encodes one stitched native bitmap and hands it to the WebView under a fresh token. */
-    private suspend fun publishBitmap(index: Int, bitmap: Bitmap, jpegQuality: Int) {
-        val session = sessionGeneration.get()
+    private suspend fun publishBitmap(index: Int, bitmap: Bitmap, jpegQuality: Int, session: Long) {
         val token = "$index-${System.currentTimeMillis()}.jpg"
         val jpeg = withContext(Dispatchers.Default) {
             try {

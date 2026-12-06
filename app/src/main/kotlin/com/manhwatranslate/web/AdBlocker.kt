@@ -580,6 +580,11 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               img.style.opacity = '1';
             };
             img.addEventListener('load', reveal, { once: true });
+            img.addEventListener('load', function () {
+              // Only a successful translated load clears the fail count. The error handler
+              // restores the original src, whose load must not forgive the failed attempt.
+              if (img.src === url) img.__mtFails = 0;
+            }, { once: true });
             // A page whose bytes are gone must not leave a broken or half-faded frame: put the
             // site's own image back and let the next press try again.
             img.addEventListener('error', function () {
