@@ -297,6 +297,7 @@ class LocalLlmTranslationProvider(
                         source = texts[index],
                         target = target,
                         tuning = tuning,
+                        applyComicStyle = false,
                     )
                 }
             }
@@ -376,6 +377,7 @@ class LocalLlmTranslationProvider(
                         source = sources[index],
                         target = target,
                         tuning = tuning,
+                        applyComicStyle = false,
                     )
                 }
             }
@@ -388,7 +390,7 @@ class LocalLlmTranslationProvider(
         target: TranslationLanguage,
         tuning: TranslationTuning,
     ): List<String> {
-        val system = LlmPrompt.system(target, tuning)
+        val system = LlmPrompt.system(target, tuning, compact = true)
         val user = LlmPrompt.user(texts)
         val charBudget = texts.sumOf { it.length }
         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + texts.size * 24).toInt().coerceIn(64, 240)
@@ -413,11 +415,7 @@ class LocalLlmTranslationProvider(
     ): String {
         val cleanInput = text.trim()
         if (cleanInput.isEmpty()) return text
-        val styleLine = tuning.comicStyle.hint
-        val uncensoredNote = if (tuning.uncensored) " Keep uncensored swearing/slang raw." else ""
-        val customNote = tuning.customPrompt.trim().takeIf { it.isNotEmpty() }?.let { " Rule: $it." }.orEmpty()
-        val system = "You are a comic translator. Translate this manhwa dialogue concisely into ${target.label} " +
-            "($styleLine).$uncensoredNote$customNote Output ONLY the translation."
+        val system = LlmPrompt.system(target, tuning, compact = true)
         val maxPredict = (cleanInput.length * (tuning.speedPreset.llmPredictMultiplier + 0.5f)).toInt().coerceIn(32, 128)
         val raw = runGeneration(
             model = model,

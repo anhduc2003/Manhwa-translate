@@ -15,6 +15,7 @@ import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
@@ -75,6 +76,7 @@ class TranslationEngine(
         options: PipelineOptions = settings.toPipelineOptions().copy(maxTileHeight = tileHeightFor(page.height)),
         onTranslating: suspend () -> Unit = {},
         onDetected: (List<TextRegion>) -> Unit = {},
+        translationContext: TranslationContext? = null,
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         prepareModels(settings)
@@ -85,6 +87,7 @@ class TranslationEngine(
             onTranslating = onTranslating,
             onDetected = onDetected,
             onProgress = onProgress,
+            translationContext = translationContext,
         )
     }
 

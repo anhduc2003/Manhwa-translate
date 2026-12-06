@@ -69,6 +69,47 @@ class TranslationServiceTest {
         assertTrue(provider.batches.all { it.size <= 2 })
     }
 
+    private class ContextProvider : ContextualTranslationProvider {
+        val contexts = ArrayList<TranslationContext>()
+        override val id = "context"
+        override val displayName = "Context"
+        override val recommendedBatchSize = 2
+
+        override suspend fun translateWithContext(
+            texts: List<String>,
+            sourceLanguage: SourceScript,
+            target: TranslationLanguage,
+            context: TranslationContext,
+        ): List<String> {
+            contexts += context
+            return texts.map { "vi:$it" }
+        }
+    }
+
+    @Test
+    fun `every batch of a page receives the whole page context`() = runBlocking {
+        val provider = ContextProvider()
+        val service = TranslationService(provider, maxRetries = 0)
+        val regions = (0 until 5).map { region(it, "line $it") }
+        service.translate(
+            regions = regions,
+            script = SourceScript.KOREAN,
+            target = TranslationLanguage.VIETNAMESE,
+            context = TranslationContext(
+                pageUrl = "https://example.test/chapter-1",
+                pageIndex = 2,
+                pageCount = 7,
+            ),
+        )
+        assertEquals(3, provider.contexts.size)
+        provider.contexts.forEach { context ->
+            assertEquals("https://example.test/chapter-1", context.pageUrl)
+            assertEquals(2, context.pageIndex)
+            assertEquals(7, context.pageCount)
+            assertEquals((0 until 5).map { "line $it" }, context.sourceLines)
+        }
+    }
+
     @Test
     fun `a failed batch keeps the original text and reports a warning`() = runBlocking {
         val provider = FakeProvider(failOn = "boom")

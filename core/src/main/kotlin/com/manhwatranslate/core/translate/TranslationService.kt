@@ -46,6 +46,7 @@ class TranslationService(
         script: SourceScript,
         target: TranslationLanguage,
         minLetterCount: Int = 1,
+        context: TranslationContext? = null,
         onProgress: (Float) -> Unit = {},
     ): TranslationBatchResult {
         val warnings = ArrayList<String>()
@@ -73,6 +74,11 @@ class TranslationService(
         val groups = workable.groupBy { region ->
             if (region.script == SourceScript.AUTO) script else region.script
         }
+        // The page context is built here, once, so every batch of a long page sees the same
+        // characters and the same reading order instead of only its own chunk.
+        val pageContext = (context ?: TranslationContext()).copy(
+            sourceLines = workable.map { it.text.trim() }.filter { it.isNotEmpty() },
+        )
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
         val totalBatches = groups.values.sumOf { group ->
             (group.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct().size + batchSize - 1) / batchSize
@@ -91,7 +97,7 @@ class TranslationService(
                 pending.chunked(batchSize).map { batch ->
                     async {
                         gate.withPermit {
-                            val attempt = translateBatchWithRetry(batch, groupScript, target)
+                            val attempt = translateBatchWithRetry(batch, groupScript, target, pageContext)
                             Triple(groupScript, batch, attempt)
                         }
                     }
@@ -137,13 +143,18 @@ class TranslationService(
         batch: List<String>,
         script: SourceScript,
         target: TranslationLanguage,
+        context: TranslationContext,
     ): BatchAttempt {
         val warnings = ArrayList<String>()
         var attempt = 0
         var lastError: Throwable? = null
         while (attempt <= maxRetries) {
             try {
-                val result = provider.translate(batch, script, target)
+                val result = if (provider is ContextualTranslationProvider) {
+                    provider.translateWithContext(batch, script, target, context)
+                } else {
+                    provider.translate(batch, script, target)
+                }
                 if (result.size == batch.size && !isEchoResult(batch, result)) {
                     return BatchAttempt(result, true)
                 }
@@ -168,7 +179,11 @@ class TranslationService(
         for (fallback in backups) {
             if (fallback === provider) continue
             val recovered = try {
-                fallback.translate(batch, script, target)
+                if (fallback is ContextualTranslationProvider) {
+                    fallback.translateWithContext(batch, script, target, context)
+                } else {
+                    fallback.translate(batch, script, target)
+                }
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 rejected += "${fallback.displayName}: ${error.message ?: error.javaClass.simpleName}"

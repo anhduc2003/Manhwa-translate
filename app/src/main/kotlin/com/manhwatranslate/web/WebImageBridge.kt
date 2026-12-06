@@ -12,6 +12,7 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.PageSlicer
@@ -321,6 +322,11 @@ class WebImageBridge(
                     held = pixelBudget.acquire(readingMb)
                     try {
                         if (sessionGeneration.get() != generation) return@withPermit
+                        val translationContext = TranslationContext(
+                            pageUrl = pageUrl,
+                            pageIndex = image.index + 1,
+                            pageCount = pending.get(),
+                        )
                         if (slices != null) {
                             val sliced = translateSlices(
                                 index = image.index,
@@ -329,6 +335,7 @@ class WebImageBridge(
                                 slices = slices,
                                 slicePixels = slicePixels,
                                 stitchMb = stitchMb,
+                                translationContext = translationContext,
                                 generation = generation,
                                 policy = policy,
                                 isScriptLeader = isScriptLeader,
@@ -373,6 +380,7 @@ class WebImageBridge(
                                 }
                             },
                             onProgress = { progress -> clock.onProgress(progress) },
+                            translationContext = translationContext,
                         )
                         if (sessionGeneration.get() != generation) return@withPermit
                         clock.finish()
@@ -474,6 +482,7 @@ class WebImageBridge(
         slices: Int,
         slicePixels: Int,
         stitchMb: Int,
+        translationContext: TranslationContext,
         generation: Long,
         policy: WebAutoExecutionPolicy,
         isScriptLeader: Boolean,
@@ -523,6 +532,7 @@ class WebImageBridge(
                     segment,
                     effectiveSettings,
                     options = engine.webOptions(effectiveSettings, segment.height),
+                    translationContext = translationContext,
                     // The whole page's reservation is held until every slice is copied; releasing
                     // it on one slice's network wait would let another page take the same memory.
                     onTranslating = {},

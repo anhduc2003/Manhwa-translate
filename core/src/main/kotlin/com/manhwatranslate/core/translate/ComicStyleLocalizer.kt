@@ -99,14 +99,23 @@ object ComicStyleLocalizer {
         source: String,
         target: TranslationLanguage,
         tuning: TranslationTuning,
+        /**
+         * Prompt-driven LLMs already choose the phrasing and pronoun pair from the page context.
+         * Rewriting their output with the blind calque/pronoun pass is what produced "tôi/cậu" on
+         * one line and "tao/mày" on the next, so those callers turn this off. Glossary, spacing and
+         * the uncensored pass still apply.
+         */
+        applyComicStyle: Boolean = true,
     ): String {
         var out = applyGlossary(translated, tuning.glossaryRules).trim()
         if (out.isEmpty()) return out
         if (target != TranslationLanguage.VIETNAMESE) return out
 
-        if (tuning.comicStyle != ComicTranslationStyle.LITERAL) {
+        if (tuning.comicStyle != ComicTranslationStyle.LITERAL && applyComicStyle) {
             out = applyCalqueFixes(out)
             out = applyPronouns(out, tuning.comicStyle)
+            out = polishVietnameseSpacing(out, source)
+        } else {
             out = polishVietnameseSpacing(out, source)
         }
 
