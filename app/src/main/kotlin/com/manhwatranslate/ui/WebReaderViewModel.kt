@@ -14,11 +14,14 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.export.ChapterExportOptions
 import com.manhwatranslate.export.ChapterDraftStore
+import com.manhwatranslate.export.DraftSnapshot
 import com.manhwatranslate.export.ChapterZipExporter
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.WebImageBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +85,7 @@ class WebReaderViewModel(
     private val draftStore = ChapterDraftStore(application)
     private val draftJobs = ArrayList<Job>()
     private val draftWriteFailures = AtomicInteger(0)
+    private val draftGeneration = AtomicInteger(0)
     private val draftLock = Any()
     private val exporter by lazy {
         ChapterZipExporter(application, container.imageStore, container.projectStore)
@@ -106,9 +110,12 @@ class WebReaderViewModel(
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
             val bytes = this@WebReaderViewModel.bridge.serve(token)
             if (bytes != null) {
+                val generation = draftGeneration.get()
                 synchronized(draftLock) {
                     draftJobs += viewModelScope.launch(Dispatchers.IO) {
                         runCatching { draftStore.savePage(index, bytes) }.onFailure { error ->
+                            if (error is CancellationException) return@onFailure
+                            if (draftGeneration.get() != generation) return@onFailure
                             draftWriteFailures.incrementAndGet()
                             _state.update { current ->
                                 current.copy(
@@ -214,7 +221,11 @@ class WebReaderViewModel(
         bridge.clear()
         draftStore.reset()
         draftWriteFailures.set(0)
-        synchronized(draftLock) { draftJobs.clear() }
+        draftGeneration.incrementAndGet()
+        synchronized(draftLock) {
+            draftJobs.forEach { it.cancel() }
+            draftJobs.clear()
+        }
         _state.update { current ->
             rebuildPolicy(
                 current.copy(
@@ -259,25 +270,35 @@ class WebReaderViewModel(
 
     fun exportChapter(options: ChapterExportOptions) {
         if (_state.value.exporting) return
-        val snapshot = runCatching { draftStore.snapshot() }.getOrElse { error ->
-            _state.value = _state.value.copy(
-                message = "Không đọc được bản nháp để xuất ZIP: ${error.message}",
-            )
-            return
-        }
-        if (snapshot.isEmpty()) {
-            _state.value = _state.value.copy(message = "Chưa có trang dịch nào để xuất ZIP")
-            return
-        }
+        _state.value = _state.value.copy(exporting = true, message = "Đang chuẩn bị ZIP…")
         viewModelScope.launch {
-            _state.value = _state.value.copy(exporting = true, message = "Đang xuất ZIP…")
+            var snapshot: DraftSnapshot? = null
             try {
+                // Copying a 100 MB chapter out of the live draft belongs on IO, not the main
+                // thread that delivered the export tap.
+                snapshot = withContext(Dispatchers.IO) { draftStore.snapshot() }
+                val prepared = snapshot
+                if (prepared.pages.isEmpty()) {
+                    _state.value = _state.value.copy(
+                        exporting = false,
+                        message = if (prepared.failed > 0) {
+                            "Không sao chép được trang nào để xuất ZIP"
+                        } else {
+                            "Chưa có trang dịch nào để xuất ZIP"
+                        },
+                    )
+                    return@launch
+                }
+                _state.value = _state.value.copy(message = "Đang xuất ZIP…")
                 val result = exporter.export(
-                    pages = snapshot,
+                    pages = prepared.pages,
                     options = options.copy(saveProject = options.saveProject || options.openInEditor),
                     settings = settings,
                 )
-                val suffix = if (result.skipped > 0) ", bỏ qua ${result.skipped} trang lỗi" else ""
+                val suffix = buildString {
+                    val skipped = result.skipped + prepared.failed
+                    if (skipped > 0) append(", bỏ qua $skipped trang lỗi")
+                }
                 val projectNote = when {
                     result.projectSaved > 0 && result.projectFailed == 0 ->
                         ", đã lưu ${result.projectSaved} trang vào dự án"
@@ -301,13 +322,15 @@ class WebReaderViewModel(
                 if (options.openInEditor) {
                     result.firstProjectPageId?.let { _events.emit(WebReaderEvent.OpenEditor(it)) }
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     exporting = false,
                     message = "Không xuất được ZIP: ${error.message}",
                 )
             } finally {
-                draftStore.discard(snapshot)
+                snapshot?.let { draftStore.discard(it) }
             }
         }
     }
@@ -345,7 +368,11 @@ class WebReaderViewModel(
         bridge.clear()
         draftStore.reset()
         draftWriteFailures.set(0)
-        synchronized(draftLock) { draftJobs.clear() }
+        draftGeneration.incrementAndGet()
+        synchronized(draftLock) {
+            draftJobs.forEach { it.cancel() }
+            draftJobs.clear()
+        }
         _state.value = _state.value.copy(
             translatedCount = 0,
             totalImages = 0,

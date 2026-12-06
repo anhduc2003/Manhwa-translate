@@ -27,6 +27,13 @@ import java.util.UUID
 /** A translated page waiting in the chapter draft, already encoded as the bridge's JPEG. */
 data class DraftPage(val index: Int, val file: File)
 
+/** Pages copied out of the live draft, plus how many copies failed and where they live. */
+data class DraftSnapshot(
+    val pages: List<DraftPage>,
+    val failed: Int,
+    val directory: File?,
+)
+
 /**
  * Stores translated pages on disk while a web chapter runs. Keeping them out of RAM matters:
  * a 20-strip chapter is roughly 100 MB of JPEG and the reader is also holding the next page.
@@ -34,17 +41,26 @@ data class DraftPage(val index: Int, val file: File)
 class ChapterDraftStore(context: Context) {
 
     private val root = File(context.cacheDir, "chapter-draft")
+    private var sessionId = 0
+    private var sessionDir = File(root, "0")
 
+    /**
+     * Each load gets its own directory. A write that was already inside blocking file I/O when
+     * the chapter changed can only recreate its old directory, never mix bytes into the new one.
+     */
     @Synchronized
     fun reset() {
-        root.deleteRecursively()
-        root.mkdirs()
+        val previous = sessionDir
+        sessionId++
+        sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
+        previous.deleteRecursively()
     }
 
     @Synchronized
     fun savePage(index: Int, bytes: ByteArray) {
-        root.mkdirs()
-        val target = File(root, "%04d.jpg".format(index + 1))
+        val dir = sessionDir
+        dir.mkdirs()
+        val target = File(dir, "%04d.jpg".format(index + 1))
         val temp = File(root, "${target.name}.tmp")
         temp.writeBytes(bytes)
         if (target.exists()) target.delete()
@@ -55,7 +71,7 @@ class ChapterDraftStore(context: Context) {
     }
 
     @Synchronized
-    fun pages(): List<DraftPage> = root.listFiles()
+    fun pages(): List<DraftPage> = sessionDir.listFiles()
         .orEmpty()
         .filter { it.isFile && it.extension.equals("jpg", ignoreCase = true) }
         .mapNotNull { file ->
@@ -66,6 +82,7 @@ class ChapterDraftStore(context: Context) {
     @Synchronized
     fun clear() {
         root.deleteRecursively()
+        sessionDir = File(root, sessionId.toString())
     }
 
     /**
@@ -73,22 +90,31 @@ class ChapterDraftStore(context: Context) {
      * then reset/reuse the live draft without deleting pages the exporter is still reading.
      */
     @Synchronized
-    fun snapshot(): List<DraftPage> {
+    fun snapshot(): DraftSnapshot {
         val current = pages()
-        if (current.isEmpty()) return emptyList()
+        if (current.isEmpty()) return DraftSnapshot(emptyList(), 0, null)
         val dir = File(root.parentFile, "chapter-export-${UUID.randomUUID()}")
         dir.mkdirs()
-        return current.mapNotNull { page ->
+        var failed = 0
+        val copied = current.mapNotNull { page ->
             val target = File(dir, page.file.name)
             runCatching {
                 page.file.copyTo(target, overwrite = true)
                 DraftPage(page.index, target)
-            }.getOrNull()
+            }.getOrElse {
+                failed++
+                null
+            }
         }
+        if (copied.isEmpty()) {
+            dir.deleteRecursively()
+            return DraftSnapshot(emptyList(), failed, null)
+        }
+        return DraftSnapshot(copied, failed, dir)
     }
 
-    fun discard(pages: List<DraftPage>) {
-        pages.firstOrNull()?.file?.parentFile?.deleteRecursively()
+    fun discard(snapshot: DraftSnapshot) {
+        snapshot.directory?.deleteRecursively()
     }
 }
 
