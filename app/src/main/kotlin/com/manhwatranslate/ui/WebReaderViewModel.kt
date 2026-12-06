@@ -111,9 +111,10 @@ class WebReaderViewModel(
             val bytes = this@WebReaderViewModel.bridge.serve(token)
             if (bytes != null) {
                 val generation = draftGeneration.get()
+                val session = draftStore.session()
                 synchronized(draftLock) {
                     draftJobs += viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { draftStore.savePage(index, bytes) }.onFailure { error ->
+                        runCatching { draftStore.savePage(index, bytes, session) }.onFailure { error ->
                             if (error is CancellationException) return@onFailure
                             if (draftGeneration.get() != generation) return@onFailure
                             draftWriteFailures.incrementAndGet()

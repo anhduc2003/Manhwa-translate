@@ -40,34 +40,40 @@ data class DraftSnapshot(
  */
 class ChapterDraftStore(context: Context) {
 
+    data class DraftSession(val id: Int, val directory: File)
+
     private val root = File(context.cacheDir, "chapter-draft")
+    private val cleanup = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var sessionId = 0
-    private var sessionDir = File(root, "0")
+    private var sessionDir = File(root, "0").apply { mkdirs() }
 
-    /**
-     * Each load gets its own directory. A write that was already inside blocking file I/O when
-     * the chapter changed can only recreate its old directory, never mix bytes into the new one.
-     */
+    /** Captured when a page arrives; a stale write is skipped if the chapter has changed. */
     @Synchronized
-    fun reset() {
-        val previous = sessionDir
-        sessionId++
-        sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
-        previous.deleteRecursively()
-    }
+    fun session(): DraftSession = DraftSession(sessionId, sessionDir)
 
     @Synchronized
-    fun savePage(index: Int, bytes: ByteArray) {
-        val dir = sessionDir
+    fun savePage(index: Int, bytes: ByteArray, session: DraftSession) {
+        if (session.id != sessionId) return
+        val dir = session.directory
         dir.mkdirs()
         val target = File(dir, "%04d.jpg".format(index + 1))
-        val temp = File(root, "${target.name}.tmp")
+        val temp = File(dir, "${target.name}.tmp")
         temp.writeBytes(bytes)
         if (target.exists()) target.delete()
         if (!temp.renameTo(target)) {
             temp.copyTo(target, overwrite = true)
             temp.delete()
         }
+    }
+
+    fun reset() {
+        val previous: File
+        synchronized(this) {
+            previous = sessionDir
+            sessionId++
+            sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
+        }
+        cleanup.execute { previous.deleteRecursively() }
     }
 
     @Synchronized
@@ -79,42 +85,40 @@ class ChapterDraftStore(context: Context) {
         }
         .sortedBy { it.index }
 
-    @Synchronized
     fun clear() {
-        root.deleteRecursively()
-        sessionDir = File(root, sessionId.toString())
+        val previous: File
+        synchronized(this) {
+            previous = sessionDir
+            sessionId++
+            sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
+        }
+        cleanup.execute { previous.deleteRecursively() }
     }
 
     /**
-     * Copies the current draft to a session directory that a running export owns. Navigation can
-     * then reset/reuse the live draft without deleting pages the exporter is still reading.
+     * Hands the current session to an export by renaming its directory. Rename is O(1), so a
+     * 100 MB chapter does not spend seconds copying while holding the store lock. A new empty
+     * session is ready for pages that arrive after the snapshot.
      */
     @Synchronized
     fun snapshot(): DraftSnapshot {
         val current = pages()
         if (current.isEmpty()) return DraftSnapshot(emptyList(), 0, null)
         val dir = File(root.parentFile, "chapter-export-${UUID.randomUUID()}")
-        dir.mkdirs()
-        var failed = 0
-        val copied = current.mapNotNull { page ->
-            val target = File(dir, page.file.name)
-            runCatching {
-                page.file.copyTo(target, overwrite = true)
-                DraftPage(page.index, target)
-            }.getOrElse {
-                failed++
-                null
-            }
+        if (!sessionDir.renameTo(dir)) {
+            return DraftSnapshot(emptyList(), current.size, null)
         }
-        if (copied.isEmpty()) {
-            dir.deleteRecursively()
-            return DraftSnapshot(emptyList(), failed, null)
-        }
-        return DraftSnapshot(copied, failed, dir)
+        sessionId++
+        sessionDir = File(root, sessionId.toString()).apply { mkdirs() }
+        return DraftSnapshot(
+            pages = current.map { DraftPage(it.index, File(dir, it.file.name)) },
+            failed = 0,
+            directory = dir,
+        )
     }
 
     fun discard(snapshot: DraftSnapshot) {
-        snapshot.directory?.deleteRecursively()
+        snapshot.directory?.let { dir -> cleanup.execute { dir.deleteRecursively() } }
     }
 }
 
