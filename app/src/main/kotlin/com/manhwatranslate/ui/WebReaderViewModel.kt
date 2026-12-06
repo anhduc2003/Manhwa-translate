@@ -127,8 +127,11 @@ class WebReaderViewModel(
                         }
                     }
                 }
+                // A navigation can clear the cache between the bridge's main-thread hop and
+                // this callback. Applying a token that no longer resolves would put a broken
+                // image over the next chapter; only apply results still in this session.
+                onApplyImage?.invoke(index, url)
             }
-            onApplyImage?.invoke(index, url)
         },
         onFailed = { index, reason ->
             if (index < 0) {
