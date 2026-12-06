@@ -78,7 +78,7 @@ class WebImageBridge(
     private val settingsProvider: () -> AppSettings,
     private val policyProvider: () -> WebAutoExecutionPolicy = { WebAutoTools.buildPolicy() },
     private val onFeedback: (oom: Boolean, rateLimited: Boolean) -> Unit = { _, _ -> },
-    private val onTranslated: (index: Int, token: String) -> Unit,
+    private val onTranslated: (index: Int, token: String, session: Long) -> Unit,
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onFinished: (PageTranslationReport) -> Unit = {},
@@ -482,11 +482,15 @@ class WebImageBridge(
 
     /** Hands one rendered page to the WebView under a fresh token. */
     private suspend fun publish(index: Int, image: ArgbImage, jpegQuality: Int) {
+        val session = sessionGeneration.get()
         val token = "$index-${System.currentTimeMillis()}.jpg"
         val jpeg = encodeJpeg(image, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
+        if (sessionGeneration.get() != session) return
         cache[token] = jpeg
         remember(token)
-        withContext(Dispatchers.Main) { onTranslated(index, token) }
+        withContext(Dispatchers.Main) {
+            if (sessionGeneration.get() == session) onTranslated(index, token, session)
+        }
     }
 
     /**
@@ -659,6 +663,7 @@ class WebImageBridge(
 
     /** Encodes one stitched native bitmap and hands it to the WebView under a fresh token. */
     private suspend fun publishBitmap(index: Int, bitmap: Bitmap, jpegQuality: Int) {
+        val session = sessionGeneration.get()
         val token = "$index-${System.currentTimeMillis()}.jpg"
         val jpeg = withContext(Dispatchers.Default) {
             try {
@@ -672,9 +677,12 @@ class WebImageBridge(
                 bitmap.recycle()
             }
         }
+        if (sessionGeneration.get() != session) return
         cache[token] = jpeg
         remember(token)
-        withContext(Dispatchers.Main) { onTranslated(index, token) }
+        withContext(Dispatchers.Main) {
+            if (sessionGeneration.get() == session) onTranslated(index, token, session)
+        }
     }
 
     /**
@@ -722,6 +730,8 @@ class WebImageBridge(
     }
 
     fun serve(token: String): ByteArray? = cache[token]
+
+    fun isCurrentSession(session: Long): Boolean = sessionGeneration.get() == session
 
     /** Clears cached results and invalidates any in-flight jobs from the previous page/session. */
     fun clear() {

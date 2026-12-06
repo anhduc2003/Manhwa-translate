@@ -580,9 +580,6 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               img.style.opacity = '1';
             };
             img.addEventListener('load', reveal, { once: true });
-            img.addEventListener('load', function () {
-              img.__mtFails = 0;
-            }, { once: true });
             // A page whose bytes are gone must not leave a broken or half-faded frame: put the
             // site's own image back and let the next press try again.
             img.addEventListener('error', function () {
