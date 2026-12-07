@@ -65,6 +65,13 @@ interface TileRecognizer {
     suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion>
 
     /**
+     * Reads one tile with at most [maxPixels] after the recognizer's own scaling. Backends that
+     * do not expose that budget keep the two-argument implementation.
+     */
+    suspend fun recognize(tile: ImageTile, script: SourceScript, maxPixels: Int): List<TextRegion> =
+        recognize(tile, script)
+
+    /**
      * Opens whatever the recognizer loads lazily so the first tile does not pay for it. Called on
      * a worker thread when the reader opens; a recognizer with nothing to warm keeps the default.
      */
@@ -109,6 +116,11 @@ data class PipelineOptions(
     val bandMarginPx: Int = 320,
     /** Run the bundled on-device U-Net detector to recover missed small/artwork text. */
     val detectMissedText: Boolean = false,
+    /**
+     * Pixels one OCR tile may be scaled to. A web chapter of tall strips can lower this to read
+     * each tile faster without changing the resolution of the rendered page.
+     */
+    val ocrPixelBudget: Int = 2_200_000,
 )
 
 /**
@@ -1021,7 +1033,7 @@ class TranslationPipeline(
                 ImageTile(tile.index, tile.rect.translated(0, pageOffsetY), tile.image)
             }
             val found = try {
-                activeRecognizer.recognize(turned, scriptFor(options))
+                activeRecognizer.recognize(turned, scriptFor(options), options.ocrPixelBudget)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 retryWithBackup(error, turned, scriptFor(options), warnings, tile.index)
@@ -1087,7 +1099,7 @@ class TranslationPipeline(
                 tile.image.rotated(rotation),
             )
             val regions = try {
-                activeRecognizer.recognize(turned, scriptFor(options))
+                activeRecognizer.recognize(turned, scriptFor(options), options.ocrPixelBudget)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()
@@ -1280,7 +1292,7 @@ class TranslationPipeline(
                                 ?: return@withPermit region
                             val tile = ImageTile(index = 0, rect = rect, image = page.crop(rect))
                             val reread = try {
-                                activeRecognizer.recognize(tile, scriptFor(options))
+                                activeRecognizer.recognize(tile, scriptFor(options), options.ocrPixelBudget)
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (error: Throwable) {
@@ -1331,7 +1343,7 @@ class TranslationPipeline(
             if (crop.width < MIN_EXTRA_SIDE || crop.height < MIN_EXTRA_SIDE) return@forEachIndexed
             val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
             val regions = try {
-                activeRecognizer.recognize(tile, scriptFor(options))
+                activeRecognizer.recognize(tile, scriptFor(options), options.ocrPixelBudget)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 emptyList()

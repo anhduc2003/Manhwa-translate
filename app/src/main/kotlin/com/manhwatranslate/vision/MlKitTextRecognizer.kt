@@ -48,8 +48,15 @@ class MlKitTextRecognizer : TileRecognizer {
         runCatching { listOf(latin, korean, chinese, japanese) }
     }
 
-    override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
-        val scale = recognizeScale(tile.image.width, tile.image.height)
+    override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> =
+        recognize(tile, script, RECOGNIZE_PIXEL_BUDGET)
+
+    override suspend fun recognize(
+        tile: ImageTile,
+        script: SourceScript,
+        maxPixels: Int,
+    ): List<TextRegion> {
+        val scale = recognizeScale(tile.image.width, tile.image.height, maxPixels)
         val bitmap = tile.image.toBitmap().let { original ->
             if (scale <= 1.01f) {
                 original
@@ -84,15 +91,15 @@ class MlKitTextRecognizer : TileRecognizer {
      * Narrow webtoon pages carry lettering that ML Kit reads better a little larger, so tiles are
      * upscaled before recognition and the boxes are scaled back afterwards.
      */
-    private fun recognizeScale(tileWidth: Int, tileHeight: Int): Float {
+    private fun recognizeScale(tileWidth: Int, tileHeight: Int, maxPixels: Int): Float {
         val byWidth = if (tileWidth >= 1180) 1f else (1180f / tileWidth.toFloat()).coerceIn(1f, 1.75f)
         val pixels = (tileWidth.toFloat() * tileHeight.toFloat()).coerceAtLeast(1f)
-        val byMemory = kotlin.math.sqrt(RECOGNIZE_PIXEL_BUDGET / pixels).coerceIn(1f, 1.75f)
+        val byMemory = kotlin.math.sqrt(maxPixels.coerceAtLeast(1) / pixels).coerceIn(1f, 1.75f)
         return minOf(byWidth, byMemory)
     }
 
     private companion object {
-        const val RECOGNIZE_PIXEL_BUDGET = 2_200_000f
+        const val RECOGNIZE_PIXEL_BUDGET = 2_200_000
     }
 
     private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {

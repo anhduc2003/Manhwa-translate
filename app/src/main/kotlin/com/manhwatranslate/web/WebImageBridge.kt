@@ -80,6 +80,7 @@ class WebImageBridge(
     private val settingsProvider: () -> AppSettings,
     private val policyProvider: () -> WebAutoExecutionPolicy = { WebAutoTools.buildPolicy() },
     private val onFeedback: (oom: Boolean, rateLimited: Boolean) -> Unit = { _, _ -> },
+    private val onActivity: (String) -> Unit = {},
     private val onTranslated: (index: Int, token: String, session: Long, bytes: ByteArray) -> Unit,
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
@@ -260,9 +261,11 @@ class WebImageBridge(
                 // turn hold nothing: a chapter queues every strip at once, and holding each strip's
                 // bytes while it waits would keep the whole chapter in memory for no gain.
                 pageGate.withPermit {
+                    onActivity("Đang tải ảnh ${image.index + 1}")
                     val fetched = download(image.src, policy)
                     if (sessionGeneration.get() != generation) return@withPermit
                     val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
+                    onActivity("Đang đọc ảnh ${image.index + 1}")
                     val pageBudgetMb = minOf(
                         PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes),
                         budgetOverrideMb ?: Int.MAX_VALUE,
@@ -367,6 +370,7 @@ class WebImageBridge(
                         val webOptions = engine.webOptions(effectiveSettings, page.height)
                         val clock = StageClock()
                         val releaseReadingBuffers: suspend () -> Unit = {
+                            onActivity("Đang dịch ảnh ${image.index + 1}")
                             val keep = minOf(held, waitingMb)
                             pixelBudget.release(held - keep)
                             held = keep
@@ -411,6 +415,7 @@ class WebImageBridge(
                         describe(image, result)
                         noteResolution(image, page, plan)
                         if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                            onActivity("Đang áp dụng ảnh ${image.index + 1}")
                             publish(image.index, result.image, policy.jpegQuality, generation)
                         }
                     } finally {
@@ -558,6 +563,7 @@ class WebImageBridge(
                 val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
                 val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
                 val clock = StageClock()
+                onActivity("Đang xử lý ảnh ${index + 1} · phần ${part + 1}/$slices")
                 val result = engine.processPage(
                     segment,
                     effectiveSettings,
@@ -608,6 +614,7 @@ class WebImageBridge(
             )
             describeCounts(index, regions, translated, skipped, unerased)
             if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                onActivity("Đang áp dụng ảnh ${index + 1}")
                 publishBitmap(index, full, policy.jpegQuality, generation)
             }
             return true
