@@ -91,6 +91,17 @@ tasks.register<JavaExec>("webPerf") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("realWeb") {
+    group = "application"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.RealWebMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"

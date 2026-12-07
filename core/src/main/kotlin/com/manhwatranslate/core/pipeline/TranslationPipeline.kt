@@ -57,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -399,6 +400,7 @@ class TranslationPipeline(
         val coreBottom: Int,
         val kept: List<TextRegion>,
         val skipped: List<TextRegion>,
+        val warnings: List<String> = emptyList(),
     )
 
     /**
@@ -430,8 +432,13 @@ class TranslationPipeline(
         // cut into bands must not restart it at every cut.
         val eraseBudget = EraseBudget(options.erasePatchBudgetMillis, options.eraseModelBudgetMillis)
 
-        val detections = ArrayList<BandDetection>(bands.size)
-        bands.forEachIndexed { index, band ->
+        // Detection per band is read-only on the page and is where a real webtoon strip spends most
+        // of its time (OCR over every tile), so bands are read two at a time. The ids and the
+        // result order are still assigned band by band below, so a parallel read changes only the
+        // wall clock.
+        val detections = arrayOfNulls<BandDetection>(bands.size)
+        suspend fun detectBand(index: Int) {
+            val band = bands[index]
             val base = index.toFloat() / bands.size
             val span = 1f / bands.size
             val margin = options.bandMarginPx.coerceAtLeast(0)
@@ -450,20 +457,37 @@ class TranslationPipeline(
                 )
             }
             scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
-            val detected = detect(slice, options, warnings, scoped, coreTop, coreBottom, contextTop)
-            val classified = classifyRegions(slice, detected, options, warnings)
-            val numbered = classified.kept.map { it.copy(id = nextId++) }
-            detections += BandDetection(
+            val bandWarnings = ArrayList<String>()
+            val detected = detect(slice, options, bandWarnings, scoped, coreTop, coreBottom, contextTop)
+            val classified = classifyRegions(slice, detected, options, bandWarnings)
+            detections[index] = BandDetection(
                 band = band,
                 contextTop = contextTop,
                 contextBottom = contextBottom,
                 coreTop = coreTop,
                 coreBottom = coreBottom,
-                kept = numbered,
+                kept = classified.kept,
                 skipped = classified.skipped,
+                warnings = bandWarnings,
             )
-            regions += numbered.map { it.translated(0, contextTop) }
-            skipped += classified.skipped.map { it.translated(0, contextTop) }
+        }
+        if (bands.size > 1 && !options.detectMissedText) {
+            val bandsInFlight = Semaphore(2)
+            coroutineScope {
+                bands.indices.forEach { index ->
+                    launch(Dispatchers.Default) { bandsInFlight.withPermit { detectBand(index) } }
+                }
+            }
+        } else {
+            bands.indices.forEach { index -> detectBand(index) }
+        }
+        for (index in bands.indices) {
+            val detection = detections[index] ?: continue
+            warnings += detection.warnings
+            val numbered = detection.kept.map { it.copy(id = nextId++) }
+            detections[index] = detection.copy(kept = numbered)
+            regions += numbered.map { it.translated(0, detection.contextTop) }
+            skipped += detection.skipped.map { it.translated(0, detection.contextTop) }
         }
 
         if (regions.isNotEmpty()) onDetected(regions)
@@ -483,7 +507,8 @@ class TranslationPipeline(
                 null
             }
 
-            detections.forEachIndexed { index, detection ->
+            detections.forEachIndexed { index, found ->
+                val detection = found ?: return@forEachIndexed
                 val base = index.toFloat() / bands.size
                 val span = 1f / bands.size
                 val slice = page.crop(
