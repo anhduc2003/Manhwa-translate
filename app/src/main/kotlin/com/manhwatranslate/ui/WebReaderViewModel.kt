@@ -207,6 +207,9 @@ class WebReaderViewModel(
                             autoTranslate = value.webAutoTranslate,
                             adBlockEnabled = value.webBlockAds,
                             blockerSources = value.webBlockerSources,
+                            enabledAutoSkills = value.webAutoSkills
+                                .mapNotNull { name -> WebAutoSkill.entries.firstOrNull { it.name == name } }
+                                .toSet(),
                             readerMode = value.webReaderMode,
                             desktopMode = value.webDesktopMode,
                             keepAwake = value.webKeepAwake,
@@ -420,13 +423,15 @@ class WebReaderViewModel(
     }
 
     fun toggleAutoSkill(skill: WebAutoSkill) {
-        _state.update { current ->
-            val next = if (skill in current.enabledAutoSkills) {
-                current.enabledAutoSkills - skill
-            } else {
-                current.enabledAutoSkills + skill
-            }
-            rebuildPolicy(current.copy(enabledAutoSkills = next))
+        val current = _state.value
+        val next = if (skill in current.enabledAutoSkills) {
+            current.enabledAutoSkills - skill
+        } else {
+            current.enabledAutoSkills + skill
+        }
+        _state.value = rebuildPolicy(current.copy(enabledAutoSkills = next))
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(webAutoSkills = next.map { skill -> skill.name }.toSet()) }
         }
     }
 
@@ -439,7 +444,14 @@ class WebReaderViewModel(
                 ),
             )
         }
-        viewModelScope.launch { container.settingsRepository.update { it.copy(webAutoTranslate = true) } }
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    webAutoTranslate = true,
+                    webAutoSkills = WebAutoSkill.entries.map { skill -> skill.name }.toSet(),
+                )
+            }
+        }
     }
 
     private fun recordSkillFeedback(oom: Boolean, rateLimited: Boolean) {

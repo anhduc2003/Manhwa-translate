@@ -96,6 +96,32 @@ let picked = window.__mtPickSource(
 );
 check('lazy data-src beats the thumbnail in src', picked.url, 'https://cdn.test/full-1600.jpg');
 
+const hiddenLogo = image({
+  src: 'https://site.test/christmas/logo.webp',
+  alt: 'Omega Scans Logo',
+  naturalWidth: 256,
+  naturalHeight: 256,
+  rect: { width: 0, height: 0, top: 0, bottom: 0 },
+});
+check(
+  'a hidden header logo is not treated as a chapter page',
+  window.__mtWorthTranslating(hiddenLogo, { url: 'https://site.test/christmas/logo.webp', width: 256 }),
+  false,
+);
+check(
+  'a native-width chapter strip is still a page',
+  window.__mtWorthTranslating(
+    image({
+      src: 'https://cdn.test/01.jpg',
+      naturalWidth: 720,
+      naturalHeight: 15960,
+      rect: { width: 390, height: 8645, top: 150, bottom: 8795 },
+    }),
+    { url: 'https://cdn.test/01.jpg', width: 720 },
+  ),
+  true,
+);
+
 picked = window.__mtPickSource(
   image({
     src: 'https://cdn.test/a-300.jpg',

@@ -17,6 +17,7 @@ import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.PageSlicer
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
+import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.ImageStore
@@ -307,6 +308,7 @@ class WebImageBridge(
                     }
                     val slices = if (
                         sliceBudgetMb > 0 &&
+                        WebAutoSkill.BAND_MEMORY_GUARD in policy.enabledSkills &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         speed != TranslationSpeedPreset.FAST &&
                         plan.sourceWidth.toLong() * plan.sourceHeight <= MAX_NATIVE_SLICE_PIXELS
@@ -771,6 +773,7 @@ class WebImageBridge(
         policy: WebAutoExecutionPolicy,
     ) {
         if (!settings.sourceScript.isAuto || chapterScript != null || regions.isEmpty()) return
+        if (WebAutoSkill.OCR_SCRIPT_SYNERGY !in policy.enabledSkills) return
         val scripts = regions.map { it.script }.filter { !it.isAuto }
         if (scripts.isEmpty()) return
         val dominant = scripts.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return

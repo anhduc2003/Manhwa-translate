@@ -58,6 +58,19 @@ class WebAutoToolsTest {
     }
 
     @Test
+    fun `turning a skill off removes its tools from the active set`() {
+        val policy = WebAutoTools.buildPolicy(
+            enabledSkills = WebAutoSkill.entries.toSet() - WebAutoSkill.DOM_HARVEST_SYNC,
+        )
+        val domTools = WebAutoTools.toolsForSkill(WebAutoSkill.DOM_HARVEST_SYNC).size
+
+        assertEquals(5, policy.activeSkillCount)
+        assertEquals(50 - domTools, policy.activeToolCount)
+        assertFalse(WebAutoTool.DOM_IMAGE_SELECTOR in policy.activeTools)
+        assertTrue(WebAutoTool.DATA_SRC_EXTRACTOR in policy.activeTools)
+    }
+
+    @Test
     fun `cross-skill feedback tightens memory budget and download concurrency`() {
         val stressed = WebAutoTools.buildPolicy(
             memoryPressureMode = true,
