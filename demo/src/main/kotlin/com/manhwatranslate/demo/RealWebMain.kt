@@ -17,6 +17,7 @@ import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.WebPipelineProfile
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import javax.imageio.ImageIO
 
@@ -82,17 +83,45 @@ fun main(args: Array<String>) {
         }
         val decodeMs = (System.nanoTime() - decodeBegan) / 1_000_000
         val options = WebPipelineProfile.options(base, speed, decoded.height)
+        // The app's default backend (FREE_AUTO -> Google's public endpoint), called exactly the
+        // way the reader calls it, so the rendered page shows a real translation.
         val provider = object : TranslationProvider {
-            override val id = "fake"
-            override val displayName = "Fake"
+            override val id = "google_free"
+            override val displayName = "Google Dịch (miễn phí)"
             override val recommendedBatchSize = 24
             override suspend fun translate(
                 texts: List<String>,
                 sourceLanguage: SourceScript,
                 target: TranslationLanguage,
             ): List<String> {
-                kotlinx.coroutines.delay(400)
-                return texts.map { "BẢN DỊCH $it" }
+                val fields = texts.joinToString("&") { "q=" + java.net.URLEncoder.encode(it, "UTF-8") }
+                val code = when (sourceLanguage) {
+                    SourceScript.KOREAN -> "ko"
+                    SourceScript.JAPANESE -> "ja"
+                    SourceScript.CHINESE -> "zh-CN"
+                    else -> "en"
+                }
+                val connection = java.net.URI(
+                    "https://translate.googleapis.com/translate_a/t?client=gtx&sl=$code&tl=vi&ie=UTF-8&oe=UTF-8",
+                ).toURL().openConnection()
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                connection.outputStream.use { it.write(fields.toByteArray()) }
+                val raw = connection.inputStream.bufferedReader().readText()
+                val element = kotlinx.serialization.json.Json.parseToJsonElement(raw)
+                // The endpoint answers either one string per line or a [text, romanisation, ...]
+                // row per line; the app's own provider accepts both.
+                val values = (element as kotlinx.serialization.json.JsonArray).map { entry ->
+                    when (entry) {
+                        is kotlinx.serialization.json.JsonArray ->
+                            (entry.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+                        is kotlinx.serialization.json.JsonPrimitive -> entry.content
+                        else -> ""
+                    }
+                }
+                return if (values.size != texts.size) texts else values
             }
         }
         val pipeline = TranslationPipeline(
@@ -123,6 +152,29 @@ fun main(args: Array<String>) {
         val out = java.io.ByteArrayOutputStream()
         ImageIO.write(result.image.toBufferedImage(), "jpg", out)
         val encodeMs = (System.nanoTime() - encodeBegan) / 1_000_000
+        File("out-webperf").mkdirs()
+        result.image.toBufferedImage().let { rendered ->
+            ImageIO.write(rendered, "png", File("out-webperf/${file.nameWithoutExtension}-translated.png"))
+            val source = decoded.toBufferedImage()
+            for ((n, region) in result.regions.take(4).withIndex()) {
+                val pad = 40
+                val x = (region.box.left - pad).coerceAtLeast(0)
+                val y = (region.box.top - pad).coerceAtLeast(0)
+                val w = (region.box.width + pad * 2).coerceAtMost(rendered.width - x)
+                val h = (region.box.height + pad * 2).coerceAtMost(rendered.height - y)
+                if (w <= 0 || h <= 0) continue
+                val before = source.getSubimage(x, y, w, h)
+                val after = rendered.getSubimage(x, y, w, h)
+                val pair = java.awt.image.BufferedImage(w * 2 + 12, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+                val g = pair.createGraphics()
+                g.color = java.awt.Color(30, 30, 30)
+                g.fillRect(0, 0, pair.width, pair.height)
+                g.drawImage(before, 0, 0, null)
+                g.drawImage(after, w + 12, 0, null)
+                g.dispose()
+                ImageIO.write(pair, "png", File("out-webperf/${file.nameWithoutExtension}-bubble$n.png"))
+            }
+        }
         println(
             "${file.name} ${bounds.first}x${bounds.second} -> ${plan.width}x${plan.height} " +
                 "(${plan.pixels / 1_000_000} MP) decode+scale=${decodeMs}ms pipeline=${total}ms " +
@@ -130,6 +182,10 @@ fun main(args: Array<String>) {
                 stage.entries.joinToString(" ") { "${it.key}=${it.value / 1_000_000}ms" },
         )
         if (result.warnings.isNotEmpty()) println("  warnings: ${result.warnings.take(4)}")
+        result.regions.take(4).forEach { region ->
+            val translation = result.translations.firstOrNull { it.regionId == region.id }
+            println("  [${region.box}] \"${region.text.take(48)}\" -> \"${translation?.translatedText?.take(64)}\"" )
+        }
     }
     (ocr as? AutoCloseable)?.close()
 }
