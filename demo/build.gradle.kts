@@ -91,6 +91,28 @@ tasks.register<JavaExec>("webPerf") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("detectProbe") {
+    group = "application"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.DetectProbeMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
+tasks.register<JavaExec>("chapterPerf") {
+    group = "application"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.ChapterPerfMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realWeb") {
     group = "application"
     classpath = sourceSets["main"].runtimeClasspath

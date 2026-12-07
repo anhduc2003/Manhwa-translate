@@ -23,6 +23,12 @@ data class TranslationContext(
     val chapterTitle: String = "",
     /** Every workable line of this page, in reading order. */
     val sourceLines: List<String> = emptyList(),
+    /**
+     * The lines this chapter already translated, oldest first. A webtoon strip is read before the
+     * strip that follows it, so this is what lets a model keep one pronoun pair and one spelling
+     * of a name across the whole chapter instead of deciding again on every page.
+     */
+    val previousLines: List<String> = emptyList(),
 )
 
 /**

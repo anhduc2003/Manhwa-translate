@@ -85,45 +85,7 @@ fun main(args: Array<String>) {
         val options = WebPipelineProfile.options(base, speed, decoded.height)
         // The app's default backend (FREE_AUTO -> Google's public endpoint), called exactly the
         // way the reader calls it, so the rendered page shows a real translation.
-        val provider = object : TranslationProvider {
-            override val id = "google_free"
-            override val displayName = "Google Dịch (miễn phí)"
-            override val recommendedBatchSize = 24
-            override suspend fun translate(
-                texts: List<String>,
-                sourceLanguage: SourceScript,
-                target: TranslationLanguage,
-            ): List<String> {
-                val fields = texts.joinToString("&") { "q=" + java.net.URLEncoder.encode(it, "UTF-8") }
-                val code = when (sourceLanguage) {
-                    SourceScript.KOREAN -> "ko"
-                    SourceScript.JAPANESE -> "ja"
-                    SourceScript.CHINESE -> "zh-CN"
-                    else -> "en"
-                }
-                val connection = java.net.URI(
-                    "https://translate.googleapis.com/translate_a/t?client=gtx&sl=$code&tl=vi&ie=UTF-8&oe=UTF-8",
-                ).toURL().openConnection()
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                connection.connectTimeout = 15000
-                connection.readTimeout = 20000
-                connection.outputStream.use { it.write(fields.toByteArray()) }
-                val raw = connection.inputStream.bufferedReader().readText()
-                val element = kotlinx.serialization.json.Json.parseToJsonElement(raw)
-                // The endpoint answers either one string per line or a [text, romanisation, ...]
-                // row per line; the app's own provider accepts both.
-                val values = (element as kotlinx.serialization.json.JsonArray).map { entry ->
-                    when (entry) {
-                        is kotlinx.serialization.json.JsonArray ->
-                            (entry.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
-                        is kotlinx.serialization.json.JsonPrimitive -> entry.content
-                        else -> ""
-                    }
-                }
-                return if (values.size != texts.size) texts else values
-            }
-        }
+        val provider = googleFreeProvider()
         val pipeline = TranslationPipeline(
             recognizer = ocr ?: GroundTruthRecognizer(emptyList()),
             translationService = TranslationService(provider),

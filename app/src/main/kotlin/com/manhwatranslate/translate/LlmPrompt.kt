@@ -148,6 +148,15 @@ internal object LlmPrompt {
         if (page.isNotEmpty()) {
             append("Bối cảnh: ").append(page).append('\n')
         }
+        val earlier = context?.previousLines.orEmpty()
+            .map { it.replace('\n', ' ').trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(40)
+        if (earlier.isNotEmpty()) {
+            append("CÁC CÂU ĐÃ DỊCH TRƯỚC ĐÓ TRONG CHƯƠNG (chỉ để giữ đúng tên riêng và cách xưng hô):\n")
+            earlier.forEach { line -> append("- ").append(line).append('\n') }
+            append('\n')
+        }
         val allLines = context?.sourceLines.orEmpty()
             .map { it.replace('\n', ' ').trim() }
             .filter { it.isNotEmpty() }

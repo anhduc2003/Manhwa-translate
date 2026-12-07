@@ -39,7 +39,7 @@ class TranslationService(
      * behaviour; a higher value overlaps the per-batch network waits.
      */
     private val maxParallelBatches: Int = 4,
-) {
+) : RegionTranslator {
 
     suspend fun translate(
         regions: List<TextRegion>,
@@ -138,6 +138,15 @@ class TranslationService(
         val succeeded: Boolean,
         val warnings: List<String> = emptyList(),
     )
+
+    override suspend fun translateRegions(
+        regions: List<TextRegion>,
+        script: SourceScript,
+        target: TranslationLanguage,
+        minLetterCount: Int,
+        context: TranslationContext?,
+        onProgress: (Float) -> Unit,
+    ): TranslationBatchResult = translate(regions, script, target, minLetterCount, context, onProgress)
 
     private suspend fun translateBatchWithRetry(
         batch: List<String>,

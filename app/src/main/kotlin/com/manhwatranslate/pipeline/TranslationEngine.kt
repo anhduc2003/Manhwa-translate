@@ -16,9 +16,11 @@ import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationContext
+import com.manhwatranslate.core.translate.RegionTranslator
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
+import com.manhwatranslate.core.web.ChapterTranslationSession
 import com.manhwatranslate.core.web.WebPipelineProfile
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.render.AndroidTextMeasurer
@@ -55,12 +57,12 @@ class TranslationEngine(
     private val prepareModels: (AppSettings) -> Unit = {},
 ) {
 
-    private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
+    private fun createPipeline(
+        settings: AppSettings,
+        translator: RegionTranslator = translator(settings),
+    ): TranslationPipeline = TranslationPipeline(
         recognizer = recognizerResolver(settings),
-        translationService = TranslationService(
-            providerResolver(settings),
-            backups = backupsResolver(settings),
-        ),
+        translationService = translator,
         measurer = measurer,
         compositor = compositor,
         backupRecognizer = backupRecognizer,
@@ -75,13 +77,19 @@ class TranslationEngine(
         page: ArgbImage,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions().copy(maxTileHeight = tileHeightFor(page.height)),
+        /**
+         * The chapter's shared translator. The reader keeps several strips in flight, and one
+         * session answers all of them with a single backend call and one running context; a
+         * single-page flow leaves it null and builds its own per-page service.
+         */
+        chapter: ChapterTranslationSession? = null,
         onTranslating: suspend () -> Unit = {},
         onDetected: (List<TextRegion>) -> Unit = {},
         translationContext: TranslationContext? = null,
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         prepareModels(settings)
-        val pipeline = createPipeline(settings)
+        val pipeline = createPipeline(settings, chapter ?: translator(settings))
         return pipeline.process(
             page = page,
             options = options,
@@ -91,6 +99,12 @@ class TranslationEngine(
             translationContext = translationContext,
         )
     }
+
+    /** The translator the settings currently ask for, without any page attached to it. */
+    fun translator(settings: AppSettings): RegionTranslator = TranslationService(
+        providerResolver(settings),
+        backups = backupsResolver(settings),
+    )
 
     /**
      * Starts whatever the page would load lazily before the first pixel arrives: the optional

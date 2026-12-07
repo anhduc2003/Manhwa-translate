@@ -51,7 +51,7 @@ import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationBatchResult
 import com.manhwatranslate.core.translate.TranslationContext
-import com.manhwatranslate.core.translate.TranslationService
+import com.manhwatranslate.core.translate.RegionTranslator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -195,7 +195,7 @@ private const val ERASE_WAVE_GAP = 120
  */
 class TranslationPipeline(
     private val recognizer: TileRecognizer,
-    private val translationService: TranslationService,
+    private val translationService: RegionTranslator,
     private val measurer: TextMeasurer,
     private val compositor: PageCompositor,
     private val maskBuilder: TextMaskBuilder = TextMaskBuilder(),
@@ -842,7 +842,7 @@ class TranslationPipeline(
         translationContext: TranslationContext?,
         reportProgress: Boolean,
         onProgress: (PipelineProgress) -> Unit,
-    ): TranslationBatchResult = translationService.translate(
+    ): TranslationBatchResult = translationService.translateRegions(
         regions = regions,
         script = options.script,
         target = options.target,
