@@ -30,6 +30,7 @@ object WebPipelineProfile {
             maxBandHeight = 4800,
             maxTileHeight = tileHeight,
             tileOverlap = 80,
+            ocrPixelBudget = 1_800_000,
         )
     }
 

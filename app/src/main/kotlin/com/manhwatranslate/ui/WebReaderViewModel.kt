@@ -51,6 +51,7 @@ data class WebReaderUiState(
     val failedCount: Int = 0,
     val elapsedSeconds: Int = 0,
     val timing: String = "",
+    val activity: String = "",
     val details: List<String> = emptyList(),
     val pageTitle: String = "",
     val draftPageCount: Int = 0,
@@ -107,6 +108,7 @@ class WebReaderViewModel(
         settingsProvider = { settings },
         policyProvider = { processingPolicy(_state.value) },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
+        onActivity = { text -> _state.update { it.copy(activity = text) } },
         onTranslated = { index, token, session, bytes ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
             if (this@WebReaderViewModel.bridge.isCurrentSession(session)) {
@@ -172,6 +174,7 @@ class WebReaderViewModel(
                     current.copy(
                         elapsedSeconds = report.seconds,
                         timing = report.summary,
+                        activity = "",
                         details = report.details,
                         draftPageCount = pages,
                         exportReady = pages > 0,
@@ -244,6 +247,7 @@ class WebReaderViewModel(
                     failedCount = 0,
                     elapsedSeconds = 0,
                     timing = "",
+                    activity = "",
                     details = emptyList(),
                     pageTitle = "",
                     draftPageCount = 0,
@@ -387,6 +391,7 @@ class WebReaderViewModel(
             failedCount = 0,
             elapsedSeconds = 0,
             timing = "",
+            activity = "",
             details = emptyList(),
             draftPageCount = 0,
             exportReady = false,

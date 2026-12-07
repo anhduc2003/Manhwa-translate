@@ -26,6 +26,7 @@ class WebPipelineProfileTest {
             assertFalse(options.detectMissedText, "the full-page detector still runs at $speed")
             assertEquals(4800, options.maxBandHeight)
             assertEquals(80, options.tileOverlap)
+            assertEquals(1_800_000, options.ocrPixelBudget)
         }
     }
 
@@ -36,6 +37,7 @@ class WebPipelineProfileTest {
         assertTrue(options.detectMissedText)
         assertEquals(6000, options.maxBandHeight)
         assertEquals(ImageTiler.DEFAULT_OVERLAP, options.tileOverlap)
+        assertEquals(2_200_000, options.ocrPixelBudget)
     }
 
     @Test

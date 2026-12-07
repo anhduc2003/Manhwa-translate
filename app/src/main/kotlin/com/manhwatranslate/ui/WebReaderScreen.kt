@@ -760,7 +760,10 @@ fun WebReaderScreen(
 }
 
 private fun subtitle(state: WebReaderUiState): String = when {
-    state.translating -> "Đang dịch ${state.translatedCount}/${state.totalImages} ảnh · ${state.autoPolicy.activeToolCount} công cụ"
+    state.translating -> buildString {
+        append(state.activity.ifBlank { "Đang dịch" })
+        append(" · ${state.translatedCount}/${state.totalImages} ảnh")
+    }
     state.totalImages > 0 && state.elapsedSeconds > 0 ->
         "Đã dịch ${state.translatedCount} ảnh · ${state.elapsedSeconds}s"
     state.totalImages > 0 -> "Đã dịch ${state.translatedCount} ảnh"
@@ -770,12 +773,17 @@ private fun subtitle(state: WebReaderUiState): String = when {
 }
 
 private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
-    state.translating -> "Đang chạy ${state.autoPolicy.activeSkillCount} Skill đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
+    state.translating -> state.activity.ifBlank {
+        "Đang chạy ${state.autoPolicy.activeSkillCount} Skill đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
+    }
     state.totalImages > 0 && state.autoTranslate ->
         "Đã dịch ${state.totalImages} ảnh · tự dò thêm khi cuộn"
     state.totalImages > 0 && state.timing.isNotBlank() ->
         "Đã dịch xong · ${state.timing}"
     state.totalImages > 0 -> "Đã dịch xong · vuốt để đọc"
+    pageLoaded && state.autoTranslate &&
+        WebAutoSkill.DOM_HARVEST_SYNC !in state.autoPolicy.enabledSkills ->
+        "Skill 1 đang tắt — bật lại để tự quét ảnh"
     pageLoaded && state.autoTranslate -> "6 Skill tự động (${state.autoPolicy.activeToolCount}/50 công cụ) đang chờ trang"
     pageLoaded -> "Dịch mọi ảnh trong trang"
     else -> "Dán link rồi bấm Mở"
