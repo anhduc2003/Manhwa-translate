@@ -1,6 +1,8 @@
 package com.manhwatranslate.core.pipeline
 
+import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
+import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.erase.TextMaskBuilder
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
@@ -16,10 +18,15 @@ import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 class TranslationPipelineTest {
@@ -738,6 +745,71 @@ class TranslationPipelineTest {
     }
 
     /** Finds the dark blocks in whatever slice it is handed, like a real recognizer would. */
+    @Test
+    fun `translation starts before the erase pass finishes`() = runBlocking {
+        val translationStarted = CountDownLatch(1)
+        val releaseTranslation = CountDownLatch(1)
+        val eraseStarted = CountDownLatch(1)
+        val releaseErase = CountDownLatch(1)
+        val provider = object : TranslationProvider {
+            override val id = "slow"
+            override val displayName = "Slow"
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> {
+                translationStarted.countDown()
+                releaseTranslation.await(5, TimeUnit.SECONDS)
+                return texts.map { "XIN CHAO" }
+            }
+        }
+        val filler = object : BackgroundFiller {
+            override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage {
+                eraseStarted.countDown()
+                releaseErase.await(5, TimeUnit.SECONDS)
+                return crop
+            }
+        }
+        val pipeline = TranslationPipeline(
+            recognizer = object : TileRecognizer {
+                override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
+                    TextRegion(
+                        id = 0,
+                        box = box,
+                        lines = listOf(TextLine(box, "HELLO THERE OLD FRIEND")),
+                        text = "HELLO THERE OLD FRIEND",
+                        script = SourceScript.LATIN,
+                    ),
+                )
+            },
+            translationService = TranslationService(provider),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage = page
+            },
+            backgroundFiller = filler,
+            overlapTranslationWithErase = true,
+        )
+        val job = launch(Dispatchers.Default) {
+            pipeline.process(
+                grainyBubble(),
+                PipelineOptions(script = SourceScript.LATIN, eraseMode = EraseMode.MODEL),
+            )
+        }
+        try {
+            assertTrue(eraseStarted.await(5, TimeUnit.SECONDS), "the erase pass never started")
+            assertTrue(
+                translationStarted.await(1, TimeUnit.SECONDS),
+                "the translation waited for the erase pass instead of overlapping it",
+            )
+        } finally {
+            releaseErase.countDown()
+            releaseTranslation.countDown()
+        }
+        withTimeout(10_000) { job.join() }
+    }
+
     private object DarkBlocks : TileRecognizer {        override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
             val found = ArrayList<TextRegion>()
             var currentTop = -1

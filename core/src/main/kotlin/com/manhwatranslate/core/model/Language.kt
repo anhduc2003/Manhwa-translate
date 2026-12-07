@@ -87,6 +87,8 @@ enum class TranslationProviderType(
     val label: String,
     val requiresApiKey: Boolean,
     val hint: String,
+    /** True when the backend computes on this phone instead of waiting on a server. */
+    val runsOnDevice: Boolean = false,
 ) {
     FREE_AUTO(
         label = "Miễn phí tích hợp sẵn",
@@ -98,18 +100,21 @@ enum class TranslationProviderType(
         label = "Trên máy (ML Kit)",
         requiresApiKey = false,
         hint = "Miễn phí, chạy offline sau khi tải gói ngôn ngữ (~30 MB). Chất lượng khá, phù hợp đọc nhanh.",
+        runsOnDevice = true,
     ),
     ONNX_NMT(
         label = "AI Dịch ONNX (NLLB / OPUS)",
         requiresApiKey = false,
         hint = "Model AI dịch thuật mã nguồn mở (NLLB-200 600M / OPUS-MT) chạy trực tiếp trên máy bằng CPU/GPU, " +
             "hỗ trợ Tiếng Việt, không cần server, API hay prompt.",
+        runsOnDevice = true,
     ),
     LOCAL_LLM(
         label = "LLM Truyện Tranh (GGUF)",
         requiresApiKey = false,
         hint = "Chạy mô hình AI mã nguồn mở chuyên Tiếng Việt (Sailor2 1B, SeaLLMs 1.5B, Qwen2.5) trực tiếp trên máy, " +
             "dịch văn phong manhwa tự nhiên không cần mạng hay API.",
+        runsOnDevice = true,
     ),
     GOOGLE_FREE(
         label = "Google Dịch (miễn phí)",

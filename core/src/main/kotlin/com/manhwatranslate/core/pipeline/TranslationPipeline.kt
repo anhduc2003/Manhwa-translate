@@ -49,6 +49,7 @@ import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.translate.TranslationBatchResult
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationService
 import kotlinx.coroutines.CancellationException
@@ -181,6 +182,12 @@ class TranslationPipeline(
      * whether a page needs it; null keeps every page exactly as cleaned.
      */
     private val colorizer: ColorizeEngine? = null,
+    /**
+     * Starts the translation round trip before the page's lettering is erased, so the network wait
+     * runs while the CPU rebuilds the bubbles. An on-device backend would instead compete with the
+     * eraser for the same cores, so those callers keep the stages sequential.
+     */
+    private val overlapTranslationWithErase: Boolean = true,
 ) {
     /** What the last page's colorize stage measured, for a page report. */
     var lastColorize: ColorizeEngine.Stats? = null
@@ -346,6 +353,17 @@ class TranslationPipeline(
         val skipped: List<TextRegion>,
     )
 
+    /** One band's read boxes, kept between the detection pass and the erase pass. */
+    private data class BandDetection(
+        val band: IntRange,
+        val contextTop: Int,
+        val contextBottom: Int,
+        val coreTop: Int,
+        val coreBottom: Int,
+        val kept: List<TextRegion>,
+        val skipped: List<TextRegion>,
+    )
+
     /**
      * Detects and erases band by band, then translates the whole page in one call and renders the
      * bands back. Translating per band would cost one backend round trip per band on a long
@@ -372,6 +390,7 @@ class TranslationPipeline(
         val pagePixelsInMask = LinkedHashMap<Int, Int>()
         var nextId = 0
 
+        val detections = ArrayList<BandDetection>(bands.size)
         bands.forEachIndexed { index, band ->
             val base = index.toFloat() / bands.size
             val span = 1f / bands.size
@@ -392,61 +411,214 @@ class TranslationPipeline(
             }
             scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
             val detected = detect(slice, options, warnings, scoped, coreTop, coreBottom, contextTop)
-            scoped(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
-            val prepared = prepare(slice, detected, options, warnings)
-            cleaned.blit(prepared.cleaned.crop(RectI(0, coreTop, page.width, coreBottom)), 0, band.first)
-            // Preserve erased regions that cross a band boundary so the adjacent band does not
-            // overwrite half of a straddling bubble with raw untranslated source ink.
-            for (region in prepared.regions) {
-                val erasedBox = region.box.expanded(48)
-                val left = erasedBox.left.coerceIn(0, page.width)
-                val right = erasedBox.right.coerceIn(left, page.width)
-                if (right <= left) continue
-                if (erasedBox.top < coreTop) {
-                    val top = erasedBox.top.coerceAtLeast(0)
-                    val bottom = minOf(coreTop, prepared.cleaned.height)
-                    if (bottom > top) {
-                        val rect = RectI(left, top, right, bottom)
-                        seamPatches += SeamPatch(left, contextTop + top, prepared.cleaned.crop(rect))
-                    }
-                }
-                if (erasedBox.bottom > coreBottom) {
-                    val top = coreBottom.coerceAtLeast(0)
-                    val bottom = minOf(erasedBox.bottom, prepared.cleaned.height)
-                    if (bottom > top) {
-                        val rect = RectI(left, top, right, bottom)
-                        seamPatches += SeamPatch(left, contextTop + top, prepared.cleaned.crop(rect))
-                    }
-                }
-            }
-            val numbered = prepared.regions.map { it.copy(id = nextId++) }
-            // Bands renumber their regions, so the page-level report carries the ids the caller sees.
-            val renumbered = prepared.regions.mapIndexed { index, region -> region.id to numbered[index].id }.toMap()
-            for ((oldId, count) in prepared.pagePixelsInMask) {
-                renumbered[oldId]?.let { pagePixelsInMask[it] = count }
-            }
-            works += BandWork(band, contextTop, contextBottom, numbered, prepared.skipped)
+            val classified = classifyRegions(slice, detected, options, warnings)
+            val numbered = classified.kept.map { it.copy(id = nextId++) }
+            detections += BandDetection(
+                band = band,
+                contextTop = contextTop,
+                contextBottom = contextBottom,
+                coreTop = coreTop,
+                coreBottom = coreBottom,
+                kept = numbered,
+                skipped = classified.skipped,
+            )
             regions += numbered.map { it.translated(0, contextTop) }
-            skipped += prepared.skipped.map { it.translated(0, contextTop) }
-            unerased += prepared.unerased.map { it.translated(0, contextTop) }
-        }
-        for (patch in seamPatches) {
-            cleaned.blit(patch.image, patch.pageX, patch.pageY)
+            skipped += classified.skipped.map { it.translated(0, contextTop) }
         }
 
-        if (regions.isEmpty()) {
-            val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
-            when {
-                recognizerFailed && skipped.isEmpty() -> Unit
-                skipped.isEmpty() -> warnings += "Không tìm thấy vùng chữ nào trên trang này"
-                else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh trên trang này"
+        if (regions.isNotEmpty()) onDetected(regions)
+
+        return coroutineScope {
+            val early = if (overlapTranslationWithErase && regions.isNotEmpty()) {
+                async(Dispatchers.Default) {
+                    translateRegions(
+                        regions,
+                        options,
+                        translationContext,
+                        reportProgress = false,
+                        onProgress = onProgress,
+                    )
+                }
+            } else {
+                null
             }
+
+            detections.forEachIndexed { index, detection ->
+                val base = index.toFloat() / bands.size
+                val span = 1f / bands.size
+                val slice = page.crop(
+                    RectI(0, detection.contextTop, page.width, detection.contextBottom),
+                )
+                val scoped: (PipelineProgress) -> Unit = { progress ->
+                    onProgress(
+                        PipelineProgress(
+                            stage = progress.stage,
+                            fraction = base + progress.fraction * span,
+                            message = progress.message,
+                        ),
+                    )
+                }
+                scoped(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
+                val prepared = prepare(
+                    slice,
+                    detection.kept,
+                    detection.skipped,
+                    options,
+                    warnings,
+                )
+                cleaned.blit(
+                    prepared.cleaned.crop(
+                        RectI(0, detection.coreTop, page.width, detection.coreBottom),
+                    ),
+                    0,
+                    detection.band.first,
+                )
+                // Preserve erased regions that cross a band boundary so the adjacent band does not
+                // overwrite half of a straddling bubble with raw untranslated source ink.
+                for (region in prepared.regions) {
+                    val erasedBox = region.box.expanded(48)
+                    val left = erasedBox.left.coerceIn(0, page.width)
+                    val right = erasedBox.right.coerceIn(left, page.width)
+                    if (right <= left) continue
+                    if (erasedBox.top < detection.coreTop) {
+                        val top = erasedBox.top.coerceAtLeast(0)
+                        val bottom = minOf(detection.coreTop, prepared.cleaned.height)
+                        if (bottom > top) {
+                            val rect = RectI(left, top, right, bottom)
+                            seamPatches += SeamPatch(
+                                left,
+                                detection.contextTop + top,
+                                prepared.cleaned.crop(rect),
+                            )
+                        }
+                    }
+                    if (erasedBox.bottom > detection.coreBottom) {
+                        val top = detection.coreBottom.coerceAtLeast(0)
+                        val bottom = minOf(erasedBox.bottom, prepared.cleaned.height)
+                        if (bottom > top) {
+                            val rect = RectI(left, top, right, bottom)
+                            seamPatches += SeamPatch(
+                                left,
+                                detection.contextTop + top,
+                                prepared.cleaned.crop(rect),
+                            )
+                        }
+                    }
+                }
+                for ((id, count) in prepared.pagePixelsInMask) pagePixelsInMask[id] = count
+                works += BandWork(
+                    detection.band,
+                    detection.contextTop,
+                    detection.contextBottom,
+                    prepared.regions,
+                    prepared.skipped,
+                )
+                unerased += prepared.unerased.map { it.translated(0, detection.contextTop) }
+            }
+            for (patch in seamPatches) {
+                cleaned.blit(patch.image, patch.pageX, patch.pageY)
+            }
+
+            val measuredRegions = works.flatMap { work ->
+                work.regions.map { it.translated(0, work.contextTop) }
+            }
+            if (measuredRegions.isEmpty()) {
+                early?.cancel()
+                if (regions.isEmpty()) {
+                    val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
+                    when {
+                        recognizerFailed && skipped.isEmpty() -> Unit
+                        skipped.isEmpty() -> warnings += "Không tìm thấy vùng chữ nào trên trang này"
+                        else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh trên trang này"
+                    }
+                }
+                onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
+                return@coroutineScope PageProcessingResult(
+                    image = cleaned,
+                    cleanedImage = cleaned,
+                    regions = emptyList(),
+                    translations = emptyList(),
+                    skipped = skipped,
+                    unerased = unerased,
+                    warnings = warnings.distinct(),
+                    elapsedMillis = System.currentTimeMillis() - started,
+                    pagePixelsInMask = pagePixelsInMask,
+                )
+            }
+
+            onProgress(
+                PipelineProgress.of(
+                    PipelineStage.TRANSLATING,
+                    0.62f,
+                    "Đang dịch ${regions.size} vùng chữ",
+                ),
+            )
+            onTranslating()
+            val batch = early?.await()
+                ?: translateRegions(
+                    regions,
+                    options,
+                    translationContext,
+                    reportProgress = true,
+                    onProgress = onProgress,
+                )
+            warnings += batch.warnings
+            val measuredIds = measuredRegions.mapTo(HashSet()) { it.id }
+            val translations = batch.translations.filter { it.regionId in measuredIds }
+            val byId = translations.associateBy { it.regionId }
+
+            onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
+            val pageLetteringPx = medianLetteringPx(measuredRegions)
+            val drawnCount = java.util.concurrent.atomic.AtomicInteger(0)
+            coroutineScope {
+                val renderGate = Semaphore(3)
+                works.map { work ->
+                    async(Dispatchers.Default) {
+                        renderGate.withPermit {
+                            val overlapping = measuredRegions.filter { pageRegion ->
+                                val box = expandedBox(pageRegion.uprightBox(), options.boxExpansion)
+                                box.bottom + SEAM_RENDER_OVERLAP_PX >= work.band.first &&
+                                    box.top - SEAM_RENDER_OVERLAP_PX <= work.band.last + 1
+                            }
+                            if (overlapping.isEmpty()) {
+                                val coreBox = RectI(0, work.band.first, page.width, work.band.last + 1)
+                                rendered.blit(cleaned.crop(coreBox), 0, work.band.first)
+                                return@withPermit
+                            }
+                            val sliceTop = minOf(
+                                work.contextTop,
+                                overlapping.minOf { expandedBox(it.uprightBox(), options.boxExpansion).top } - SEAM_RENDER_OVERLAP_PX,
+                            ).coerceAtLeast(0)
+                            val sliceBottom = maxOf(
+                                work.contextBottom,
+                                overlapping.maxOf { expandedBox(it.uprightBox(), options.boxExpansion).bottom } + SEAM_RENDER_OVERLAP_PX,
+                            ).coerceAtMost(page.height)
+                            val bandCleaned = cleaned.crop(RectI(0, sliceTop, page.width, sliceBottom))
+                            val sliceRegions = overlapping.map { it.translated(0, -sliceTop) }
+                            val bandTranslations = overlapping.mapNotNull { byId[it.id] }
+                            val bandImage = compose(
+                                bandCleaned,
+                                sliceRegions,
+                                bandTranslations,
+                                options,
+                                pageLetteringPxOverride = pageLetteringPx,
+                            ) { count -> drawnCount.addAndGet(count) }
+                            val coreTop = work.band.first - sliceTop
+                            val coreBottom = work.band.last + 1 - sliceTop
+                            rendered.blit(bandImage.crop(RectI(0, coreTop, page.width, coreBottom)), 0, work.band.first)
+                        }
+                    }
+                }.awaitAll()
+            }
+            val drawn = drawnCount.get()
+            onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $drawn khối chữ"))
             onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
-            return PageProcessingResult(
-                image = cleaned,
+
+            PageProcessingResult(
+                image = rendered,
                 cleanedImage = cleaned,
-                regions = emptyList(),
-                translations = emptyList(),
+                regions = measuredRegions,
+                translations = translations,
                 skipped = skipped,
                 unerased = unerased,
                 warnings = warnings.distinct(),
@@ -454,93 +626,6 @@ class TranslationPipeline(
                 pagePixelsInMask = pagePixelsInMask,
             )
         }
-
-        onProgress(
-            PipelineProgress.of(
-                PipelineStage.TRANSLATING,
-                0.62f,
-                "Đang dịch ${regions.size} vùng chữ",
-            ),
-        )
-        onDetected(regions)
-        onTranslating()
-        val batch = translationService.translate(
-            regions = regions,
-            script = options.script,
-            target = options.target,
-            minLetterCount = options.minLetterCount,
-            context = translationContext,
-            onProgress = { fraction ->
-                onProgress(
-                    PipelineProgress.of(
-                        PipelineStage.TRANSLATING,
-                        0.62f + 0.18f * fraction,
-                        "Đang dịch ${regions.size} vùng chữ",
-                    ),
-                )
-            },
-        )
-        warnings += batch.warnings
-        val byId = batch.translations.associateBy { it.regionId }
-
-        onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
-        val pageLetteringPx = medianLetteringPx(regions)
-        val drawnCount = java.util.concurrent.atomic.AtomicInteger(0)
-        coroutineScope {
-            val renderGate = Semaphore(3)
-            works.map { work ->
-                async(Dispatchers.Default) {
-                    renderGate.withPermit {
-                        val overlapping = regions.filter { pageRegion ->
-                            val box = expandedBox(pageRegion.uprightBox(), options.boxExpansion)
-                            box.bottom + SEAM_RENDER_OVERLAP_PX >= work.band.first &&
-                                box.top - SEAM_RENDER_OVERLAP_PX <= work.band.last + 1
-                        }
-                        if (overlapping.isEmpty()) {
-                            val coreBox = RectI(0, work.band.first, page.width, work.band.last + 1)
-                            rendered.blit(cleaned.crop(coreBox), 0, work.band.first)
-                            return@withPermit
-                        }
-                        val sliceTop = minOf(
-                            work.contextTop,
-                            overlapping.minOf { expandedBox(it.uprightBox(), options.boxExpansion).top } - SEAM_RENDER_OVERLAP_PX,
-                        ).coerceAtLeast(0)
-                        val sliceBottom = maxOf(
-                            work.contextBottom,
-                            overlapping.maxOf { expandedBox(it.uprightBox(), options.boxExpansion).bottom } + SEAM_RENDER_OVERLAP_PX,
-                        ).coerceAtMost(page.height)
-                        val bandCleaned = cleaned.crop(RectI(0, sliceTop, page.width, sliceBottom))
-                        val sliceRegions = overlapping.map { it.translated(0, -sliceTop) }
-                        val bandTranslations = overlapping.mapNotNull { byId[it.id] }
-                        val bandImage = compose(
-                            bandCleaned,
-                            sliceRegions,
-                            bandTranslations,
-                            options,
-                            pageLetteringPxOverride = pageLetteringPx,
-                        ) { count -> drawnCount.addAndGet(count) }
-                        val coreTop = work.band.first - sliceTop
-                        val coreBottom = work.band.last + 1 - sliceTop
-                        rendered.blit(bandImage.crop(RectI(0, coreTop, page.width, coreBottom)), 0, work.band.first)
-                    }
-                }
-            }.awaitAll()
-        }
-        val drawn = drawnCount.get()
-        onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $drawn khối chữ"))
-        onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
-
-        return PageProcessingResult(
-            image = rendered,
-            cleanedImage = cleaned,
-            regions = regions,
-            translations = batch.translations,
-            skipped = skipped,
-            unerased = unerased,
-            warnings = warnings.distinct(),
-            elapsedMillis = System.currentTimeMillis() - started,
-            pagePixelsInMask = pagePixelsInMask,
-        )
     }
 
     private suspend fun processBand(
@@ -603,76 +688,112 @@ class TranslationPipeline(
         onProgress(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
 
         val detected = detect(page, options, warnings, onProgress, coreTop, coreBottom, pageOffsetY)
-        onProgress(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
-        val prepared = prepare(page, detected, options, warnings)
+        val classified = classifyRegions(page, detected, options, warnings)
+        return coroutineScope {
+            val early = if (overlapTranslationWithErase && classified.kept.isNotEmpty()) {
+                async(Dispatchers.Default) {
+                    translateRegions(
+                        classified.kept,
+                        options,
+                        translationContext,
+                        reportProgress = false,
+                        onProgress = onProgress,
+                    )
+                }
+            } else {
+                null
+            }
+            onProgress(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
+            val prepared = prepare(page, classified.kept, classified.skipped, options, warnings)
 
-        if (prepared.regions.isEmpty()) {
-            val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
-            when {
-                recognizerFailed && prepared.skipped.isEmpty() -> Unit
-                prepared.skipped.isEmpty() && prepared.unerased.isEmpty() ->
-                    warnings += "Không tìm thấy vùng chữ nào trên trang này"
-                prepared.unerased.isNotEmpty() -> Unit
-                else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh, không có lời thoại để dịch"
+            if (prepared.regions.isEmpty()) {
+                early?.cancel()
+                val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
+                when {
+                    recognizerFailed && prepared.skipped.isEmpty() -> Unit
+                    prepared.skipped.isEmpty() && prepared.unerased.isEmpty() ->
+                        warnings += "Không tìm thấy vùng chữ nào trên trang này"
+                    prepared.unerased.isNotEmpty() -> Unit
+                    else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh, không có lời thoại để dịch"
+                }
+                onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
+                return@coroutineScope PageProcessingResult(
+                    image = prepared.cleaned,
+                    cleanedImage = prepared.cleaned,
+                    regions = emptyList(),
+                    translations = emptyList(),
+                    skipped = prepared.skipped,
+                    unerased = prepared.unerased,
+                    warnings = warnings,
+                    elapsedMillis = System.currentTimeMillis() - started,
+                )
+            }
+
+            onProgress(
+                PipelineProgress.of(
+                    PipelineStage.TRANSLATING,
+                    0.62f,
+                    "Đang dịch ${prepared.regions.size} vùng chữ",
+                ),
+            )
+            onDetected(prepared.regions)
+            onTranslating()
+            val batch = early?.await()
+                ?: translateRegions(
+                    prepared.regions,
+                    options,
+                    translationContext,
+                    reportProgress = true,
+                    onProgress = onProgress,
+                )
+            warnings += batch.warnings
+            val byId = batch.translations.associateBy { it.regionId }
+            val translations = prepared.regions.mapNotNull { byId[it.id] }
+
+            onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
+            val rendered = compose(prepared.cleaned, prepared.regions, translations, options) { count ->
+                onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $count khối chữ"))
             }
             onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
-            return PageProcessingResult(
-                image = prepared.cleaned,
+
+            PageProcessingResult(
+                image = rendered,
                 cleanedImage = prepared.cleaned,
-                regions = emptyList(),
-                translations = emptyList(),
+                regions = prepared.regions,
+                translations = translations,
                 skipped = prepared.skipped,
                 unerased = prepared.unerased,
                 warnings = warnings,
                 elapsedMillis = System.currentTimeMillis() - started,
+                pagePixelsInMask = prepared.pagePixelsInMask,
             )
         }
+    }
 
-        onProgress(
-            PipelineProgress.of(
-                PipelineStage.TRANSLATING,
-                0.62f,
-                "Đang dịch ${prepared.regions.size} vùng chữ",
-            ),
-        )
-        onDetected(prepared.regions)
-        onTranslating()
-        val batch = translationService.translate(
-            regions = prepared.regions,
-            script = options.script,
-            target = options.target,
-            minLetterCount = options.minLetterCount,
-            context = translationContext,
-            onProgress = { fraction ->
+    private suspend fun translateRegions(
+        regions: List<TextRegion>,
+        options: PipelineOptions,
+        translationContext: TranslationContext?,
+        reportProgress: Boolean,
+        onProgress: (PipelineProgress) -> Unit,
+    ): TranslationBatchResult = translationService.translate(
+        regions = regions,
+        script = options.script,
+        target = options.target,
+        minLetterCount = options.minLetterCount,
+        context = translationContext,
+        onProgress = { fraction ->
+            if (reportProgress) {
                 onProgress(
                     PipelineProgress.of(
                         PipelineStage.TRANSLATING,
                         0.62f + 0.18f * fraction,
-                        "Đang dịch ${prepared.regions.size} vùng chữ",
+                        "Đang dịch ${regions.size} vùng chữ",
                     ),
                 )
-            },
-        )
-        warnings += batch.warnings
-
-        onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.84f, "Vẽ bản dịch"))
-        val rendered = compose(prepared.cleaned, prepared.regions, batch.translations, options) { count ->
-            onProgress(PipelineProgress.of(PipelineStage.RENDERING, 0.92f, "Vẽ $count khối chữ"))
-        }
-        onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
-
-        return PageProcessingResult(
-            image = rendered,
-            cleanedImage = prepared.cleaned,
-            regions = prepared.regions,
-            translations = batch.translations,
-            skipped = prepared.skipped,
-            unerased = prepared.unerased,
-            warnings = warnings,
-            elapsedMillis = System.currentTimeMillis() - started,
-            pagePixelsInMask = prepared.pagePixelsInMask,
-        )
-    }
+            }
+        },
+    )
 
     /**
      * Reads, erases and translates one area of a page the pipeline missed. Regions come back in
@@ -1287,11 +1408,19 @@ class TranslationPipeline(
         style: RenderStyle,
     ) {
         val engine = colorizer ?: return
+        // Most webtoon pages are already in colour. Measuring that first keeps the stage from
+        // copying a full page only to hand the copy back untouched.
+        val gate = engine.gate(working)
+        if (!gate.grayscale) {
+            lastColorize = ColorizeEngine.Stats(applied = false, gate = gate, failure = gate.reason)
+            lastPaletteStability = null
+            return
+        }
         val boxes = regions.map {
             PaletteStability.Box(rect = it.box, textSizePx = it.originalTextSizePx)
         }
         val before = working.copy()
-        val stats = engine.colorize(working)
+        val stats = engine.colorize(working, gate)
         lastColorize = stats
         if (!stats.applied) {
             lastPaletteStability = null
@@ -1309,12 +1438,18 @@ class TranslationPipeline(
         }
     }
 
-    private fun prepare(
+    private data class ClassifiedRegions(
+        val kept: List<TextRegion>,
+        val skipped: List<TextRegion>,
+    )
+
+    /** Splits detected boxes into dialogue and effects before either translation or erasing starts. */
+    private fun classifyRegions(
         page: ArgbImage,
         detected: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
-    ): PreparedPage {
+    ): ClassifiedRegions {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
         for (region in detected) {
@@ -1328,7 +1463,16 @@ class TranslationPipeline(
         if (skipped.isNotEmpty()) {
             warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
         }
+        return ClassifiedRegions(kept, skipped)
+    }
 
+    private fun prepare(
+        page: ArgbImage,
+        kept: List<TextRegion>,
+        skipped: List<TextRegion>,
+        options: PipelineOptions,
+        warnings: MutableList<String>,
+    ): PreparedPage {
         val working = page.copy()
         val eraser = TextEraser(
             EraseOptions(mode = options.eraseMode, matchBackground = options.matchBackgroundColor),

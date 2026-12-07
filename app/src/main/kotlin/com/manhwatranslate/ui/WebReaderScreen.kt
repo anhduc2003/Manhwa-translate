@@ -341,8 +341,9 @@ fun WebReaderScreen(
     LaunchedEffect(pageLoadTick) {
         if (pageLoadTick > 0) autoPaused = false
     }
-    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused) {
+    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills) {
         if (pageLoadTick == 0 || autoPaused || !state.autoTranslate) return@LaunchedEffect
+        if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
         // Let the page settle: the first strips and the site's own scripts land just after
         // onPageFinished, and scanning before that finds the wrong images.
@@ -350,6 +351,7 @@ fun WebReaderScreen(
         injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         var quietRounds = 0
         while (isActive) {
+            if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
             val found = scanImages(view)
             if (found.isEmpty()) {
                 quietRounds++
@@ -1614,7 +1616,7 @@ private fun injectReaderScripts(
     dark: Boolean,
 ) {
     val state = viewModel.state.value
-    val configJson = state.autoPolicy.toDomConfigJson()
+    val configJson = viewModel.domConfigJson()
     view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
     view.evaluateJavascript(blocker.imageBridgeScript, null)
     if (state.adBlockEnabled) {

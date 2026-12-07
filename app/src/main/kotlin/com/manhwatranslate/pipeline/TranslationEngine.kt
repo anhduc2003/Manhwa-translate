@@ -68,6 +68,7 @@ class TranslationEngine(
         backgroundFiller = backgroundFiller,
         colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
         faceCoverage = faceCoverage,
+        overlapTranslationWithErase = !settings.provider.runsOnDevice,
     )
 
     suspend fun processPage(

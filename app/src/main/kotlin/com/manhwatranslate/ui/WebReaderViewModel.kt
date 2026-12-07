@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 data class WebReaderUiState(
@@ -104,40 +105,32 @@ class WebReaderViewModel(
         imageStore = container.imageStore,
         engine = container.engine,
         settingsProvider = { settings },
-        policyProvider = { _state.value.autoPolicy },
+        policyProvider = { processingPolicy(_state.value) },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
-        onTranslated = { index, token, session ->
+        onTranslated = { index, token, session, bytes ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
             if (this@WebReaderViewModel.bridge.isCurrentSession(session)) {
-                val bytes = this@WebReaderViewModel.bridge.serve(token)
-                if (bytes != null) {
-                    val generation = draftGeneration.get()
-                    val draftSession = draftStore.session()
-                    synchronized(draftLock) {
-                        draftJobs += viewModelScope.launch(Dispatchers.IO) {
-                            runCatching { draftStore.savePage(index, bytes, draftSession) }.onFailure { error ->
-                                if (error is CancellationException) return@onFailure
-                                if (draftGeneration.get() != generation) return@onFailure
-                                draftWriteFailures.incrementAndGet()
-                                _state.update { current ->
-                                    current.copy(
-                                        message = "Không lưu được trang ${index + 1} để xuất ZIP: " +
-                                            (error.message ?: error.javaClass.simpleName),
-                                    )
-                                }
+                val generation = draftGeneration.get()
+                val draftSession = draftStore.session()
+                synchronized(draftLock) {
+                    draftJobs += viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { draftStore.savePage(index, bytes, draftSession) }.onFailure { error ->
+                            if (error is CancellationException) return@onFailure
+                            if (draftGeneration.get() != generation) return@onFailure
+                            draftWriteFailures.incrementAndGet()
+                            _state.update { current ->
+                                current.copy(
+                                    message = "Không lưu được trang ${index + 1} để xuất ZIP: " +
+                                        (error.message ?: error.javaClass.simpleName),
+                                )
                             }
                         }
                     }
-                    // A navigation can clear the cache between the bridge's main-thread hop and
-                    // this callback. Applying a token that no longer resolves would put a broken
-                    // image over the next chapter; only apply results still in this session.
-                    onApplyImage?.invoke(index, url)
-                } else {
-                    // The token can be evicted between encoding and this callback. Tell the page
-                    // to clear its queued flag so the image can be offered again, instead of
-                    // leaving it stuck as queued forever.
-                    onApplyFailed?.invoke(index)
                 }
+                // A navigation can clear the cache between the bridge's main-thread hop and this
+                // callback. Applying a token that no longer resolves would put a broken image
+                // over the next chapter; only apply results still in this session.
+                onApplyImage?.invoke(index, url)
             }
         },
         onFailed = { index, reason ->
@@ -162,6 +155,7 @@ class WebReaderViewModel(
                 )
             }
         },
+        cacheDir = File(application.cacheDir, "web-page-cache"),
         onFinished = { report ->
             val jobs = synchronized(draftLock) { draftJobs.toList() }
             viewModelScope.launch {
@@ -207,6 +201,9 @@ class WebReaderViewModel(
                             autoTranslate = value.webAutoTranslate,
                             adBlockEnabled = value.webBlockAds,
                             blockerSources = value.webBlockerSources,
+                            enabledAutoSkills = value.webAutoSkills
+                                .mapNotNull { name -> WebAutoSkill.entries.firstOrNull { it.name == name } }
+                                .toSet(),
                             readerMode = value.webReaderMode,
                             desktopMode = value.webDesktopMode,
                             keepAwake = value.webKeepAwake,
@@ -420,13 +417,15 @@ class WebReaderViewModel(
     }
 
     fun toggleAutoSkill(skill: WebAutoSkill) {
-        _state.update { current ->
-            val next = if (skill in current.enabledAutoSkills) {
-                current.enabledAutoSkills - skill
-            } else {
-                current.enabledAutoSkills + skill
-            }
-            rebuildPolicy(current.copy(enabledAutoSkills = next))
+        val current = _state.value
+        val next = if (skill in current.enabledAutoSkills) {
+            current.enabledAutoSkills - skill
+        } else {
+            current.enabledAutoSkills + skill
+        }
+        _state.value = rebuildPolicy(current.copy(enabledAutoSkills = next))
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(webAutoSkills = next.map { skill -> skill.name }.toSet()) }
         }
     }
 
@@ -439,7 +438,14 @@ class WebReaderViewModel(
                 ),
             )
         }
-        viewModelScope.launch { container.settingsRepository.update { it.copy(webAutoTranslate = true) } }
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    webAutoTranslate = true,
+                    webAutoSkills = WebAutoSkill.entries.map { skill -> skill.name }.toSet(),
+                )
+            }
+        }
     }
 
     private fun recordSkillFeedback(oom: Boolean, rateLimited: Boolean) {
@@ -453,6 +459,25 @@ class WebReaderViewModel(
             )
         }
     }
+
+    /** The DOM flags the image bridge should run with, including when auto scan is off. */
+    fun domConfigJson(): String = processingPolicy(_state.value).toDomConfigJson()
+
+    /**
+     * The policy the image bridge runs with. It keeps every enabled processing skill even when the
+     * automatic scanner is off, so pressing "Dịch ảnh" still gets native slicing, hotlink retries
+     * and the chapter-script lock instead of degrading to the manual minimum.
+     */
+    private fun processingPolicy(state: WebReaderUiState): WebAutoExecutionPolicy =
+        WebAutoTools.buildPolicy(
+            autoTranslateEnabled = true,
+            adBlockEnabled = state.adBlockEnabled,
+            readerModeEnabled = state.readerMode,
+            enabledSkills = state.enabledAutoSkills,
+            memoryPressureMode = state.memoryPressureActive,
+            rateLimitDetected = state.rateLimitShieldActive,
+            preferredMaxPixels = settings.maxPagePixels,
+        )
 
     private fun rebuildPolicy(state: WebReaderUiState): WebReaderUiState {
         val policy = WebAutoTools.buildPolicy(
