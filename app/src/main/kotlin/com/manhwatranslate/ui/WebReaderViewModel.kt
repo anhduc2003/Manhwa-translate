@@ -104,7 +104,7 @@ class WebReaderViewModel(
         imageStore = container.imageStore,
         engine = container.engine,
         settingsProvider = { settings },
-        policyProvider = { _state.value.autoPolicy },
+        policyProvider = { processingPolicy(_state.value) },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
         onTranslated = { index, token, session ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
@@ -465,6 +465,22 @@ class WebReaderViewModel(
             )
         }
     }
+
+    /**
+     * The policy the image bridge runs with. It keeps every enabled processing skill even when the
+     * automatic scanner is off, so pressing "Dịch ảnh" still gets native slicing, hotlink retries
+     * and the chapter-script lock instead of degrading to the manual minimum.
+     */
+    private fun processingPolicy(state: WebReaderUiState): WebAutoExecutionPolicy =
+        WebAutoTools.buildPolicy(
+            autoTranslateEnabled = true,
+            adBlockEnabled = state.adBlockEnabled,
+            readerModeEnabled = state.readerMode,
+            enabledSkills = state.enabledAutoSkills,
+            memoryPressureMode = state.memoryPressureActive,
+            rateLimitDetected = state.rateLimitShieldActive,
+            preferredMaxPixels = settings.maxPagePixels,
+        )
 
     private fun rebuildPolicy(state: WebReaderUiState): WebReaderUiState {
         val policy = WebAutoTools.buildPolicy(

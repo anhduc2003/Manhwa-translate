@@ -519,13 +519,18 @@ class TranslationPipeline(
                 cleaned.blit(patch.image, patch.pageX, patch.pageY)
             }
 
-            if (regions.isEmpty()) {
+            val measuredRegions = works.flatMap { work ->
+                work.regions.map { it.translated(0, work.contextTop) }
+            }
+            if (measuredRegions.isEmpty()) {
                 early?.cancel()
-                val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
-                when {
-                    recognizerFailed && skipped.isEmpty() -> Unit
-                    skipped.isEmpty() -> warnings += "Không tìm thấy vùng chữ nào trên trang này"
-                    else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh trên trang này"
+                if (regions.isEmpty()) {
+                    val recognizerFailed = warnings.any { it.startsWith("Nhận diện chữ thất bại") }
+                    when {
+                        recognizerFailed && skipped.isEmpty() -> Unit
+                        skipped.isEmpty() -> warnings += "Không tìm thấy vùng chữ nào trên trang này"
+                        else -> warnings += "Chỉ tìm thấy hiệu ứng âm thanh trên trang này"
+                    }
                 }
                 onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, "Hoàn tất"))
                 return@coroutineScope PageProcessingResult(
@@ -558,8 +563,7 @@ class TranslationPipeline(
                     onProgress = onProgress,
                 )
             warnings += batch.warnings
-            val measuredIds = works.flatMap { it.regions }.mapTo(HashSet()) { it.id }
-            val measuredRegions = regions.filter { it.id in measuredIds }
+            val measuredIds = measuredRegions.mapTo(HashSet()) { it.id }
             val translations = batch.translations.filter { it.regionId in measuredIds }
             val byId = translations.associateBy { it.regionId }
 

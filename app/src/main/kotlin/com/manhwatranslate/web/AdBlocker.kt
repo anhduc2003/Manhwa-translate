@@ -476,8 +476,9 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             var hintText = (img.alt || '') + ' ' + (img.className || '') + ' ' + pick.url;
             var isUiAsset = /(^|[^a-z])(logo|avatar|icon|badge|emoji)([^a-z]|$)/i.test(hintText);
             // A hidden logo has no layout box but still reports its natural size, so the size
-            // checks below would accept it as a page. The name is the only signal it is chrome.
-            if (isUiAsset) return false;
+            // checks below would accept it as a page. The name is the only signal it is chrome;
+            // a visible chapter image whose URL happens to contain "icon" must still be read.
+            if (isUiAsset && rect.width === 0) return false;
             if (rect.width > 0 && rect.height > 0 && rect.width < 150 && rect.height < 150) return false;
             var nw = img.naturalWidth || 0;
             var nh = img.naturalHeight || 0;

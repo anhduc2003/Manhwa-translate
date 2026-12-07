@@ -109,6 +109,19 @@ check(
   false,
 );
 check(
+  'a chapter strip whose URL mentions an icon is still a page',
+  window.__mtWorthTranslating(
+    image({
+      src: 'https://cdn.test/chapter-icon-01.jpg',
+      naturalWidth: 720,
+      naturalHeight: 15960,
+      rect: { width: 390, height: 8645, top: 150, bottom: 8795 },
+    }),
+    { url: 'https://cdn.test/chapter-icon-01.jpg', width: 720 },
+  ),
+  true,
+);
+check(
   'a native-width chapter strip is still a page',
   window.__mtWorthTranslating(
     image({
