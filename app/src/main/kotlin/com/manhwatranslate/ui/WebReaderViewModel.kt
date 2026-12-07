@@ -106,29 +106,39 @@ class WebReaderViewModel(
         settingsProvider = { settings },
         policyProvider = { _state.value.autoPolicy },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
-        onTranslated = { index, token ->
+        onTranslated = { index, token, session ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
-            val bytes = this@WebReaderViewModel.bridge.serve(token)
-            if (bytes != null) {
-                val generation = draftGeneration.get()
-                val session = draftStore.session()
-                synchronized(draftLock) {
-                    draftJobs += viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { draftStore.savePage(index, bytes, session) }.onFailure { error ->
-                            if (error is CancellationException) return@onFailure
-                            if (draftGeneration.get() != generation) return@onFailure
-                            draftWriteFailures.incrementAndGet()
-                            _state.update { current ->
-                                current.copy(
-                                    message = "Không lưu được trang ${index + 1} để xuất ZIP: " +
-                                        (error.message ?: error.javaClass.simpleName),
-                                )
+            if (this@WebReaderViewModel.bridge.isCurrentSession(session)) {
+                val bytes = this@WebReaderViewModel.bridge.serve(token)
+                if (bytes != null) {
+                    val generation = draftGeneration.get()
+                    val draftSession = draftStore.session()
+                    synchronized(draftLock) {
+                        draftJobs += viewModelScope.launch(Dispatchers.IO) {
+                            runCatching { draftStore.savePage(index, bytes, draftSession) }.onFailure { error ->
+                                if (error is CancellationException) return@onFailure
+                                if (draftGeneration.get() != generation) return@onFailure
+                                draftWriteFailures.incrementAndGet()
+                                _state.update { current ->
+                                    current.copy(
+                                        message = "Không lưu được trang ${index + 1} để xuất ZIP: " +
+                                            (error.message ?: error.javaClass.simpleName),
+                                    )
+                                }
                             }
                         }
                     }
+                    // A navigation can clear the cache between the bridge's main-thread hop and
+                    // this callback. Applying a token that no longer resolves would put a broken
+                    // image over the next chapter; only apply results still in this session.
+                    onApplyImage?.invoke(index, url)
+                } else {
+                    // The token can be evicted between encoding and this callback. Tell the page
+                    // to clear its queued flag so the image can be offered again, instead of
+                    // leaving it stuck as queued forever.
+                    onApplyFailed?.invoke(index)
                 }
             }
-            onApplyImage?.invoke(index, url)
         },
         onFailed = { index, reason ->
             if (index < 0) {
