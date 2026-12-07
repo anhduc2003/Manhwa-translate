@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 data class WebReaderUiState(
@@ -162,6 +163,7 @@ class WebReaderViewModel(
                 )
             }
         },
+        cacheDir = File(application.cacheDir, "web-page-cache"),
         onFinished = { report ->
             val jobs = synchronized(draftLock) { draftJobs.toList() }
             viewModelScope.launch {

@@ -37,6 +37,7 @@ import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -83,6 +84,7 @@ class WebImageBridge(
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onFinished: (PageTranslationReport) -> Unit = {},
+    cacheDir: File,
 ) {
 
     companion object {
@@ -102,6 +104,8 @@ class WebImageBridge(
          */
         private const val MAX_CONCURRENT_PAGES = 3
         private const val MAX_DOWNLOADS = 6
+        /** Device storage the translated JPEGs may use before the oldest page is dropped. */
+        private const val PAGE_CACHE_MB = 128L
 
         /** Decoded pixels one region-decode tile may hold; keeps a band around 24 MB. */
         private const val REGION_TILE_PIXELS = 6_000_000L
@@ -135,14 +139,10 @@ class WebImageBridge(
         .followRedirects(true)
         .build()
 
-    private val cache = ConcurrentHashMap<String, ByteArray>()
-    private val order = ArrayDeque<String>()
-    private val orderLock = Any()
-    private var cachedBytes = 0L
+    private val cache = PageJpegCache(cacheDir, PAGE_CACHE_MB * 1024L * 1024L)
     private val pending = AtomicInteger(0)
     private val completed = AtomicInteger(0)
     private val heapBytes: Long = Runtime.getRuntime().maxMemory()
-    private val cachedBytesLimit: Long = PageMemory.cacheMb(heapBytes) * 1024L * 1024L
     /**
      * What page buffers may hold, in megabytes. The policy's budget is assumed until the first
      * page arrives with the session's own limit, and it is [PageMemory.budgetMb] that decides how
@@ -487,8 +487,7 @@ class WebImageBridge(
         val token = "$index-${System.currentTimeMillis()}.jpg"
         val jpeg = encodeJpeg(image, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
         if (sessionGeneration.get() != session) return
-        cache[token] = jpeg
-        remember(token)
+        withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
             if (sessionGeneration.get() == session) onTranslated(index, token, session)
         }
@@ -678,8 +677,7 @@ class WebImageBridge(
             }
         }
         if (sessionGeneration.get() != session) return
-        cache[token] = jpeg
-        remember(token)
+        withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
             if (sessionGeneration.get() == session) onTranslated(index, token, session)
         }
@@ -729,7 +727,7 @@ class WebImageBridge(
         if (kept.isEmpty()) reports.remove(index) else reports[index] = kept.joinToString(", ")
     }
 
-    fun serve(token: String): ByteArray? = cache[token]
+    fun serve(token: String): ByteArray? = cache.get(token)
 
     fun isCurrentSession(session: Long): Boolean = sessionGeneration.get() == session
 
@@ -743,10 +741,6 @@ class WebImageBridge(
             scriptBootstrapDeferred = null
         }
         cache.clear()
-        synchronized(orderLock) {
-            order.clear()
-            cachedBytes = 0L
-        }
         pending.set(0)
         completed.set(0)
         startedAt.set(0)
@@ -754,18 +748,7 @@ class WebImageBridge(
         translateNanos.set(0)
     }
 
-    fun cachedCount(): Int = cache.size
-
-    private fun remember(token: String) {
-        synchronized(orderLock) {
-            order.addLast(token)
-            cachedBytes += cache[token]?.size ?: 0
-            while (cachedBytes > cachedBytesLimit && order.size > 1) {
-                val oldest = order.removeFirst()
-                cachedBytes -= cache.remove(oldest)?.size ?: 0
-            }
-        }
-    }
+    fun cachedCount(): Int = cache.count()
 
     private fun tryLockChapterScriptFromRegions(
         settings: AppSettings,
