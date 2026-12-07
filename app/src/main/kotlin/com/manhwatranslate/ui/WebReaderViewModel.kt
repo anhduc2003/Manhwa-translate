@@ -412,8 +412,21 @@ class WebReaderViewModel(
     }
 
     fun setAutoTranslate(enabled: Boolean) {
-        viewModelScope.launch { container.settingsRepository.update { it.copy(webAutoTranslate = enabled) } }
-        _state.update { current -> rebuildPolicy(current.copy(autoTranslate = enabled)) }
+        val current = _state.value
+        val skills = if (enabled && WebAutoSkill.DOM_HARVEST_SYNC !in current.enabledAutoSkills) {
+            current.enabledAutoSkills + WebAutoSkill.DOM_HARVEST_SYNC
+        } else {
+            current.enabledAutoSkills
+        }
+        _state.update { rebuildPolicy(it.copy(autoTranslate = enabled, enabledAutoSkills = skills)) }
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    webAutoTranslate = enabled,
+                    webAutoSkills = skills.map { skill -> skill.name }.toSet(),
+                )
+            }
+        }
     }
 
     fun setReaderMode(enabled: Boolean) {
