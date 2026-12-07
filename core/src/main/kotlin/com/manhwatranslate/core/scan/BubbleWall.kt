@@ -17,9 +17,6 @@ internal object BubbleWall {
     private const val WALL_DARK = 95.0
     private const val WALL_SHARE = 0.8f
 
-    /** How much darker the gap must be than the two blocks' own rows to be a drawn border. */
-    private const val CONTRAST = 0.3f
-
     fun exists(image: ArgbImage, upper: RectI, lower: RectI): Boolean {
         val top = (upper.bottom + 1).coerceAtLeast(0)
         val bottom = (lower.top - 1).coerceAtMost(image.height - 1)
@@ -38,12 +35,43 @@ internal object BubbleWall {
             }
             return dark.toFloat() / width
         }
-        fun blockDark(box: RectI): Float {
-            val shares = ArrayList<Float>(box.height)
-            for (y in box.top until box.bottom) shares += darkShare(y)
-            if (shares.isEmpty()) return 0f
-            shares.sort()
-            return shares[shares.size / 2]
+        // A border only separates blocks that sit on light paper: on a white bubble the gap is
+        // dark and the blocks are white, while white lettering over a dark panel has a gap that is
+        // exactly the colour of the panel behind the glyphs. The paper is the dominant colour of
+        // both boxes, which a tight box around lettering still answers correctly.
+        fun paperIsLight(): Boolean {
+            val buckets = HashMap<Int, Int>()
+            var best = 0
+            var bestCount = 0
+            for (box in listOf(upper, lower)) {
+                val stepX = maxOf(1, box.width / 40)
+                val stepY = maxOf(1, box.height / 8)
+                var y = box.top
+                while (y < box.bottom) {
+                    var x = box.left
+                    while (x < box.right) {
+                        if (x >= 0 && y >= 0 && x < image.width && y < image.height) {
+                            val pixel = image.get(x, y)
+                            val key = ((Colors.red(pixel) shr 5) shl 6) or
+                                ((Colors.green(pixel) shr 5) shl 3) or
+                                (Colors.blue(pixel) shr 5)
+                            val count = (buckets[key] ?: 0) + 1
+                            buckets[key] = count
+                            if (count > bestCount) {
+                                bestCount = count
+                                best = key
+                            }
+                        }
+                        x += stepX
+                    }
+                    y += stepY
+                }
+            }
+            if (bestCount == 0) return false
+            val red = ((best shr 6) and 0x7) * 32 + 16
+            val green = ((best shr 3) and 0x7) * 32 + 16
+            val blue = (best and 0x7) * 32 + 16
+            return Colors.luminance(Colors.opaque(red, green, blue)) >= WALL_DARK
         }
         var darkest = 0f
         for (y in top..bottom) darkest = maxOf(darkest, darkShare(y))
@@ -53,7 +81,6 @@ internal object BubbleWall {
         // gap is as dark as most rows of the blocks, and that is one caption across artwork. The
         // median row is used rather than the middle one, which for a single line of lettering is
         // the glyph row itself.
-        val interior = maxOf(blockDark(upper), blockDark(lower))
-        return darkest - interior >= CONTRAST
+        return darkest >= WALL_SHARE && paperIsLight()
     }
 }
