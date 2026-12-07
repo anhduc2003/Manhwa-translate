@@ -14,6 +14,8 @@ import java.io.File
 internal class PageJpegCache(
     private val directory: File,
     private val limitBytes: Long,
+    /** A failed disk write must not turn the whole cache into a 128 MB heap cache. */
+    private val memoryLimitBytes: Long = 16L * 1024L * 1024L,
 ) {
 
     private data class Entry(
@@ -24,6 +26,7 @@ internal class PageJpegCache(
 
     private val entries = LinkedHashMap<String, Entry>()
     private var storedBytes = 0L
+    private var memoryBytes = 0L
 
     init {
         directory.mkdirs()
@@ -31,10 +34,11 @@ internal class PageJpegCache(
 
     @Synchronized
     fun put(token: String, jpeg: ByteArray) {
+        var tempFile: File? = null
         val file = runCatching {
             directory.mkdirs()
             val target = File(directory, token)
-            val temp = File(directory, "$token.tmp")
+            val temp = File(directory, "$token.tmp").also { tempFile = it }
             temp.writeBytes(jpeg)
             if (!temp.renameTo(target)) {
                 temp.copyTo(target, overwrite = true)
@@ -42,6 +46,7 @@ internal class PageJpegCache(
             }
             target
         }.getOrNull()
+        if (file == null) tempFile?.delete()
         val entry = if (file != null && file.length() == jpeg.size.toLong()) {
             Entry(file, null, file.length())
         } else {
@@ -50,11 +55,14 @@ internal class PageJpegCache(
         }
         entries.remove(token)?.let {
             storedBytes -= it.size
+            if (it.file == null) memoryBytes -= it.size
             it.file?.delete()
         }
         entries[token] = entry
         storedBytes += entry.size
+        if (entry.file == null) memoryBytes += entry.size
         evictOldest()
+        evictMemory()
     }
 
     @Synchronized
@@ -65,6 +73,7 @@ internal class PageJpegCache(
         if (bytes == null) {
             entries.remove(token)
             storedBytes -= entry.size
+            if (entry.file == null) memoryBytes -= entry.size
             entry.file?.delete()
         }
         return bytes
@@ -78,6 +87,7 @@ internal class PageJpegCache(
         entries.values.forEach { it.file?.delete() }
         entries.clear()
         storedBytes = 0
+        memoryBytes = 0
         directory.listFiles()?.forEach { it.delete() }
     }
 
@@ -86,7 +96,17 @@ internal class PageJpegCache(
             val oldest = entries.entries.iterator().next()
             entries.remove(oldest.key)
             storedBytes -= oldest.value.size
+            if (oldest.value.file == null) memoryBytes -= oldest.value.size
             oldest.value.file?.delete()
+        }
+    }
+
+    private fun evictMemory() {
+        while (memoryBytes > memoryLimitBytes && entries.size > 1) {
+            val oldestMemory = entries.entries.firstOrNull { it.value.file == null } ?: return
+            entries.remove(oldestMemory.key)
+            storedBytes -= oldestMemory.value.size
+            memoryBytes -= oldestMemory.value.size
         }
     }
 }

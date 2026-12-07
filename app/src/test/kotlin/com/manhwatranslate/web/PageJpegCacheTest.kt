@@ -49,6 +49,18 @@ class PageJpegCacheTest {
     }
 
     @Test
+    fun `failed disk writes do not grow the heap past their own small limit`() {
+        val notADirectory = File(temp, "blocked").apply { writeText("x") }
+        val cache = PageJpegCache(notADirectory, 1024, memoryLimitBytes = 10)
+        cache.put("old.jpg", ByteArray(8))
+        cache.put("new.jpg", ByteArray(8))
+
+        assertNull(cache.get("old.jpg"))
+        assertArrayEquals(ByteArray(8), cache.get("new.jpg"))
+        assertEquals(1, cache.count())
+    }
+
+    @Test
     fun `clear removes the cached files`() {
         val directory = File(temp, "pages")
         val cache = PageJpegCache(directory, 1024)

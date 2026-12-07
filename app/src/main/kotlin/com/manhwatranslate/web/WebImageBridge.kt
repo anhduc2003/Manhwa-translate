@@ -80,7 +80,7 @@ class WebImageBridge(
     private val settingsProvider: () -> AppSettings,
     private val policyProvider: () -> WebAutoExecutionPolicy = { WebAutoTools.buildPolicy() },
     private val onFeedback: (oom: Boolean, rateLimited: Boolean) -> Unit = { _, _ -> },
-    private val onTranslated: (index: Int, token: String, session: Long) -> Unit,
+    private val onTranslated: (index: Int, token: String, session: Long, bytes: ByteArray) -> Unit,
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onFinished: (PageTranslationReport) -> Unit = {},
@@ -489,7 +489,7 @@ class WebImageBridge(
         if (sessionGeneration.get() != session) return
         withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
-            if (sessionGeneration.get() == session) onTranslated(index, token, session)
+            if (sessionGeneration.get() == session) onTranslated(index, token, session, jpeg)
         }
     }
 
@@ -679,7 +679,7 @@ class WebImageBridge(
         if (sessionGeneration.get() != session) return
         withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
-            if (sessionGeneration.get() == session) onTranslated(index, token, session)
+            if (sessionGeneration.get() == session) onTranslated(index, token, session, jpeg)
         }
     }
 
