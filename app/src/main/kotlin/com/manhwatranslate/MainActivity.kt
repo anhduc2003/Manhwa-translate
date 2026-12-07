@@ -34,6 +34,7 @@ import androidx.navigation.navArgument
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.ui.EditorScreen
 import com.manhwatranslate.ui.EditorViewModel
+import com.manhwatranslate.ui.GroupScreen
 import com.manhwatranslate.ui.HomeScreen
 import com.manhwatranslate.ui.HomeViewModel
 import com.manhwatranslate.ui.SettingsScreen
@@ -127,8 +128,21 @@ private fun AppRoot(
                 HomeScreen(
                     viewModel = homeViewModel,
                     onOpenPage = { pageId -> navController.navigate("editor/$pageId") },
+                    onOpenGroup = { groupId -> navController.navigate("group/$groupId") },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenWebReader = { navController.navigate("web") },
+                )
+            }
+
+            composable(
+                route = "group/{groupId}",
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType }),
+            ) { entry ->
+                GroupScreen(
+                    container = container,
+                    groupId = entry.arguments?.getString("groupId").orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onOpenPage = { pageId -> navController.navigate("editor/$pageId") },
                 )
             }
 
