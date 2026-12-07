@@ -79,6 +79,18 @@ tasks.register<JavaExec>("inpaintProbe") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("webPerf") {
+    group = "application"
+    description = "Times the web reader's pipeline profile on a tall synthetic strip: -Pargs=\"copies outDir [auto|diffusion|solid|patch] [none|fill] [fast|balanced|quality]\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.WebPerfMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"

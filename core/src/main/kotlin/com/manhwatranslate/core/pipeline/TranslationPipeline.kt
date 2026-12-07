@@ -117,6 +117,23 @@ data class PipelineOptions(
     /** Run the bundled on-device U-Net detector to recover missed small/artwork text. */
     val detectMissedText: Boolean = false,
     /**
+     * Read a page again at half-tile size when the first pass found no lettering at all.
+     *
+     * Small dialogue on a wide tile can come back empty, so a single page pays for the second
+     * sweep. A chapter of strips is a different trade: art-only panels are common and each one
+     * would be read twice, so the web reader turns the retry off at its faster speeds.
+     */
+    val retryEmptyTiles: Boolean = true,
+    /**
+     * Milliseconds one page may spend on the patch search that rebuilds structured paper. The
+     * search is what a page's cleaning costs, so this is the knob a reader turns down to trade a
+     * little texture for a shorter wait; the geometric fill answers the regions that arrive after
+     * the budget is spent.
+     */
+    val erasePatchBudgetMillis: Long = EraseOptions().patchBudgetMillis,
+    /** Milliseconds one page may spend on the neural fill. 0 never opens the model. */
+    val eraseModelBudgetMillis: Long = EraseOptions().modelBudgetMillis,
+    /**
      * Pixels one OCR tile may be scaled to. A web chapter of tall strips can lower this to read
      * each tile faster without changing the resolution of the rendered page.
      */
@@ -162,6 +179,14 @@ private const val REREAD_MIN_PADDING = 8
 private const val PAGE_SIZE_PULL_MIN = 0.9f
 private const val PAGE_SIZE_PULL_MAX = 1.22f
 private const val SEAM_RENDER_OVERLAP_PX = 80
+
+/**
+ * How far a block's mask reaches outside its detected box: the builder's own margin, its halo and
+ * the luminance it absorbs. Two boxes closer than this may share pixels once masked, so they may
+ * not be erased at the same time — one fill would write under the other, and a region that is put
+ * back to its original pixels would undo its neighbour.
+ */
+private const val ERASE_WAVE_GAP = 120
 
 /**
  * The whole manhwa page flow: scan for text, drop sound effects, erase the lettering, translate
@@ -401,6 +426,9 @@ class TranslationPipeline(
         val seamPatches = ArrayList<SeamPatch>()
         val pagePixelsInMask = LinkedHashMap<Int, Int>()
         var nextId = 0
+        // One fill budget for the whole strip: it is what a reader waits for one page, and a page
+        // cut into bands must not restart it at every cut.
+        val eraseBudget = EraseBudget(options.erasePatchBudgetMillis, options.eraseModelBudgetMillis)
 
         val detections = ArrayList<BandDetection>(bands.size)
         bands.forEachIndexed { index, band ->
@@ -477,6 +505,7 @@ class TranslationPipeline(
                     detection.skipped,
                     options,
                     warnings,
+                    eraseBudget,
                 )
                 cleaned.blit(
                     prepared.cleaned.crop(
@@ -1228,7 +1257,7 @@ class TranslationPipeline(
     ): List<TextRegion> {
         val proposals = if (options.detectMissedText) detectProposals(page, warnings) else null
         var raw = scanTiles(page, options.maxTileHeight, options, warnings, onProgress, pageOffsetY, proposals)
-        if (raw.isEmpty() && options.maxTileHeight > MIN_RETRY_TILE_HEIGHT) {
+        if (raw.isEmpty() && options.retryEmptyTiles && options.maxTileHeight > MIN_RETRY_TILE_HEIGHT) {
             onProgress(
                 PipelineProgress.of(PipelineStage.DETECTING, 0.3f, "Thử lại với khung nhỏ hơn"),
             )
@@ -1478,79 +1507,196 @@ class TranslationPipeline(
         return ClassifiedRegions(kept, skipped)
     }
 
-    private fun prepare(
+    /**
+     * Cleans the page under every kept block.
+     *
+     * The page waits for one erase stage, not for one per block, so the blocks run as waves: a
+     * wave holds every block that does not touch another block in it (its box grown by
+     * [ERASE_WAVE_GAP], the furthest a fill reads around its own mask), and those run together on
+     * the device's cores. Two blocks that do overlap land in separate waves, so a fill never reads
+     * pixels another one is still writing.
+     *
+     * The fills have a page budget rather than a block one: the wave takes a share of what the page
+     * has left and gives it back afterwards, which keeps a chapter's strip from spending ten
+     * seconds rebuilding paper a reader is about to scroll past.
+     */
+    private suspend fun prepare(
         page: ArgbImage,
         kept: List<TextRegion>,
         skipped: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
+        budget: EraseBudget = EraseBudget(options.erasePatchBudgetMillis, options.eraseModelBudgetMillis),
     ): PreparedPage {
         val working = page.copy()
-        val eraser = TextEraser(
-            EraseOptions(mode = options.eraseMode, matchBackground = options.matchBackgroundColor),
-            filler = backgroundFiller,
-        )
-        val measured = ArrayList<TextRegion>(kept.size)
-        val unerased = ArrayList<TextRegion>()
-        val pagePixels = LinkedHashMap<Int, Int>()
-        for (region in kept) {
-            val mask = maskBuilder.build(page, region)
-            if (mask == null) {
-                // Nothing could be read as lettering here, so nothing may be painted over it: a
-                // translation drawn on top of the artist's own words is the block that ends up
-                // unreadable and looks like the app wrote across the artwork.
-                unerased += region
-                continue
+        val results = arrayOfNulls<ErasedRegion>(kept.size)
+        for (wave in eraseWaves(kept)) {
+            val patchShare = budget.patchShare()
+            val modelShare = budget.modelShare()
+            val parts = coroutineScope {
+                wave.map { index ->
+                    async(Dispatchers.Default) {
+                        eraseRegion(page, working, kept[index], index, options, patchShare, modelShare)
+                    }
+                }.awaitAll()
             }
-            if (mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
-            val lettering = estimateLettering(page, region, mask, options)
-            val updated = region.copy(
-                lines = region.lines.map { line ->
-                    line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
-                },
-                font = lettering?.font ?: region.font,
-                originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
-                originalTextColorArgb = mask.inkArgb,
-                strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
-                lettering = lettering?.style,
-                lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
+            for (part in parts) results[part.index] = part
+            // The wave spent its blocks' fill time on this device's cores at once, so what the
+            // reader waited for is that work shared out between them. Subtracting the longest
+            // block instead would let one slow block empty the page's budget for every wave after
+            // it, which is what used to make a second band come back with no texture at all.
+            val lanes = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            budget.spend(
+                patch = parts.sumOf { it.patchMillis } / lanes,
+                model = parts.sumOf { it.modelMillis } / lanes,
             )
-            eraser.erase(working, mask)
-            var erased = maskRect(mask)
-            if (residualInkRatio(working, mask) > RETRY_RESIDUAL_LIMIT) {
-                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
-                if (retry != null) {
-                    eraser.erase(working, retry)
-                    erased = erased.union(maskRect(retry))
-                }
-            }
-            val reach = maskReachOutsideBox(mask, region.box)
-            if (System.getProperty("mask.prof") != null) println("REACH box=${region.box} outside=$reach")
-            if (reach > MAX_MASK_REACH_BOXES) {
-                // What was read as lettering spreads far past its own box, so it is the background
-                // rather than text: the page keeps the drawing and the region is reported, instead
-                // of one colour being laid over structure the artist put there.
-                unerased += region
-                restore(working, page, erased)
-                continue
-            }
-            if (residualInkRatio(working, mask) > UNERASED_RESIDUAL_LIMIT) {
-                // The fill could not lift the lettering, so the page is put back exactly as the
-                // artist drew it and the region is reported instead of being written over.
-                unerased += region
-                restore(working, page, erased)
-                continue
-            }
-            measured += updated
         }
+        val erased = results.filterNotNull()
+        val measured = erased.mapNotNull { it.measured }
+        val unerased = erased.mapNotNull { it.unerased }
+        val pagePixels = LinkedHashMap<Int, Int>()
+        for (part in erased) if (part.pagePixels > 0) pagePixels[part.regionId] = part.pagePixels
         if (unerased.isNotEmpty()) {
             warnings += "Giữ nguyên ${unerased.size} vùng chưa xoá được chữ gốc"
         }
-        if (eraser.budgetSkips > 0) {
-            warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
+        val budgetSkips = erased.sumOf { it.budgetSkips }
+        if (budgetSkips > 0) {
+            warnings += "Ngân sách tô nền đã hết: $budgetSkips vùng dùng nền hình học"
         }
         applyColorize(working, measured, warnings, options.render)
         return PreparedPage(measured, skipped, working, pagePixels, unerased)
+    }
+
+    /**
+     * Groups the blocks into waves of blocks that can be erased at the same time. Greedy in reading
+     * order: each block joins the first wave where nothing it could touch is already working.
+     */
+    private fun eraseWaves(regions: List<TextRegion>): List<List<Int>> {
+        val waves = ArrayList<MutableList<Int>>()
+        val boxes = ArrayList<MutableList<RectI>>()
+        for (index in regions.indices) {
+            val box = regions[index].box.expanded(ERASE_WAVE_GAP)
+            var wave = 0
+            while (wave < waves.size && boxes[wave].any { it.intersects(box) }) wave++
+            if (wave == waves.size) {
+                waves += ArrayList<Int>()
+                boxes += ArrayList<RectI>()
+            }
+            waves[wave] += index
+            boxes[wave] += box
+        }
+        return waves
+    }
+
+    /** One block: measure its lettering, fill under it, and check the fill actually lifted the ink. */
+    private fun eraseRegion(
+        page: ArgbImage,
+        working: ArgbImage,
+        region: TextRegion,
+        index: Int,
+        options: PipelineOptions,
+        patchBudgetMillis: Long,
+        modelBudgetMillis: Long,
+    ): ErasedRegion {
+        val eraser = TextEraser(
+            EraseOptions(
+                mode = options.eraseMode,
+                matchBackground = options.matchBackgroundColor,
+                patchBudgetMillis = patchBudgetMillis,
+                modelBudgetMillis = modelBudgetMillis,
+            ),
+            filler = backgroundFiller,
+        )
+        fun done(
+            measured: TextRegion? = null,
+            unerased: TextRegion? = null,
+            pagePixels: Int = 0,
+        ) = ErasedRegion(
+            index = index,
+            regionId = region.id,
+            measured = measured,
+            unerased = unerased,
+            pagePixels = pagePixels,
+            budgetSkips = eraser.budgetSkips,
+            patchMillis = eraser.patchMillis,
+            modelMillis = eraser.modelMillis,
+        )
+        val mask = maskBuilder.build(page, region)
+        if (mask == null) {
+            // Nothing could be read as lettering here, so nothing may be painted over it: a
+            // translation drawn on top of the artist's own words is the block that ends up
+            // unreadable and looks like the app wrote across the artwork.
+            return done(unerased = region)
+        }
+        val lettering = estimateLettering(page, region, mask, options)
+        val updated = region.copy(
+            lines = region.lines.map { line ->
+                line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
+            },
+            font = lettering?.font ?: region.font,
+            originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
+            originalTextColorArgb = mask.inkArgb,
+            strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
+            lettering = lettering?.style,
+            lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
+        )
+        eraser.erase(working, mask)
+        var erased = maskRect(mask)
+        if (residualInkRatio(working, mask) > RETRY_RESIDUAL_LIMIT) {
+            val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
+            if (retry != null) {
+                eraser.erase(working, retry)
+                erased = erased.union(maskRect(retry))
+            }
+        }
+        val reach = maskReachOutsideBox(mask, region.box)
+        if (System.getProperty("mask.prof") != null) println("REACH box=${region.box} outside=$reach")
+        if (reach > MAX_MASK_REACH_BOXES) {
+            // What was read as lettering spreads far past its own box, so it is the background
+            // rather than text: the page keeps the drawing and the region is reported, instead
+            // of one colour being laid over structure the artist put there.
+            restore(working, page, erased)
+            return done(unerased = region)
+        }
+        if (residualInkRatio(working, mask) > UNERASED_RESIDUAL_LIMIT) {
+            // The fill could not lift the lettering, so the page is put back exactly as the
+            // artist drew it and the region is reported instead of being written over.
+            restore(working, page, erased)
+            return done(unerased = region)
+        }
+        return done(measured = updated, pagePixels = mask.pagePixelsInMask)
+    }
+
+    private data class ErasedRegion(
+        val index: Int,
+        val regionId: Int,
+        val measured: TextRegion?,
+        val unerased: TextRegion?,
+        val pagePixels: Int,
+        val budgetSkips: Int,
+        val patchMillis: Long,
+        val modelMillis: Long,
+    )
+
+    /**
+     * Fill time still available to one page.
+     *
+     * Every block of a wave draws against what is left, and the wave gives back the time its blocks
+     * spent shared between the cores that ran them: the reader waits for the wave, not for the sum
+     * of its blocks, so the budget is spent as wall-clock time rather than as CPU time.
+     */
+    private class EraseBudget(patchMillis: Long, modelMillis: Long) {
+        private val patchLeft = java.util.concurrent.atomic.AtomicLong(patchMillis)
+        private val modelLeft = java.util.concurrent.atomic.AtomicLong(modelMillis)
+
+        fun patchShare(): Long = patchLeft.get().coerceAtLeast(0L)
+
+        fun modelShare(): Long = modelLeft.get().coerceAtLeast(0L)
+
+        fun spend(patch: Long, model: Long) {
+            patchLeft.addAndGet(-patch)
+            modelLeft.addAndGet(-model)
+        }
     }
 
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)

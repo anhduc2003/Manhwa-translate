@@ -301,6 +301,69 @@ class TranslationPipelineTest {
         }
     }
 
+    /**
+     * A page cut into bands is still one page for the reader: the neural fill's budget is what a
+     * reader will wait for the strip, and every band taking the full amount again is how a tall
+     * page turned into ten seconds of rebuilding paper. A budget of zero must therefore reach the
+     * filler zero times, however many bands the strip is cut into.
+     */
+    @Test
+    fun `a page cut into bands spends its fill budget once`() {
+        val pageWidth = 900
+        val pageHeight = 4000
+        val image = ArgbImage.filled(pageWidth, pageHeight, Colors.opaque(250, 250, 250))
+        val boxes = (0 until 8).map { index -> RectI(120, 260 + index * 460, 700, 300 + index * 460) }
+        for (box in boxes) {
+            for (y in box.top until box.bottom) {
+                for (x in box.left until box.right) image.set(x, y, Colors.opaque(15, 15, 15))
+            }
+        }
+        val windows = java.util.concurrent.atomic.AtomicInteger(0)
+        val pipeline = TranslationPipeline(
+            recognizer = DarkBlocks,
+            translationService = TranslationService(
+                object : TranslationProvider {
+                    override val id = "test"
+                    override val displayName = "Test"
+                    override suspend fun translate(
+                        texts: List<String>,
+                        sourceLanguage: SourceScript,
+                        target: TranslationLanguage,
+                    ): List<String> = texts.map { "DONG $it" }
+                },
+            ),
+            measurer = FakeMonospaceMeasurer(),
+            compositor = object : PageCompositor {
+                override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage = page
+            },
+            backgroundFiller = object : BackgroundFiller {
+                override fun fill(crop: ArgbImage, mask: TextMask): ArgbImage? {
+                    windows.incrementAndGet()
+                    return null
+                }
+            },
+        )
+        val result = runBlocking {
+            pipeline.process(
+                image,
+                PipelineOptions(
+                    script = SourceScript.LATIN,
+                    maxTileHeight = 700,
+                    maxBandHeight = 900,
+                    eraseModelBudgetMillis = 0,
+                ),
+            )
+        }
+        assertEquals(0, windows.get(), "a zero page budget must not open the neural fill in any band")
+        assertEquals(boxes.size, result.regions.size)
+        result.regions.forEach { region ->
+            assertTrue(
+                Colors.luminance(result.cleanedImage.get(region.box.centerX, region.box.centerY)) > 150f,
+                "region ${region.id} was not erased",
+            )
+        }
+    }
+
     @Test
     fun `lettering that cannot be masked is left as drawn and never written over`() {
         // A builder that declines every mask stands in for the page the fill could not read: the

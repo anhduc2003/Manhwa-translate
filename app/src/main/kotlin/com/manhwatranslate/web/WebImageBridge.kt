@@ -572,10 +572,19 @@ class WebImageBridge(
                 val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
                 val clock = StageClock()
                 onActivity("Đang xử lý ảnh ${index + 1} · phần ${part + 1}/$slices")
+                // The slice is one page as far as the pipeline is concerned, but the reader waits
+                // for the whole strip: each piece gets its share of the strip's fill budget so a
+                // four-piece page does not spend four pages' worth of search.
+                val sliceOptions = engine.webOptions(effectiveSettings, segment.height).let { options ->
+                    options.copy(
+                        erasePatchBudgetMillis = options.erasePatchBudgetMillis / slices,
+                        eraseModelBudgetMillis = options.eraseModelBudgetMillis / slices,
+                    )
+                }
                 val result = engine.processPage(
                     segment,
                     effectiveSettings,
-                    options = engine.webOptions(effectiveSettings, segment.height),
+                    options = sliceOptions,
                     translationContext = translationContext,
                     // The whole page's reservation is held until every slice is copied; releasing
                     // it on one slice's network wait would let another page take the same memory.

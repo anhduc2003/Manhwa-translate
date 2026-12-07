@@ -54,6 +54,26 @@ class PatchFill(
         const val LOCAL_CANDIDATES = 12
         const val GLOBAL_CANDIDATES = 4
         const val LOCAL_REACH = 16
+
+        /**
+         * How much search a hole earns.
+         *
+         * One patch comparison walks [RADIUS]x[RADIUS] pixels and the search makes it once per
+         * candidate, per refinement round, per working pixel: a bubble costs a few hundred
+         * thousand of them, a panel-sized hole tens of millions, which is seconds on a phone and
+         * most of the time a page spends being cleaned. A hole this large is filled at a coarser
+         * working grid and read back through an interpolation, so the extra rounds and random
+         * candidates only sharpen noise the upscale then spreads. Those holes take fewer of each
+         * and get a single smoothing pass, which is what the vote of many rounds was doing for
+         * them anyway; a bubble's own fill keeps the full search, where every streak is visible.
+         */
+        data class Effort(val rounds: Int, val localCandidates: Int, val globalCandidates: Int)
+
+        fun effortFor(holePixels: Int): Effort = when {
+            holePixels >= 24_000 -> Effort(rounds = 3, localCandidates = 8, globalCandidates = 3)
+            holePixels >= 8_000 -> Effort(rounds = 4, localCandidates = 10, globalCandidates = 4)
+            else -> Effort(REFINE_ROUNDS, LOCAL_CANDIDATES, GLOBAL_CANDIDATES)
+        }
     }
 
     /** Pixels written, zero when there was nothing to rebuild. */
@@ -88,9 +108,11 @@ class PatchFill(
         val sourceY = IntArray(width * height) { -1 }
         val cost = LongArray(width * height) { Long.MAX_VALUE }
 
-        closeFromRim(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
+        val effort = effortFor(unknownCount)
+        closeFromRim(holes, estimate, filled, known, sourceX, sourceY, cost, width, height, effort)
         resolveUnfilled(holes, estimate, width, height)
-        refine(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
+        refine(holes, estimate, filled, known, sourceX, sourceY, cost, width, height, effort)
+        if (effort.rounds < REFINE_ROUNDS) smoothHoles(holes, estimate, known, width, height)
 
         var painted = 0
         for (y in 0 until cropHeight) {
@@ -218,6 +240,7 @@ class PatchFill(
         cost: LongArray,
         width: Int,
         height: Int,
+        effort: Effort,
     ) {
         val distance = rimDistance(known, width, height)
         val byDistance = holes.sortedBy { distance[it] }
@@ -241,6 +264,7 @@ class PatchFill(
                     width = width,
                     height = height,
                     knownSource = known,
+                    effort = effort,
                 ) ?: continue
                 copyPatch(
                     sourceX = best.first,
@@ -269,8 +293,9 @@ class PatchFill(
         cost: LongArray,
         width: Int,
         height: Int,
+        effort: Effort,
     ) {
-        repeat(REFINE_ROUNDS) { round ->
+        repeat(effort.rounds) { round ->
             for (index in holes) {
                 val x = index % width
                 val y = index / width
@@ -284,6 +309,7 @@ class PatchFill(
                     width = width,
                     height = height,
                     knownSource = known,
+                    effort = effort,
                 ) ?: return@repeat
                 sourceX[index] = best.first
                 sourceY[index] = best.second
@@ -351,6 +377,7 @@ class PatchFill(
         width: Int,
         height: Int,
         knownSource: BooleanArray? = null,
+        effort: Effort = Effort(REFINE_ROUNDS, LOCAL_CANDIDATES, GLOBAL_CANDIDATES),
     ): Triple<Int, Int, Long>? {
         var bestCost = Long.MAX_VALUE
         var bestX = -1
@@ -405,17 +432,53 @@ class PatchFill(
                 consider(sourceX[neighbour] - dx, sourceY[neighbour] - dy)
             }
         }
-        repeat(LOCAL_CANDIDATES) {
+        repeat(effort.localCandidates) {
             consider(
                 targetX + random.nextInt(-LOCAL_REACH, LOCAL_REACH + 1),
                 targetY + random.nextInt(-LOCAL_REACH, LOCAL_REACH + 1),
             )
         }
-        repeat(GLOBAL_CANDIDATES) {
+        repeat(effort.globalCandidates) {
             consider(random.nextInt(RADIUS, width - RADIUS), random.nextInt(RADIUS, height - RADIUS))
         }
         if (bestX < 0) return null
         return Triple(bestX, bestY, bestCost)
+    }
+
+    /**
+     * One 3x3 average over the hole, after a fill that took fewer refinement rounds than the full
+     * search. The vote of a round is what removes the speckle a thin search leaves behind, and this
+     * is that vote's smoothing without its cost. Only invented pixels move; the page's own paper
+     * stays exactly as it was.
+     */
+    private fun smoothHoles(
+        holes: List<Int>,
+        estimate: IntArray,
+        known: BooleanArray,
+        width: Int,
+        height: Int,
+    ) {
+        val source = estimate.copyOf()
+        for (index in holes) {
+            val x = index % width
+            val y = index / width
+            var r = 0
+            var g = 0
+            var b = 0
+            var count = 0
+            for (ny in maxOf(0, y - 1)..minOf(height - 1, y + 1)) {
+                for (nx in maxOf(0, x - 1)..minOf(width - 1, x + 1)) {
+                    val neighbour = ny * width + nx
+                    if (!known[neighbour] && neighbour != index && estimate[neighbour] == 0) continue
+                    val pixel = source[neighbour]
+                    r += Colors.red(pixel)
+                    g += Colors.green(pixel)
+                    b += Colors.blue(pixel)
+                    count++
+                }
+            }
+            if (count > 0) estimate[index] = Colors.opaque(r / count, g / count, b / count)
+        }
     }
 
     /** Copies the visible part of one patch into the hole, which is what keeps the ring coherent. */
