@@ -38,11 +38,12 @@ object PageSlicer {
         sourceHeight: Int,
         maxSlicePixels: Int,
         downscaledWidth: Int,
+        minWidthPercent: Long = MIN_WIDTH_PERCENT,
     ): Int? {
         if (sourceWidth <= 0 || sourceHeight <= 0 || maxSlicePixels <= 0) return null
         if (downscaledWidth >= sourceWidth) return null
         // A few percent of width loss is not worth extra OCR passes and translation calls.
-        if (downscaledWidth.toLong() * 100 >= sourceWidth.toLong() * MIN_WIDTH_PERCENT) return null
+        if (downscaledWidth.toLong() * 100 >= sourceWidth.toLong() * minWidthPercent) return null
         val maxHeight = maxSlicePixels / sourceWidth
         if (maxHeight < MIN_SLICE_HEIGHT) return null
         val count = ceil(sourceHeight.toDouble() / maxHeight.toDouble()).toInt()

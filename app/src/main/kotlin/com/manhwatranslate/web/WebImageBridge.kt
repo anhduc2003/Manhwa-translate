@@ -321,6 +321,14 @@ class WebImageBridge(
                             sourceHeight = plan.sourceHeight,
                             maxSlicePixels = slicePixels,
                             downscaledWidth = plan.width,
+                            // Balanced runs one downscaled page when the loss is only a quarter
+                            // of the width; native slices cost one OCR pass and one translation
+                            // round trip each. Quality keeps the native width.
+                            minWidthPercent = if (speed == TranslationSpeedPreset.QUALITY) {
+                                PageSlicer.MIN_WIDTH_PERCENT
+                            } else {
+                                70L
+                            },
                         )
                     } else {
                         null

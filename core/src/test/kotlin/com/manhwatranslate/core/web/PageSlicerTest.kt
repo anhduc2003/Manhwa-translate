@@ -21,6 +21,18 @@ class PageSlicerTest {
     }
 
     @Test
+    fun `balanced keeps a page downscaled to three quarters as one page`() {
+        val count = PageSlicer.sliceCount(
+            sourceWidth = 720,
+            sourceHeight = 16196,
+            maxSlicePixels = 5_000_000,
+            downscaledWidth = 541,
+            minWidthPercent = 70,
+        )
+        assertEquals(null, count)
+    }
+
+    @Test
     fun `a page that would only shrink slightly is not sliced`() {
         assertNull(
             PageSlicer.sliceCount(
