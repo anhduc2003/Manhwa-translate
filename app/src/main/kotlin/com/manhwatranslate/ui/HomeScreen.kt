@@ -125,6 +125,7 @@ private data class HistoryBatch(
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenPage: (String) -> Unit,
+    onOpenGroup: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
 ) {
@@ -176,6 +177,7 @@ fun HomeScreen(
         onOpenSettings = onOpenSettings,
         onOpenWebReader = onOpenWebReader,
         onOpenPage = onOpenPage,
+        onOpenGroup = onOpenGroup,
         onDeletePage = { viewModel.deletePage(it) },
         onDeleteGroup = { viewModel.deleteGroup(it) },
         onCancelProcessing = { viewModel.cancel() },
@@ -191,6 +193,7 @@ internal fun HomeContent(
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
     onOpenPage: (String) -> Unit,
+    onOpenGroup: (String) -> Unit,
     onDeletePage: (String) -> Unit,
     onDeleteGroup: (String) -> Unit = {},
     onCancelProcessing: () -> Unit,
@@ -258,7 +261,6 @@ internal fun HomeContent(
                 maxWidth >= 560.dp -> 3
                 else -> 2
             }
-            val adaptiveRows = remember(state.pages, gridColumns) { state.pages.chunked(gridColumns) }
             val heroStyle = remember(accents) {
                 HeroStyleConfig(
                     cornerRadius = 28.dp,
@@ -323,7 +325,7 @@ internal fun HomeContent(
                                 items(historyBatches, key = { it.groupId }) { batch ->
                                     HistoryBatchCard(
                                         batch = batch,
-                                        onOpen = { onOpenPage(batch.coverPage.id) },
+                                        onOpen = { onOpenGroup(batch.groupId) },
                                         onDelete = { onDeleteGroup(batch.groupId) },
                                         modifier = Modifier.animateItem(),
                                     )
@@ -332,34 +334,21 @@ internal fun HomeContent(
                         } else {
                             item(key = "libraryTitle") {
                                 SectionTitle(
-                                    text = "Tất cả trang đã dịch",
-                                    trailing = if (state.pages.isEmpty()) null else "${state.pages.size} trang",
+                                    text = "Tất cả nhóm đã dịch",
+                                    trailing = if (state.pages.isEmpty()) null else
+                                        "${historyBatches.size} nhóm · ${state.pages.size} trang",
                                 )
                             }
-                            if (state.pages.isEmpty()) {
+                            if (historyBatches.isEmpty()) {
                                 item(key = "emptyLibrary") { EmptyLibrary(onPickImages = onPickImages) }
                             } else {
-                                items(
-                                    count = adaptiveRows.size,
-                                    key = { rowIndex -> adaptiveRows[rowIndex].joinToString("-") { it.id } },
-                                ) { rowIndex ->
-                                    val rowPages = adaptiveRows[rowIndex]
-                                    Row(
+                                items(historyBatches, key = { "library-${it.groupId}" }) { batch ->
+                                    HistoryBatchCard(
+                                        batch = batch,
+                                        onOpen = { onOpenGroup(batch.groupId) },
+                                        onDelete = { onDeleteGroup(batch.groupId) },
                                         modifier = Modifier.animateItem(),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        rowPages.forEach { page ->
-                                            PageCard(
-                                                page = page,
-                                                onOpen = { onOpenPage(page.id) },
-                                                onDelete = { onDeletePage(page.id) },
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                        repeat(gridColumns - rowPages.size) {
-                                            Spacer(Modifier.weight(1f))
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -643,7 +632,7 @@ private fun EmptyLibrary(
 }
 
 @Composable
-private fun PageCard(
+internal fun PageCard(
     page: SavedPage,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
