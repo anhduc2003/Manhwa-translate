@@ -47,6 +47,7 @@ fun main(args: Array<String>) {
     // that path so the translation calls of a low-memory phone can be compared.
     val slices = args.firstOrNull { it.startsWith("slices=") }?.substringAfter('=')?.toIntOrNull() ?: 1
     val chapterMode = args.contains("chapter")
+    val printAll = args.contains("all")
     val heapMb = 512L
     val budgetMb = PageMemory.budgetMb(192, heapMb * 1024 * 1024)
     val caps = when (speed) {
@@ -97,6 +98,7 @@ fun main(args: Array<String>) {
                         translator = session ?: TranslationService(provider),
                         index = position,
                         slices = slices,
+                        printAll = printAll,
                     )
                     synchronized(results) { results += line }
                 }
@@ -143,6 +145,7 @@ private suspend fun runOne(
     translator: com.manhwatranslate.core.translate.RegionTranslator,
     index: Int,
     slices: Int,
+    printAll: Boolean = false,
 ): String {
     val file = File(name)
     val bytes = file.readBytes()
@@ -199,6 +202,12 @@ private suspend fun runOne(
         val now = System.nanoTime()
         last?.let { stage[it] = (stage[it] ?: 0L) + (now - since) }
         regions += result.regions.size
+        if (printAll) {
+            result.regions.forEach { region ->
+                val translation = result.translations.firstOrNull { it.regionId == region.id }
+                println("  [${region.box}] \"${region.text.take(46)}\" -> \"${translation?.translatedText?.take(60)}\"")
+            }
+        }
         lastPart = result.image
     }
     val total = (System.nanoTime() - began) / 1_000_000

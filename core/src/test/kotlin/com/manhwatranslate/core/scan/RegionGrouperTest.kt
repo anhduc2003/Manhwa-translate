@@ -102,6 +102,42 @@ class RegionGrouperTest {
     }
 
     @Test
+    fun `a caption continued over artwork joins its next line`() {
+        val image = whitePage()
+        // Noisy drawing instead of bubble paper between the two lines.
+        for (y in 128 until 142) {
+            for (x in 0 until image.width) {
+                val shade = if ((x * 7 + y * 3) % 40 < 18) 70 else 190
+                image.set(x, y, Colors.opaque(shade, shade, shade))
+            }
+        }
+        val upper = block(RectI(80, 100, 300, 128), "AND HE WANTED TO")
+        val lower = block(RectI(78, 142, 306, 170), "TEST HIS NEW TECHNIQUE")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(1, grouped.size, "a sentence broken over artwork stayed two fragments")
+        assertEquals("AND HE WANTED TO TEST HIS NEW TECHNIQUE", grouped.first().text)
+    }
+
+    @Test
+    fun `two finished sentences over artwork stay apart`() {
+        val image = whitePage()
+        for (y in 128 until 142) {
+            for (x in 0 until image.width) {
+                val shade = if ((x * 7 + y * 3) % 40 < 18) 70 else 190
+                image.set(x, y, Colors.opaque(shade, shade, shade))
+            }
+        }
+        val upper = block(RectI(80, 100, 300, 128), "I AM FINE.")
+        val lower = block(RectI(78, 142, 306, 170), "LET US GO.")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(2, grouped.size)
+    }
+
+    @Test
     fun `slanted and level bubbles next to each other stay apart`() {
         val image = whitePage()
         val slanted = block(RectI(60, 100, 220, 150), "THEN FASTER...").copy(rotationDegrees = -20f)

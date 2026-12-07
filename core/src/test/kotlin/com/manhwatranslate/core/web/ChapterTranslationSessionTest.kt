@@ -68,18 +68,18 @@ class ChapterTranslationSessionTest {
         val session = session(provider, joinMillis = 60L)
         try {
             val first = async {
-                session.translate(listOf(region(0, "AHJUMMA!")))
+                session.translate(listOf(region(0, "Ahjumma, are you okay?")))
             }
             delay(10)
             val second = async {
-                session.translate(listOf(region(0, "ARE YOU HURT?")))
+                session.translate(listOf(region(0, "Are you hurt?")))
             }
             val results = listOf(first, second).awaitAll()
             assertEquals(1, session.callCount)
             assertEquals(1, provider.batches.size)
-            assertEquals(setOf("AHJUMMA!", "ARE YOU HURT?"), provider.batches.single().toSet())
-            assertEquals("vi:AHJUMMA!", results[0].translations.single().translatedText)
-            assertEquals("vi:ARE YOU HURT?", results[1].translations.single().translatedText)
+            assertEquals(setOf("Ahjumma, are you okay?", "Are you hurt?"), provider.batches.single().toSet())
+            assertEquals("vi:Ahjumma, are you okay?", results[0].translations.single().translatedText)
+            assertEquals("vi:Are you hurt?", results[1].translations.single().translatedText)
         } finally {
             session.close()
         }
@@ -90,14 +90,14 @@ class ChapterTranslationSessionTest {
         val provider = RecordingProvider()
         val session = session(provider)
         try {
-            session.translate(listOf(region(0, "AHJUMMA!")))
+            session.translate(listOf(region(0, "Ahjumma, are you okay?")))
             val second = session.translate(
-                listOf(region(7, "ahjumma!")),
+                listOf(region(7, "ahjumma, are you okay?")),
             )
             assertEquals(1, session.callCount)
             assertEquals(1, session.reusedCount)
             assertEquals(7, second.translations.single().regionId)
-            assertEquals("vi:AHJUMMA!", second.translations.single().translatedText)
+            assertEquals("vi:Ahjumma, are you okay?", second.translations.single().translatedText)
         } finally {
             session.close()
         }
@@ -108,11 +108,11 @@ class ChapterTranslationSessionTest {
         val provider = RecordingProvider()
         val session = session(provider)
         try {
-            session.translate(listOf(region(0, "I AM FINE.")))
-            session.translate(listOf(region(0, "LET US GO.")))
+            session.translate(listOf(region(0, "I am fine, thank you.")))
+            session.translate(listOf(region(0, "Let us go now.")))
             assertEquals(2, provider.batches.size)
             assertTrue(provider.contexts[0].previousLines.isEmpty())
-            assertEquals(listOf("I AM FINE."), provider.contexts[1].previousLines)
+            assertEquals(listOf("I am fine, thank you. -> vi:I am fine, thank you."), provider.contexts[1].previousLines)
         } finally {
             session.close()
         }
@@ -124,7 +124,7 @@ class ChapterTranslationSessionTest {
         val session = session(provider)
         try {
             val result = session.translate(
-                listOf(region(0, ".."), region(1, "FULL LINE OF DIALOGUE")),
+                listOf(region(0, ".."), region(1, "Full line of dialogue")),
                 minLetterCount = 3,
             )
             assertEquals(1, session.callCount)
@@ -140,12 +140,12 @@ class ChapterTranslationSessionTest {
         val provider = RecordingProvider()
         val session = session(provider, joinMillis = 5_000L)
         val pending = async {
-            session.translate(listOf(region(0, "WAIT FOR ME")))
+            session.translate(listOf(region(0, "Wait for me here.")))
         }
         delay(20)
         session.close()
         val result = pending.await()
         assertEquals(TranslationStatus.FAILED, result.translations.single().status)
-        assertEquals("WAIT FOR ME", result.translations.single().translatedText)
+        assertEquals("Wait for me here.", result.translations.single().translatedText)
     }
 }

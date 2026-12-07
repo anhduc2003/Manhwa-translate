@@ -144,7 +144,8 @@ fun main(args: Array<String>) {
                 stage.entries.joinToString(" ") { "${it.key}=${it.value / 1_000_000}ms" },
         )
         if (result.warnings.isNotEmpty()) println("  warnings: ${result.warnings.take(4)}")
-        result.regions.take(4).forEach { region ->
+        val printed = if (args.contains("all")) result.regions else result.regions.take(4)
+        printed.forEach { region ->
             val translation = result.translations.firstOrNull { it.regionId == region.id }
             println("  [${region.box}] \"${region.text.take(48)}\" -> \"${translation?.translatedText?.take(64)}\"" )
         }

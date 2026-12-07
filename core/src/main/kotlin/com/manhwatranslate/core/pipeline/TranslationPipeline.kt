@@ -459,7 +459,7 @@ class TranslationPipeline(
             scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
             val bandWarnings = ArrayList<String>()
             val detected = detect(slice, options, bandWarnings, scoped, coreTop, coreBottom, contextTop)
-            val classified = classifyRegions(slice, detected, options, bandWarnings)
+            val classified = classifyRegions(slice, detected, options, bandWarnings, page.height)
             detections[index] = BandDetection(
                 band = band,
                 contextTop = contextTop,
@@ -1516,13 +1516,14 @@ class TranslationPipeline(
         detected: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
+        fullPageHeight: Int = page.height,
     ): ClassifiedRegions {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
         for (region in detected) {
             val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                CreditFilter.isPageCredit(region) -> skipped += region
+                CreditFilter.isPageCredit(region, page.width, fullPageHeight) -> skipped += region
                 analysis.isSoundEffect -> skipped += region
                 else -> kept += region
             }

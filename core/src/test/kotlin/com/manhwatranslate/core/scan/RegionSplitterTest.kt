@@ -136,6 +136,20 @@ class RegionSplitterTest {
 
     /** Lines whose boxes sit outside the region's box cannot be trusted against the image. */
     @Test
+    fun `a caption continued over a dark panel stays one region`() {
+        val dark = Colors.opaque(28, 28, 28)
+        val image = ArgbImage.filled(1080, 400, dark)
+        for (y in 150..250) for (x in 200..800 step 2) image.set(x, y, paper)
+        val caption = region(
+            line(260, 120, 640, 150, "AND HE WANTED TO"),
+            line(210, 162, 690, 192, "TEST HIS NEW TECHNIQUE"),
+            line(300, 204, 600, 234, "ON THIS WOMAN"),
+        )
+        val split = RegionSplitter.split(image, listOf(caption))
+        assertEquals(1, split.size, "a sentence over a dark panel was cut into fragments")
+    }
+
+    @Test
     fun `lines that do not fit their region box are left alone`() {
         val lines = arrayOf(
             line(96, 120, 404, 160, "MOT"),

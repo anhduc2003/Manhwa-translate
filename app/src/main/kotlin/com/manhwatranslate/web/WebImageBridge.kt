@@ -221,6 +221,7 @@ class WebImageBridge(
                 current?.close()
                 com.manhwatranslate.core.web.ChapterTranslationSession(
                     service = engine.translator(settings),
+                    style = settings.comicStyle,
                 ).also {
                     chapterTranslator = it
                     chapterTranslatorKey = key

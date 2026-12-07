@@ -9,6 +9,7 @@ import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.translate.RegionTranslator
 import com.manhwatranslate.core.translate.TranslationBatchResult
 import com.manhwatranslate.core.translate.TranslationContext
+import com.manhwatranslate.core.translate.VietnameseRegisterNormalizer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +45,17 @@ class ChapterTranslationSession(
     private val joinMillis: Long = 30L,
     /** Chapter lines carried into the next call as context. */
     private val historyLines: Int = 40,
+    /**
+     * The register the reader asked for. A backend that follows the prompt already writes this
+     * way; a plain machine-translation endpoint does not, and the session brings the chapter's
+     * odd rough lines back to the register the rest of it speaks.
+     */
+    style: com.manhwatranslate.core.model.ComicTranslationStyle =
+        com.manhwatranslate.core.model.ComicTranslationStyle.NATURAL_CASUAL,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : RegionTranslator {
+
+    private val register = VietnameseRegisterNormalizer(style)
 
     private data class Waiter(
         val text: String,
@@ -270,11 +280,20 @@ class ChapterTranslationSession(
                     )
                     else -> result.copy(regionId = 0, sourceText = waiter.text)
                 }
-                if (resolved.status == TranslationStatus.DONE) memo[key] = resolved
-                waiter.deferred.complete(resolved)
+                val translated = if (resolved.status == TranslationStatus.DONE) {
+                    register.observe(resolved.translatedText)
+                    resolved.copy(translatedText = register.normalize(resolved.translatedText))
+                } else {
+                    resolved
+                }
+                if (translated.status == TranslationStatus.DONE) memo[key] = translated
+                waiter.deferred.complete(translated)
             }
             if (attempt.isSuccess) {
-                waiters.forEach { waiter -> history.addLast(waiter.text) }
+                waiters.forEach { waiter ->
+                    val translated = byText[keyOf(waiter.text)]?.translatedText ?: waiter.text
+                    history.addLast("${waiter.text} -> $translated")
+                }
                 while (history.size > historyLines) history.removeFirst()
             }
         }

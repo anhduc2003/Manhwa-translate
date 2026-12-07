@@ -153,7 +153,7 @@ internal object LlmPrompt {
             .filter { it.isNotEmpty() }
             .takeLast(40)
         if (earlier.isNotEmpty()) {
-            append("CÁC CÂU ĐÃ DỊCH TRƯỚC ĐÓ TRONG CHƯƠNG (chỉ để giữ đúng tên riêng và cách xưng hô):\n")
+            append("CÁC CÂU ĐÃ DỊCH TRƯỚC ĐÓ TRONG CHƯƠNG (nguyên văn -> bản dịch; giữ đúng tên riêng, thuật ngữ và cách xưng hô đã dùng ở đây):\n")
             earlier.forEach { line -> append("- ").append(line).append('\n') }
             append('\n')
         }

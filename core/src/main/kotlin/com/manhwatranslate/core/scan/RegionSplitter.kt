@@ -51,7 +51,11 @@ object RegionSplitter {
             val upper = lines[index - 1]
             val lower = lines[index]
             val gap = lower.box.top - upper.box.bottom
-            if (gap > threshold || crossesOutline(image, upper, lower, options)) {
+            // The grouper joins a sentence that runs across a drawn edge; the splitter must not
+            // take it apart again on that same edge.
+            val continued = LineContinuation.continues(upper.text, lower.text)
+            val wall = continued && BubbleWall.exists(image, upper.box, lower.box)
+            if (gap > threshold || (crossesOutline(image, upper, lower, options) && !(continued && !wall))) {
                 groups += current
                 current = arrayListOf(lower)
             } else {
