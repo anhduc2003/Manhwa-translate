@@ -141,8 +141,7 @@ class TextEraser(
         } else if (requested == EraseMode.PATCH) {
             erased = fillWithPatches(target, mask) + finishRegion(target, mask)
         } else {
-            erased = diffuse(target, mask)
-            if (options.removeResidualInk) erased += eraseResidualInk(target, mask)
+            erased = diffuse(target, mask) + finishRegion(target, mask)
         }
         return EraseStats(
             mode = mode,

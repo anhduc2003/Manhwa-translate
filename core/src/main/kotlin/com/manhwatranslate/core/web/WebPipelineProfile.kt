@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.web
 
+import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.scan.ImageTiler
@@ -28,11 +29,17 @@ object WebPipelineProfile {
         else -> 1_200L
     }
 
-    /** Neural fill a page may spend at each speed, in milliseconds. 0 never opens the model. */
+    /**
+     * Neural fill a page may spend at each speed, in milliseconds. 0 never opens the model.
+     *
+     * The graph runs one window at a time behind a lock, so on a phone a probe plus the fill a
+     * winning probe asks for costs seconds and none of it overlaps the other blocks. The reader
+     * keeps that money for the preset that promises the best picture; Balanced and Fast rebuild
+     * the bubbles with the geometric fill, which the erase harness scores within a level of it.
+     */
     internal fun modelBudgetMillis(speed: TranslationSpeedPreset): Long = when (speed) {
         TranslationSpeedPreset.QUALITY -> 600L
-        TranslationSpeedPreset.FAST -> 0L
-        else -> 250L
+        else -> 0L
     }
 
     fun options(
@@ -41,7 +48,18 @@ object WebPipelineProfile {
         pageHeight: Int,
     ): PipelineOptions {
         val tileHeight = tileHeightFor(pageHeight)
+        // The reader's automatic fill is the geometric one below Quality. The patch search that
+        // keeps a streaky page looking like itself is what a strip spends most of its cleaning
+        // time on (the width of the search, not OCR or the translation API), and the erase
+        // harness scores the geometric fill within about a level of it on the pages it measures.
+        // Quality keeps the search, the neural windows and the model's own choice.
+        val eraseMode = if (speed == TranslationSpeedPreset.QUALITY || base.eraseMode != EraseMode.AUTO) {
+            base.eraseMode
+        } else {
+            EraseMode.DIFFUSION
+        }
         val budgets = base.copy(
+            eraseMode = eraseMode,
             erasePatchBudgetMillis = patchBudgetMillis(speed),
             eraseModelBudgetMillis = modelBudgetMillis(speed),
         )

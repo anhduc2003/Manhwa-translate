@@ -785,8 +785,13 @@ class WebImageBridge(
         if (scripts.isEmpty()) return
         val dominant = scripts.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return
         val dominantLetters = regions.filter { it.script == dominant }.sumOf { it.letterCount }
+        // A page whose regions all agree locks immediately. A page that also carries a credit or
+        // a watermark in another script locks by dominance instead of never locking: every strip
+        // of the chapter otherwise keeps paying for all four OCR models, which is seconds apiece.
         if (scripts.distinct().size == 1 && (scripts.size >= policy.lockChapterScriptThreshold || dominantLetters >= 10)) {
             chapterScript = dominant
+        } else {
+            com.manhwatranslate.core.pipeline.ScriptLock.dominant(regions)?.let { chapterScript = it }
         }
     }
 

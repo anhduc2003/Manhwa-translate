@@ -1077,12 +1077,17 @@ class TranslationPipeline(
             return mapped
         }
 
-        // If script is still AUTO and pageScript not yet locked, scan the first tile sequentially
-        // to lock pageScript once so all subsequent tiles only run a single language recognizer.
+        // If script is still AUTO and pageScript not yet locked, scan the first tiles one at a
+        // time so the lock can be taken before the rest fan out. Waiting for a whole page of
+        // art-only or nearly wordless tiles would run every one of them alone, and in automatic
+        // mode each of them pays for four OCR models: that serial walk is what made a caption
+        // page take tens of seconds. A couple of tiles is enough evidence for the lock; after
+        // that the remaining tiles read in parallel with whatever script is known by then.
         val perTileResults = ArrayList<List<TextRegion>>(tiles.size)
         var startIndex = 0
         if (options.script.isAuto && pageScript == null) {
-            for (i in tiles.indices) {
+            val serial = minOf(tiles.size, SCRIPT_LOCK_TILES)
+            for (i in 0 until serial) {
                 val res = processOneTile(tiles[i])
                 perTileResults += res
                 startIndex = i + 1
@@ -1203,15 +1208,9 @@ class TranslationPipeline(
 
     private fun lockPageScript(options: PipelineOptions, found: List<TextRegion>) {
         if (!options.script.isAuto || pageScript != null) return
-        val lettersByScript = found
-            .filter { !it.script.isAuto }
-            .groupingBy { it.script }
-            .fold(0) { total, region -> total + region.letterCount }
-        val (script, letters) = lettersByScript.maxByOrNull { it.value } ?: return
-        if (letters >= MIN_LETTERS_TO_LOCK_SCRIPT) {
-            synchronized(scriptLock) {
-                if (pageScript == null) pageScript = script
-            }
+        val script = ScriptLock.dominant(found) ?: return
+        synchronized(scriptLock) {
+            if (pageScript == null) pageScript = script
         }
     }
 
@@ -1389,6 +1388,9 @@ class TranslationPipeline(
      * still lands on a sample, so a tile with lettering on it is never mistaken for flat.
      */
     private companion object {
+        /** Tiles read one at a time while the page's writing system is still unknown. */
+        const val SCRIPT_LOCK_TILES = 2
+
         /** Luminance spread under which a tile holds one flat colour rather than artwork. */
         const val FLAT_SHADE_SPAN = 20
 
@@ -1403,7 +1405,6 @@ class TranslationPipeline(
          * A tile with only a few letters can be a sound effect written in another alphabet, so the
          * page's script waits until enough text has been read to tell which language the page is in.
          */
-        const val MIN_LETTERS_TO_LOCK_SCRIPT = 12
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400

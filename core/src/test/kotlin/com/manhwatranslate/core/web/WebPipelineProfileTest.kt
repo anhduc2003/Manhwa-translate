@@ -48,6 +48,29 @@ class WebPipelineProfileTest {
     }
 
     @Test
+    fun `the faster presets take the geometric fill for an automatic erase mode`() {
+        listOf(TranslationSpeedPreset.FAST, TranslationSpeedPreset.BALANCED).forEach { speed ->
+            val options = WebPipelineProfile.options(base, speed, pageHeight = 4000)
+            assertEquals(
+                com.manhwatranslate.core.erase.EraseMode.DIFFUSION,
+                options.eraseMode,
+                "an automatic erase mode should take the cheaper fill at $speed",
+            )
+        }
+        assertEquals(
+            com.manhwatranslate.core.erase.EraseMode.AUTO,
+            WebPipelineProfile.options(base, TranslationSpeedPreset.QUALITY, pageHeight = 4000).eraseMode,
+            "quality keeps the app's own choice of fill",
+        )
+        val pinned = base.copy(eraseMode = com.manhwatranslate.core.erase.EraseMode.MODEL)
+        assertEquals(
+            com.manhwatranslate.core.erase.EraseMode.MODEL,
+            WebPipelineProfile.options(pinned, TranslationSpeedPreset.FAST, pageHeight = 4000).eraseMode,
+            "a fill the reader picked themselves is never replaced",
+        )
+    }
+
+    @Test
     fun `a strip with no lettering is not read twice unless quality was asked for`() {
         listOf(TranslationSpeedPreset.FAST, TranslationSpeedPreset.BALANCED).forEach { speed ->
             val options = WebPipelineProfile.options(base, speed, pageHeight = 4000)
