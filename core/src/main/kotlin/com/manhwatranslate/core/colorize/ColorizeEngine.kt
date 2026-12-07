@@ -131,8 +131,11 @@ class ColorizeEngine(
         val failure: String? = null,
     )
 
-    fun colorize(page: ArgbImage): Stats {
-        val gate = GrayscaleGate.measure(page, options.gate)
+    /** The colour gate alone, so a caller can skip its own page copy when the page is already coloured. */
+    fun gate(page: ArgbImage): GrayscaleGate.Result = GrayscaleGate.measure(page, options.gate)
+
+    fun colorize(page: ArgbImage, knownGate: GrayscaleGate.Result? = null): Stats {
+        val gate = knownGate ?: gate(page)
         if (!gate.grayscale) {
             return Stats(applied = false, gate = gate, failure = gate.reason)
         }
