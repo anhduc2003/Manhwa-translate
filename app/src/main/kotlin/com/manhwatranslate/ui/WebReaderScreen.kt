@@ -1616,7 +1616,7 @@ private fun injectReaderScripts(
     dark: Boolean,
 ) {
     val state = viewModel.state.value
-    val configJson = state.autoPolicy.toDomConfigJson()
+    val configJson = viewModel.domConfigJson()
     view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
     view.evaluateJavascript(blocker.imageBridgeScript, null)
     if (state.adBlockEnabled) {

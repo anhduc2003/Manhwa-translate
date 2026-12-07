@@ -466,6 +466,9 @@ class WebReaderViewModel(
         }
     }
 
+    /** The DOM flags the image bridge should run with, including when auto scan is off. */
+    fun domConfigJson(): String = processingPolicy(_state.value).toDomConfigJson()
+
     /**
      * The policy the image bridge runs with. It keeps every enabled processing skill even when the
      * automatic scanner is off, so pressing "Dịch ảnh" still gets native slicing, hotlink retries
