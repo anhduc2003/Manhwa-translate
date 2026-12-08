@@ -648,7 +648,10 @@ class AdBlocker(private val assetReader: (String) -> String?) {
                 w: Math.round(box.width),
                 h: Math.round(box.height),
                 y: Math.round(box.top),
-                v: box.bottom > 0 && box.top < viewportHeight
+                v: box.bottom > 0 && box.top < viewportHeight,
+                // The strip is painted at w * dpr device pixels; the app keeps the translated
+                // page at least that wide so the browser never has to stretch it.
+                dpr: window.devicePixelRatio || 1
               });
               img.__mtQueued = true;
               window.__mtImages.push(img);

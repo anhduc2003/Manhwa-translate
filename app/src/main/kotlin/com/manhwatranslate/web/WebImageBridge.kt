@@ -7,12 +7,16 @@ import android.os.Build
 import android.webkit.CookieManager
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.ImagePlan
+import com.manhwatranslate.core.image.ImageResampler
 import com.manhwatranslate.core.image.planImage
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.model.TranslationStatus
+import com.manhwatranslate.core.translate.ChapterThread
 import com.manhwatranslate.core.translate.TranslationContext
+import com.manhwatranslate.core.translate.TranslationPair
 import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
 import com.manhwatranslate.core.web.PageSlicer
@@ -62,7 +66,17 @@ data class PageImage(
     /** The strip's top in CSS pixels; [visible] wins over it when the reader orders the batch. */
     val top: Int = 0,
     val visible: Boolean = false,
-)
+    /**
+     * Device pixels per CSS pixel on the reader's screen. The strip's [width] is a layout width,
+     * so the WebView paints it at `width * dpr` real pixels; a translated page narrower than that
+     * is stretched by the browser and reads as blur.
+     */
+    val dpr: Float = 1f,
+) {
+    /** The width the WebView will paint this strip at, in device pixels (0 when unknown). */
+    fun displayWidthPx(): Int =
+        if (width > 0) (width * dpr.coerceIn(1f, 4f)).roundToInt() else 0
+}
 
 /**
  * Downloads the chapter images the reader page points at, translates them and serves the
@@ -176,13 +190,27 @@ class WebImageBridge(
     @Volatile
     private var pageUrl: String = ""
 
+    @Volatile
+    private var chapterTitle: String = ""
+
+    /** The chapter behind the page being translated: previous pages' lines and settled pronouns. */
+    private val chapterThread = ChapterThread()
+
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
         if (url != pageUrl) {
             chapterScript = null
             scriptBootstrapDone = false
+            // A new chapter has no continuity with the last one: its pronouns, names and address
+            // terms belong to other characters.
+            chapterThread.begin(url)
         }
         pageUrl = url
+    }
+
+    /** The site's own title, so the prompt can name the series instead of guessing from the URL. */
+    fun setChapterTitle(title: String) {
+        chapterTitle = title.trim()
     }
 
     /** Whole seconds the current batch has been running, for the reader's status line. */
@@ -271,13 +299,13 @@ class WebImageBridge(
                         budgetOverrideMb ?: Int.MAX_VALUE,
                     ).coerceAtLeast(1)
                     val speed = settingsProvider().translationSpeed
-                    // A page that needs row-band decoding is sharper at the full cap, but that
-                    // also means more OCR and erase work. Balanced and fast stay close to the
-                    // pixels the old sampler produced; quality pays for the native width.
+                    // The OCR pass has its own pixel budget, so a bigger page buffer no longer
+                    // means more reading work; it means the rendered strip keeps its width. Fast
+                    // stays small because that preset is about throughput, everything else takes
+                    // the whole policy cap.
                     val speedCap = when (speed) {
-                        TranslationSpeedPreset.QUALITY -> MAX_IMAGE_PIXELS
                         TranslationSpeedPreset.FAST -> 5_000_000
-                        else -> 6_500_000
+                        else -> MAX_IMAGE_PIXELS
                     }
                     val budget = PageMemory.pagePixels(
                         caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, speedCap),
@@ -321,14 +349,12 @@ class WebImageBridge(
                             sourceHeight = plan.sourceHeight,
                             maxSlicePixels = slicePixels,
                             downscaledWidth = plan.width,
-                            // Balanced runs one downscaled page when the loss is only a quarter
-                            // of the width; native slices cost one OCR pass and one translation
-                            // round trip each. Quality keeps the native width.
-                            minWidthPercent = if (speed == TranslationSpeedPreset.QUALITY) {
-                                PageSlicer.MIN_WIDTH_PERCENT
-                            } else {
-                                70L
-                            },
+                            // The page is shown at `width * dpr` device pixels, so that is the
+                            // width the output has to keep. Cutting at quiet rows costs one OCR
+                            // pass and one translation call per slice, which is what the reader
+                            // asked for when it chose a quality preset over a blurry page.
+                            requiredWidth = image.displayWidthPx(),
+                            maxSlices = if (speed == TranslationSpeedPreset.QUALITY) 8 else 6,
                         )
                     } else {
                         null
@@ -341,10 +367,13 @@ class WebImageBridge(
                     held = pixelBudget.acquire(readingMb)
                     try {
                         if (sessionGeneration.get() != generation) return@withPermit
-                        val translationContext = TranslationContext(
+                        // Everything the earlier pages of this chapter already established, so
+                        // this strip continues the scene instead of starting it over.
+                        val translationContext = chapterThread.context(
                             pageUrl = pageUrl,
                             pageIndex = image.index + 1,
                             pageCount = pending.get(),
+                            chapterTitle = chapterTitle,
                         )
                         if (slices != null) {
                             val sliced = translateSlices(
@@ -419,6 +448,7 @@ class WebImageBridge(
                         detectNanos.addAndGet(clock.deviceNanos)
                         translateNanos.addAndGet(clock.translateNanos)
                         tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
+                        chapterThread.record(effectiveSettings.sourceScript, translationPairs(result))
                         val translated = result.translations.count { it.isRealTranslation() }
                         describe(image, result)
                         noteResolution(image, page, plan)
@@ -572,11 +602,19 @@ class WebImageBridge(
                 val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
                 val clock = StageClock()
                 onActivity("Đang xử lý ảnh ${index + 1} · phần ${part + 1}/$slices")
+                // The slice before this one is already recorded, so the seam between two slices
+                // reads like the seam between two rows of the same drawing.
+                val partContext = chapterThread.context(
+                    pageUrl = translationContext.pageUrl,
+                    pageIndex = translationContext.pageIndex,
+                    pageCount = translationContext.pageCount,
+                    chapterTitle = translationContext.chapterTitle,
+                )
                 val result = engine.processPage(
                     segment,
                     effectiveSettings,
                     options = engine.webOptions(effectiveSettings, segment.height),
-                    translationContext = translationContext,
+                    translationContext = partContext,
                     // The whole page's reservation is held until every slice is copied; releasing
                     // it on one slice's network wait would let another page take the same memory.
                     onTranslating = {},
@@ -599,6 +637,7 @@ class WebImageBridge(
                 skipped += result.skipped.size
                 unerased += result.unerased.size
                 tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
+                chapterThread.record(effectiveSettings.sourceScript, translationPairs(result))
                 if (result.image.width != plan.sourceWidth || result.image.height != segment.height) {
                     return false
                 }
@@ -704,10 +743,23 @@ class WebImageBridge(
      * decode that had to shrink.
      */
     private fun noteResolution(image: PageImage, page: ArgbImage, plan: ImagePlan) {
+        // The page is stretched to the screen width, so the source width alone does not say
+        // whether the result looks soft: what matters is how the rendered page compares to the
+        // device pixels the WebView paints it at.
+        val display = image.displayWidthPx()
+        if (display > 0) {
+            if (plan.width >= display) return
+            val kept = plan.width * 100 / display
+            if (kept >= 95) return
+            val note = "ảnh dịch ${plan.width}px, màn hình vẽ ${display}px " +
+                "($kept%, giới hạn RAM) — chọn chất lượng cao để nét hơn"
+            reports[image.index] = reports[image.index]?.let { "$it, $note" } ?: note
+            return
+        }
         if (plan.sourceWidth <= 0 || plan.width >= plan.sourceWidth) return
-        val kept = plan.width * 100 / plan.sourceWidth
-        if (kept >= 90) return
-        val note = "xử lý ở $kept% chiều rộng gốc (${plan.sourceWidth}px → ${plan.width}px, giới hạn RAM)"
+        val keptPercent = plan.width * 100 / plan.sourceWidth
+        if (keptPercent >= 90) return
+        val note = "xử lý ở $keptPercent% chiều rộng gốc (${plan.sourceWidth}px → ${plan.width}px, giới hạn RAM)"
         reports[image.index] = reports[image.index]?.let { "$it, $note" } ?: note
     }
 
@@ -742,6 +794,25 @@ class WebImageBridge(
         if (kept.isEmpty()) reports.remove(index) else reports[index] = kept.joinToString(", ")
     }
 
+    /**
+     * The page's finished lines in reading order, as the chapter thread keeps them. A region whose
+     * translation never arrived (kept original, sound effect, erased-source fallback) is left out:
+     * the next page must not treat a source-language line as the style the chapter has settled on.
+     */
+    private fun translationPairs(result: PageProcessingResult): List<TranslationPair> {
+        if (result.regions.isEmpty() || result.translations.isEmpty()) return emptyList()
+        val byId = result.translations.associateBy { it.regionId }
+        return result.regions
+            .sortedWith(compareBy({ it.box.top }, { it.box.left }))
+            .mapNotNull { region ->
+                val translation = byId[region.id] ?: return@mapNotNull null
+                if (translation.status != TranslationStatus.DONE) return@mapNotNull null
+                val source = region.text.trim()
+                val translated = translation.translatedText.trim()
+                if (source.isEmpty() || translated.isEmpty()) null else TranslationPair(source, translated)
+            }
+    }
+
     fun serve(token: String): ByteArray? = cache.get(token)
 
     fun isCurrentSession(session: Long): Boolean = sessionGeneration.get() == session
@@ -751,6 +822,7 @@ class WebImageBridge(
         sessionGeneration.incrementAndGet()
         chapterScript = null
         scriptBootstrapDone = false
+        chapterThread.reset()
         synchronized(scriptBootstrapLock) {
             scriptBootstrapDeferred?.complete(Unit)
             scriptBootstrapDeferred = null
@@ -853,11 +925,28 @@ class WebImageBridge(
             bytes.size,
             BitmapFactory.Options().apply { inSampleSize = plan.sample },
         ) ?: return null
-        val scaled = scaleToTarget(bitmap, plan.width, plan.height)
         return try {
-            imageStore.fromBitmap(scaled)
+            if (bitmap.width == plan.width && bitmap.height == plan.height) {
+                imageStore.fromBitmap(bitmap)
+            } else {
+                // The page has to come out narrower than the source. A box filter keeps the
+                // lettering's strokes and the bubble outlines solid, where createScaledBitmap's
+                // bilinear sample thins them and the WebView stretch magnifies the loss.
+                val source = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(source, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                val target = IntArray(plan.width * plan.height)
+                ImageResampler.resizeInto(
+                    src = source,
+                    srcWidth = bitmap.width,
+                    srcHeight = bitmap.height,
+                    dst = target,
+                    dstWidth = plan.width,
+                    dstHeight = plan.height,
+                )
+                ArgbImage(plan.width, plan.height, target)
+            }
         } finally {
-            scaled.recycle()
+            bitmap.recycle()
         }
     }
 
@@ -896,12 +985,24 @@ class WebImageBridge(
                     (sourceBottom * rowScale).roundToInt().coerceIn(targetTop + 1, plan.height)
                 }
                 val rows = targetBottom - targetTop
-                val scaled = scaleToTarget(tile, plan.width, rows)
-                try {
-                    scaled.getPixels(target, targetTop * plan.width, plan.width, 0, 0, plan.width, rows)
-                } finally {
-                    scaled.recycle()
+                if (tile.width == plan.width && tile.height == rows) {
+                    tile.getPixels(target, targetTop * plan.width, plan.width, 0, 0, plan.width, rows)
+                } else {
+                    // Same box filter as the whole-page path: each band is scaled straight into
+                    // the page buffer, so no scaled copy of the band is allocated on top of it.
+                    val source = IntArray(tile.width * tile.height)
+                    tile.getPixels(source, 0, tile.width, 0, 0, tile.width, tile.height)
+                    ImageResampler.resizeInto(
+                        src = source,
+                        srcWidth = tile.width,
+                        srcHeight = tile.height,
+                        dst = target,
+                        dstWidth = plan.width,
+                        dstHeight = rows,
+                        dstOffset = targetTop * plan.width,
+                    )
                 }
+                tile.recycle()
                 sourceTop = sourceBottom
                 targetTop = targetBottom
             }
@@ -978,12 +1079,6 @@ class WebImageBridge(
         fun finish() {
             onProgress(PipelineProgress.of(PipelineStage.DONE, 1f, ""))
         }
-    }
-
-    private fun scaleToTarget(bitmap: Bitmap, width: Int, height: Int): Bitmap {
-        if (bitmap.width == width && bitmap.height == height) return bitmap
-        return Bitmap.createScaledBitmap(bitmap, width, height, true)
-            .also { if (it !== bitmap) bitmap.recycle() }
     }
 
     /**

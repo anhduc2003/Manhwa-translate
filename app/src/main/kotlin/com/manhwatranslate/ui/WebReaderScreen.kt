@@ -92,6 +92,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -127,6 +128,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.ui.components.AppTopBar
@@ -190,6 +192,7 @@ fun WebReaderScreen(
     var detailsOpen by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     var skillsDialogOpen by remember { mutableStateOf(false) }
+    var providerDialogOpen by remember { mutableStateOf(false) }
     val currentPolicy by rememberUpdatedState(state.autoPolicy)
     // The reading page stays in view: the sheet opens at its half height and expands on a drag,
     // instead of covering the whole chapter the moment it is opened.
@@ -386,6 +389,17 @@ fun WebReaderScreen(
             confirmButton = {
                 TextButton(onClick = { detailsOpen = false }) { Text("Đóng") }
             },
+        )
+    }
+
+    if (providerDialogOpen) {
+        WebTranslationProviderDialog(
+            current = state.webProvider,
+            onPick = { provider ->
+                viewModel.setWebProvider(provider)
+                providerDialogOpen = false
+            },
+            onDismiss = { providerDialogOpen = false },
         )
     }
 
@@ -716,6 +730,7 @@ fun WebReaderScreen(
                         onToggleSkill = { viewModel.toggleAutoSkill(it) },
                         onEnableAllSkills = { viewModel.enableAllAutoSkills() },
                         onInspectAllTools = { skillsDialogOpen = true },
+                        onOpenProvider = { providerDialogOpen = true },
                         onToggleReader = { viewModel.setReaderMode(it) },
                         onToggleDesktop = { viewModel.setDesktopMode(it) },
                         onToggleKeepAwake = { viewModel.setKeepAwake(it) },
@@ -821,6 +836,7 @@ private fun parseScannedImages(raw: String?): List<PageImage> {
                 height = item.optInt("h", 0),
                 top = item.optInt("y", 0),
                 visible = item.optBoolean("v", false),
+                dpr = item.optDouble("dpr", 1.0).toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f,
             )
         }
     }.getOrDefault(emptyList())
@@ -1093,6 +1109,7 @@ private fun WebSettingsSheet(
     onToggleSkill: (WebAutoSkill) -> Unit,
     onEnableAllSkills: () -> Unit,
     onInspectAllTools: () -> Unit,
+    onOpenProvider: () -> Unit,
     onToggleReader: (Boolean) -> Unit,
     onToggleDesktop: (Boolean) -> Unit,
     onToggleKeepAwake: (Boolean) -> Unit,
@@ -1198,7 +1215,26 @@ private fun WebSettingsSheet(
             )
         }
 
-        // 2. NHÓM CHẶN QUẢNG CÁO & NGUỒN BỘ LỌC (gom logic & tự thu gọn)
+        // 2. NHÓM CHẤT LƯỢNG BẢN DỊCH: backend riêng cho trình đọc
+        ReaderSettingsSectionHeader(
+            title = "Chất lượng bản dịch",
+            badgeText = state.webProvider?.label ?: "Theo cài đặt chung",
+            badgeActive = state.webProvider != null,
+        )
+        ReaderSettingsGroupCard {
+            ReaderSettingsActionRow(
+                icon = Icons.Rounded.Translate,
+                title = "Model dịch cho trình đọc",
+                subtitle = state.webProvider?.let { provider ->
+                    val note = if (provider.runsOnDevice) "chạy trên máy" else "qua API"
+                    "${provider.label} · $note · giữ mạch xưng hô cả chương"
+                } ?: "Đang dùng model chung của ứng dụng · bấm để chọn model AI cho riêng web",
+                isDestructive = false,
+                onClick = onOpenProvider,
+            )
+        }
+
+        // 3. NHÓM CHẶN QUẢNG CÁO & NGUỒN BỘ LỌC (gom logic & tự thu gọn)
         ReaderSettingsSectionHeader(
             title = "Chặn quảng cáo & Bộ lọc",
             badgeText = if (state.adBlockEnabled) {
@@ -1779,6 +1815,75 @@ private fun WebAutoSkillsCatalogDialog(
             if (policy.activeToolCount < WebAutoTools.TOTAL_TOOLS) {
                 TextButton(onClick = onEnableAll) { Text("Bật cả 50 công cụ") }
             }
+        },
+    )
+}
+
+/**
+ * The backend the reader translates with. A chapter is read once, so this is where the AI model
+ * API can be picked for the reader alone: the prompt that goes with it carries the chapter's
+ * previous pages, which is what keeps the pronouns and the dialogue continuous from strip to strip.
+ */
+@Composable
+private fun WebTranslationProviderDialog(
+    current: TranslationProviderType?,
+    onPick: (TranslationProviderType?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options: List<Pair<TranslationProviderType?, String>> = listOf(
+        null to "Theo cài đặt chung của ứng dụng",
+        TranslationProviderType.OPENAI_COMPATIBLE to "Model AI qua API (OpenAI-compatible, DeepSeek, Grok…)",
+        TranslationProviderType.GEMINI to "Gemini (Google AI Studio)",
+        TranslationProviderType.LOCAL_LLM to "AI offline trên máy (GGUF)",
+        TranslationProviderType.FREE_AUTO to "Miễn phí tích hợp sẵn (không cần key)",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Model dịch cho trình đọc", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Model AI đọc được mạch truyện: mỗi ảnh nhận thêm các dòng đã dịch của " +
+                        "những ảnh trước trong chương để giữ nguyên xưng hô, tên riêng và nối tiếp " +
+                        "nội dung. API key và model nhập trong Cài đặt → Dịch thuật.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                options.forEach { (type, label) ->
+                    val selected = type == current
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                            )
+                            .clickable { onPick(type) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RadioButton(selected = selected, onClick = { onPick(type) })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = label, style = MaterialTheme.typography.bodyMedium)
+                            if (type != null && type.hint.isNotBlank()) {
+                                Text(
+                                    text = type.hint,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Đóng") }
         },
     )
 }

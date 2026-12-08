@@ -50,6 +50,12 @@ data class AppSettings(
     val webBlockAds: Boolean = true,
     val webBlockerSources: Set<String> = setOf("builtin", "easylist", "easyprivacy", "peterlowe"),
     val webAutoTranslate: Boolean = true,
+    /**
+     * Backend the web reader translates with, when the reader should not simply follow
+     * [provider]. A chapter is read once and rarely re-translated, so quality matters more than
+     * the per-page cost: this is how the AI model API is chosen for the reader alone.
+     */
+    val webProvider: TranslationProviderType? = null,
     /** Names of the web auto skills the reader has left enabled. */
     val webAutoSkills: Set<String> = WebAutoSkill.entries.map { it.name }.toSet(),
     val webReaderMode: Boolean = true,
