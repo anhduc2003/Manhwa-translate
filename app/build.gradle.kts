@@ -30,8 +30,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 62
-        versionName = "1.8.7"
+        versionCode = 63
+        versionName = "1.8.8"
         vectorDrawables {
             useSupportLibrary = true
         }
