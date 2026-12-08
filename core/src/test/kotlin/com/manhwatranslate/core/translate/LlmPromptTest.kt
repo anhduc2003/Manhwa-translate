@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -129,6 +130,20 @@ class LlmPromptHelpersTest {
         )
         assertTrue(block.contains("1. ${"a".repeat(80)}"))
         assertFalse(block.contains("2. "))
+    }
+
+    @Test
+    fun `a Latin page is named as the source`() {
+        val latin = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            compact = true,
+            source = SourceScript.LATIN,
+        )
+        assertTrue(latin.contains("Ngôn ngữ nguồn: tiếng Anh"))
+
+        val auto = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning(), compact = true)
+        assertFalse(auto.contains("Ngôn ngữ nguồn:"))
     }
 
     @Test

@@ -71,6 +71,16 @@ class DialoguePolishTest {
     }
 
     @Test
+    fun `uppercase lettering from an English page comes back as sentence case`() {
+        assertEquals("Cô ấy thật sự rất đẹp!", polish("SHE IS REALLY NICE!", "CÔ ẤY THẬT SỰ RẤT ĐẸP!"))
+    }
+
+    @Test
+    fun `a sentence that is already mixed case is left alone`() {
+        assertEquals("Cô ấy thật sự rất đẹp!", polish("SHE IS REALLY NICE!", "Cô ấy thật sự rất đẹp!"))
+    }
+
+    @Test
     fun `the first complete answer is the one used`() {
         val raw = "Here is the translation:\n\nCậu đang làm gì đấy?\n\nCậu đang làm gì đấy?"
         assertEquals("Cậu đang làm gì đấy?", DialoguePolish.firstDialogueBlock(raw))

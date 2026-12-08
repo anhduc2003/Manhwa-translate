@@ -309,17 +309,17 @@ class LocalLlmTranslationProvider(
                 val model = getOrLoadModel(tuning)
                 val cleaned = texts.map(ComicTextNormalizer::normalize)
                 val rawOutputs = if (cleaned.size == 1) {
-                    listOf(translateSingle(model, cleaned.first(), target, tuning, pageContext))
+                    listOf(translateSingle(model, cleaned.first(), sourceLanguage, target, tuning, pageContext))
                 } else {
                     val batchAttempt = runCatching {
-                        translateBatch(model, cleaned, target, tuning, pageContext)
+                        translateBatch(model, cleaned, sourceLanguage, target, tuning, pageContext)
                     }.getOrNull()
                     batchAttempt ?: cleaned.map { line ->
-                        runCatching { translateSingle(model, line, target, tuning, pageContext) }
+                        runCatching { translateSingle(model, line, sourceLanguage, target, tuning, pageContext) }
                             .getOrElse { error ->
                                 if (error is CancellationException) throw error
                                 // An oversized context must not be the reason a bubble stays foreign.
-                                translateSingle(model, line, target, tuning, TranslationContext())
+                                translateSingle(model, line, sourceLanguage, target, tuning, TranslationContext())
                             }
                     }
                 }
@@ -330,7 +330,7 @@ class LocalLlmTranslationProvider(
                 // confused a small model; one plain retry is cheaper than repairing line by line.
                 val settled = if (DialogueQuality.needsPageRetry(texts, polished, target)) {
                     val plain = runCatching {
-                        translateBatch(model, cleaned, target, tuning, TranslationContext())
+                        translateBatch(model, cleaned, sourceLanguage, target, tuning, TranslationContext())
                             .mapIndexed { index, translated ->
                                 polishLine(texts[index], translated, target, tuning, terms)
                             }
@@ -346,7 +346,7 @@ class LocalLlmTranslationProvider(
                 } else {
                     polished
                 }
-                repairBlockedLines(model, texts, settled, target, tuning, terms, pageContext)
+                repairBlockedLines(model, texts, settled, sourceLanguage, target, tuning, terms, pageContext)
             }
         }
     }
@@ -396,6 +396,7 @@ class LocalLlmTranslationProvider(
         model: LlamaModel,
         sources: List<String>,
         translated: List<String>,
+        sourceLanguage: SourceScript,
         target: TranslationLanguage,
         tuning: TranslationTuning,
         terms: List<GlossaryTerm>,
@@ -424,7 +425,7 @@ class LocalLlmTranslationProvider(
                     model = model,
                     prompt = buildPrompt(
                         model,
-                        LlmPrompt.system(target, tuning, compact = true),
+                        LlmPrompt.system(target, tuning, compact = true, source = sourceLanguage),
                         LlmPrompt.repairUser(sources[index], output[index], issues, target),
                     ),
                     maxPredict = (sources[index].length * (tuning.speedPreset.llmPredictMultiplier + 0.5f))
@@ -540,11 +541,12 @@ class LocalLlmTranslationProvider(
     private suspend fun translateBatch(
         model: LlamaModel,
         texts: List<String>,
+        sourceLanguage: SourceScript,
         target: TranslationLanguage,
         tuning: TranslationTuning,
         pageContext: TranslationContext,
     ): List<String> {
-        val system = LlmPrompt.system(target, tuning, compact = true)
+        val system = LlmPrompt.system(target, tuning, compact = true, source = sourceLanguage)
         val user = LlmPrompt.user(texts, pageContext, contextLineLimit(tuning.speedPreset), contextCharLimit(tuning.speedPreset))
         val charBudget = texts.sumOf { it.length }
         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + texts.size * 24).toInt().coerceIn(64, 240)
@@ -564,13 +566,14 @@ class LocalLlmTranslationProvider(
     private suspend fun translateSingle(
         model: LlamaModel,
         text: String,
+        sourceLanguage: SourceScript,
         target: TranslationLanguage,
         tuning: TranslationTuning,
         pageContext: TranslationContext,
     ): String {
         val cleanInput = text.trim()
         if (cleanInput.isEmpty()) return text
-        val system = LlmPrompt.system(target, tuning, compact = true)
+        val system = LlmPrompt.system(target, tuning, compact = true, source = sourceLanguage)
         val user = LlmPrompt.user(
             listOf(cleanInput),
             pageContext,

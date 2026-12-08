@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 
@@ -15,6 +16,7 @@ object LlmPrompt {
         target: TranslationLanguage,
         tuning: TranslationTuning = TranslationTuning(),
         compact: Boolean = false,
+        source: SourceScript = SourceScript.AUTO,
     ): String {
         val vietnamese = target == TranslationLanguage.VIETNAMESE
         val styleRule = if (!vietnamese) {
@@ -51,6 +53,16 @@ object LlmPrompt {
             ?.let { "\n- Thuật ngữ & tên riêng bắt buộc giữ đúng:\n${it.lines().filter { l -> l.isNotBlank() }.take(12).joinToString("\n") { l -> "  * $l" }}" }
             .orEmpty()
 
+        // A Korean page needs the Korean rules; an English scanlation read off a Latin page
+        // needs to be told so, or the model keeps looking for particles that are not there.
+        val sourceRule = when (source) {
+            SourceScript.LATIN -> "\nNgôn ngữ nguồn: tiếng Anh (Latinh). Dịch sát nghĩa sang ${target.label}, giữ tên riêng."
+            SourceScript.CHINESE -> "\nNgôn ngữ nguồn: tiếng Trung. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.JAPANESE -> "\nNgôn ngữ nguồn: tiếng Nhật. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.KOREAN -> "\nNgôn ngữ nguồn: tiếng Hàn. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.AUTO -> ""
+        }
+
         if (!vietnamese) {
             val genericRules = """
                 Bạn là dịch giả truyện tranh (manhwa, webtoon, manga) chuyên nghiệp.
@@ -69,7 +81,7 @@ object LlmPrompt {
         if (compact) {
             return """
                 Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt.
-                Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.
+                Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
                 $styleRule
                 Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$uncensoredRule$customSection$glossarySection
@@ -78,7 +90,7 @@ object LlmPrompt {
 
         return """
             Bạn là biên tập viên dịch truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt, chuyên webtoon/manhwa/manga.
-            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.
+            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.$sourceRule
 
             TRƯỚC KHI DỊCH — đọc hết phần "BỐI CẢNH TRANG" (nếu có) để xác định:
             - ai đang nói với ai, vai vế/quan hệ (ngang hàng, thân, yêu đương, gia đình, cấp trên, người lạ, kẻ thù);

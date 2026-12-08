@@ -115,3 +115,15 @@ tasks.register<JavaExec>("translateBench") {
         .split(" ")
         .filter { it.isNotBlank() }
 }
+
+tasks.register<JavaExec>("translatePage") {
+    group = "application"
+    description = "Translates an OCR page with the offline GGUF prompt: -Pargs=\"ocr-auto.json pairs.json model.gguf [threads]\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.TranslatePageMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx4g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
