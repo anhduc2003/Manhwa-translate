@@ -247,14 +247,11 @@ class WebImageBridge(
                 }
             }
         }
-    /** The site's own title, so the prompt can name the series instead of guessing from the URL. */
-    fun setChapterTitle(title: String) {
-        chapterTitle = title.trim()
+    }
 
     /** The site's own title, so the prompt can name the series instead of guessing from the URL. */
     fun setChapterTitle(title: String) {
         chapterTitle = title.trim()
-    }
     }
 
     /** Whole seconds the current batch has been running, for the reader's status line. */

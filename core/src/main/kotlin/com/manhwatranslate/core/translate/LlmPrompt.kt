@@ -179,8 +179,6 @@ object LlmPrompt {
             signals.forEach { signal -> append("- ").append(signal.note()).append('\n') }
             append('\n')
         }
-            append('\n')
-        }
         val allLines = context?.sourceLines.orEmpty()
             .map { it.replace('\n', ' ').trim() }
             .filter { it.isNotEmpty() }
