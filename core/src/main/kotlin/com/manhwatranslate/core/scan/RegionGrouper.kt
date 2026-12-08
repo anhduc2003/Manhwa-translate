@@ -22,6 +22,14 @@ object RegionGrouper {
     private const val BAND_INSET_MIN = 2
     private const val BAND_INSET_MAX = 6
 
+    /** Gap, as a share of the line height, under which a continued sentence joins its next line. */
+    private const val CONTINUATION_GAP_RATIO = 0.6f
+
+    /** Horizontal overlap two continuation lines need, as a share of the narrower block. */
+    private const val CONTINUATION_OVERLAP = 0.5f
+
+
+
     data class Options(
         /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
         val maxGapRatio: Float = 0.9f,
@@ -66,9 +74,25 @@ object RegionGrouper {
         if (lower.box.top < upper.box.bottom - lineHeight) return false
         if (mergedHeight(upper.box, lower.box) > lineHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
-        if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
+        val overlap = upper.box.horizontalOverlap(lower.box)
+        if (overlap < narrower * options.minHorizontalOverlap) return false
+        // A line that stops mid-sentence is continued by the block under it, whatever the artwork
+        // behind the two of them looks like: manhwa lettering sits on the drawing as often as in a
+        // white bubble, and the quiet-band test kept those paragraphs as one block per line. They
+        // were then translated one fragment at a time, which is how a sentence came out as three
+        // unrelated sentences.
+        if (overlap >= narrower * CONTINUATION_OVERLAP &&
+            gap <= lineHeight * CONTINUATION_GAP_RATIO &&
+            continues(upper.text, lower.text) &&
+            !hasWall(image, upper.box, lower.box)
+        ) {
+            return true
+        }
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
     }
+
+    private fun hasWall(image: ArgbImage, upper: RectI, lower: RectI): Boolean =
+        BubbleWall.exists(image, upper, lower)
 
     /** The band between two blocks has to look like bubble paper, not like artwork in between. */
     private fun isQuiet(image: ArgbImage, upper: RectI, lower: RectI, limit: Float): Boolean {
@@ -105,6 +129,8 @@ object RegionGrouper {
         if (variance <= 0.0) return true
         return kotlin.math.sqrt(variance) <= limit
     }
+
+    private fun continues(upper: String, lower: String): Boolean = LineContinuation.continues(upper, lower)
 
     private fun mergedHeight(first: RectI, second: RectI): Int =
         maxOf(first.bottom, second.bottom) - minOf(first.top, second.top)

@@ -170,6 +170,18 @@ class WebImageBridge(
     @Volatile
     private var chapterScript: com.manhwatranslate.core.model.SourceScript? = null
 
+    /**
+     * The chapter's shared translator. Every strip of the chapter asks it, so lines that repeat
+     * are sent once and the strips in flight are joined into one backend call instead of one
+     * each. Rebuilt when the chapter or the URL changes.
+     */
+    @Volatile
+    private var chapterTranslator: com.manhwatranslate.core.web.ChapterTranslationSession? = null
+
+    /** What the session was built for; a settings change ends it instead of mixing backends. */
+    @Volatile
+    private var chapterTranslatorKey: String = ""
+
     @Volatile
     private var scriptBootstrapDone = false
 
@@ -181,8 +193,46 @@ class WebImageBridge(
         if (url != pageUrl) {
             chapterScript = null
             scriptBootstrapDone = false
+            closeChapterTranslator()
         }
         pageUrl = url
+    }
+
+    private fun closeChapterTranslator() {
+        val previous = chapterTranslator
+        chapterTranslator = null
+        chapterTranslatorKey = ""
+        previous?.close()
+    }
+
+    /**
+     * The translator every strip of this chapter shares. Created on the first page so a chapter
+     * whose settings changed after the previous one is translated with the new backend.
+     */
+    private fun translator(): com.manhwatranslate.core.web.ChapterTranslationSession {
+        val settings = settingsProvider()
+        val key = "${settings.provider}/${settings.sourceScript}/${settings.target}"
+        chapterTranslator?.let { if (chapterTranslatorKey == key) return it }
+        return synchronized(scriptBootstrapLock) {
+            val current = chapterTranslator
+            if (current != null && chapterTranslatorKey == key) {
+                current
+            } else {
+                current?.close()
+                com.manhwatranslate.core.web.ChapterTranslationSession(
+                    service = engine.translator(settings),
+                    style = settings.comicStyle,
+                    // A cloud model answers a whole page of dialogue in one call, and a chapter is
+                    // where that pays: the strips in flight are joined into a few large batches
+                    // instead of one round trip per strip. A free endpoint keeps the smaller
+                    // batch it was tuned for.
+                    batchLines = if (settings.provider.requiresApiKey) 32 else 24,
+                ).also {
+                    chapterTranslator = it
+                    chapterTranslatorKey = key
+                }
+            }
+        }
     }
 
     /** Whole seconds the current batch has been running, for the reader's status line. */
@@ -202,8 +252,16 @@ class WebImageBridge(
         val rest = (startedAt.get().takeIf { it > 0 }?.let {
             System.currentTimeMillis() - it
         } ?: 0L) - device - translate
+        val calls = chapterTranslator?.callCount ?: 0
+        val reused = chapterTranslator?.reusedCount ?: 0
+        val session = buildString {
+            if (calls > 0) {
+                append(" · ").append(calls).append(" lượt gọi dịch")
+                if (reused > 0) append(" (").append(reused).append(" dòng dùng lại)")
+            }
+        }
         return "xử lý ảnh ${seconds(device)} · dịch ${seconds(translate)} · " +
-            "còn lại ${seconds(rest.coerceAtLeast(0))}"
+            "còn lại ${seconds(rest.coerceAtLeast(0))}" + session
     }
 
     private fun seconds(millis: Long): String =
@@ -359,6 +417,7 @@ class WebImageBridge(
                                 policy = policy,
                                 isScriptLeader = isScriptLeader,
                                 scriptGate = scriptGate,
+                                chapter = translator(),
                             )
                             if (sliced) return@withPermit
                             // The native-width slices could not be built on this image; fall
@@ -401,6 +460,7 @@ class WebImageBridge(
                             },
                             onProgress = { progress -> clock.onProgress(progress) },
                             translationContext = translationContext,
+                            chapter = translator(),
                         )
                         if (sessionGeneration.get() != generation) return@withPermit
                         clock.finish()
@@ -530,6 +590,7 @@ class WebImageBridge(
         policy: WebAutoExecutionPolicy,
         isScriptLeader: Boolean,
         scriptGate: CompletableDeferred<Unit>?,
+        chapter: com.manhwatranslate.core.web.ChapterTranslationSession,
     ): Boolean {
         val maxSliceHeight = slicePixels / plan.sourceWidth
         if (maxSliceHeight < PageSlicer.MIN_SLICE_HEIGHT) return false
@@ -572,10 +633,19 @@ class WebImageBridge(
                 val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
                 val clock = StageClock()
                 onActivity("Đang xử lý ảnh ${index + 1} · phần ${part + 1}/$slices")
+                // The slice is one page as far as the pipeline is concerned, but the reader waits
+                // for the whole strip: each piece gets its share of the strip's fill budget so a
+                // four-piece page does not spend four pages' worth of search.
+                val sliceOptions = engine.webOptions(effectiveSettings, segment.height).let { options ->
+                    options.copy(
+                        erasePatchBudgetMillis = options.erasePatchBudgetMillis / slices,
+                        eraseModelBudgetMillis = options.eraseModelBudgetMillis / slices,
+                    )
+                }
                 val result = engine.processPage(
                     segment,
                     effectiveSettings,
-                    options = engine.webOptions(effectiveSettings, segment.height),
+                    options = sliceOptions,
                     translationContext = translationContext,
                     // The whole page's reservation is held until every slice is copied; releasing
                     // it on one slice's network wait would let another page take the same memory.
@@ -588,6 +658,7 @@ class WebImageBridge(
                         }
                     },
                     onProgress = { progress -> clock.onProgress(progress) },
+                    chapter = chapter,
                 )
                 if (sessionGeneration.get() != generation) return true
                 clock.finish()
@@ -750,6 +821,7 @@ class WebImageBridge(
     fun clear() {
         sessionGeneration.incrementAndGet()
         chapterScript = null
+        closeChapterTranslator()
         scriptBootstrapDone = false
         synchronized(scriptBootstrapLock) {
             scriptBootstrapDeferred?.complete(Unit)
@@ -776,8 +848,13 @@ class WebImageBridge(
         if (scripts.isEmpty()) return
         val dominant = scripts.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return
         val dominantLetters = regions.filter { it.script == dominant }.sumOf { it.letterCount }
+        // A page whose regions all agree locks immediately. A page that also carries a credit or
+        // a watermark in another script locks by dominance instead of never locking: every strip
+        // of the chapter otherwise keeps paying for all four OCR models, which is seconds apiece.
         if (scripts.distinct().size == 1 && (scripts.size >= policy.lockChapterScriptThreshold || dominantLetters >= 10)) {
             chapterScript = dominant
+        } else {
+            com.manhwatranslate.core.pipeline.ScriptLock.dominant(regions)?.let { chapterScript = it }
         }
     }
 

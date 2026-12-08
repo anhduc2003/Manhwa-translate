@@ -33,7 +33,30 @@ private data class RawLlmOutput(
 
 class AiAssistantService(
     private val localLlmResolver: () -> LocalLlmTranslationProvider,
+    /**
+     * The key saved for a preset. The sheet keeps the typed key in its own field, which is empty
+     * when the key was entered once and never re-typed — the provider then saw an empty key and
+     * failed (or fell back), which looked like "the API is not connected".
+     */
+    private val savedKeyFor: (AiProviderPreset) -> String = { "" },
 ) {
+
+    /**
+     * True when the on-device planner answers instead of the selected provider.
+     *
+     * Only an offline engine can be "sped up" by the rules planner: with a cloud model connected
+     * the reader asked that model, and taking the shortcut anyway is why the chat looked like it
+     * ignored the API. A cloud failure still degrades through [offlineRescue].
+     */
+    internal fun usesOfflinePlanner(preset: AiProviderPreset, hybridInstantOffline: Boolean): Boolean =
+        preset.isOffline && (hybridInstantOffline || preset == AiProviderPreset.LOCAL_INSTANT)
+
+    /** The key the call should use: what the caller passed, or the one saved for the preset. */
+    internal fun resolveKey(preset: AiProviderPreset, apiKey: String): String {
+        val typed = apiKey.trim()
+        if (typed.isNotBlank()) return typed
+        return savedKeyFor(preset).trim()
+    }
 
     private companion object {
         /** What Kilo Free is retried on when the routed model is slow or unavailable. */
@@ -59,8 +82,11 @@ class AiAssistantService(
         } else rawBase
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }
 
-        // Hybrid zero-latency path: clear tool directives execute on-device with page inspection + post-verification.
-        if (preset == AiProviderPreset.LOCAL_INSTANT || hybridInstantOffline) {
+        // Hybrid zero-latency path: clear tool directives execute on-device with page inspection +
+        // post-verification. It belongs to the offline engines: when a cloud model is selected the
+        // reader asked *that* model, and answering from the rules engine was why a connected API
+        // looked like it was never used. A cloud failure still falls back through [offlineRescue].
+        if (usesOfflinePlanner(preset, hybridInstantOffline)) {
             val instant = OfflineRuleAiPlanner.plan(userCommand, snapshot, deepThinking = deepThinking)
             if (instant != null) {
                 return AiAssistantResponse(
@@ -115,7 +141,7 @@ class AiAssistantService(
             callPlannedProvider(
                 preset = preset,
                 baseUrl = effectiveBase,
-                apiKey = apiKey,
+                apiKey = resolveKey(preset, apiKey),
                 model = effectiveModel,
                 system = systemPrompt,
                 user = userPrompt,
@@ -169,10 +195,11 @@ class AiAssistantService(
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }
         val sys = AiAssistantPromptBuilder.systemPrompt(compact = true, deepThinking = true)
         val usr = AiAssistantPromptBuilder.verificationPrompt(userCommand, verification, afterSnapshot)
+        val key = resolveKey(preset, apiKey)
         val raw = if (preset == AiProviderPreset.GEMINI) {
-            callGemini(apiKey, effectiveModel, sys, usr, deepThinking = true)
+            callGemini(key, effectiveModel, sys, usr, deepThinking = true)
         } else {
-            callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, sys, usr, deepThinking = true)
+            callOpenAiCompatible(preset, effectiveBase, key, effectiveModel, sys, usr, deepThinking = true)
         }
         return AiAssistantPlanParser.parse(raw.content, afterSnapshot, externalReasoning = raw.externalReasoning)
     }
@@ -361,7 +388,7 @@ class AiAssistantService(
         deepThinking: Boolean,
         onDelta: suspend (String) -> Unit,
     ): RawLlmOutput {
-        val cleanKey = apiKey.trim()
+        val cleanKey = resolveKey(preset, apiKey)
         if (preset.requiresApiKey && cleanKey.isBlank()) {
             throw TranslationException("Chưa nhập API key cho ${preset.shortLabel}. Hãy bấm Đổi Model / API để dán key hoặc chuyển sang Kilo Free.")
         }
@@ -452,6 +479,7 @@ class AiAssistantService(
         system: String,
         user: String,
         deepThinking: Boolean = true,
+        expectJson: Boolean = true,
     ): RawLlmOutput {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
@@ -469,8 +497,16 @@ class AiAssistantService(
             })
             put("generationConfig", buildJsonObject {
                 put("temperature", if (deepThinking) 0.25 else 0.18)
+                // The plan is JSON, a connection ping is not; asking a "reply OK" ping for JSON
+                // made the check fail on an answer that was fine.
                 put("maxOutputTokens", if (deepThinking) 2400 else 1600)
-                put("responseMimeType", "application/json")
+                if (expectJson) put("responseMimeType", "application/json")
+                // A page-edit plan is not a reasoning task, and a thinking budget adds 10-30 s to
+                // every call of a model that supports it (2.5/3.x; older models reject the field).
+                val name = model.lowercase()
+                if (name.contains("2.5") || name.contains("gemini-3")) {
+                    put("thinkingConfig", buildJsonObject { put("thinkingBudget", 0) })
+                }
             })
         }
         val response = HttpJson.postAi(endpoint, payload.toString())
@@ -507,7 +543,7 @@ class AiAssistantService(
         baseUrl: String,
         apiKey: String,
     ): List<String> {
-        val cleanKey = apiKey.trim()
+        val cleanKey = resolveKey(preset, apiKey)
         if (preset == AiProviderPreset.GEMINI) {
             if (cleanKey.isBlank()) return preset.suggestedModels
             val raw = HttpJson.get("https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey")
@@ -568,10 +604,34 @@ class AiAssistantService(
         }
         val effectiveBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }
-        val reply = if (preset == AiProviderPreset.GEMINI) {
-            callGemini(apiKey, effectiveModel, "Reply with OK", "Ping")
-        } else {
-            callOpenAiCompatible(preset, effectiveBase, apiKey, effectiveModel, "Reply with OK", "Ping")
+        val key = resolveKey(preset, apiKey)
+        if (preset.requiresApiKey && key.isBlank()) {
+            throw TranslationException(
+                "Chưa có API key cho ${preset.shortLabel}. Dán key vào ô API key rồi bấm Lưu key, " +
+                    "hoặc chọn Kilo Free (không cần key).",
+            )
+        }
+        val reply = try {
+            if (preset == AiProviderPreset.GEMINI) {
+                callGemini(key, effectiveModel, "Reply with OK", "Ping", deepThinking = false, expectJson = false)
+            } else {
+                callOpenAiCompatible(
+                    preset = preset,
+                    baseUrl = effectiveBase,
+                    apiKey = key,
+                    model = effectiveModel,
+                    system = "Reply with OK",
+                    user = "Ping",
+                    deepThinking = false,
+                )
+            }
+        } catch (error: Exception) {
+            throw TranslationException(
+                "${preset.shortLabel} không trả lời (${error.message?.take(140) ?: error.javaClass.simpleName}). " +
+                    "Kiểm tra lại base URL ($effectiveBase) và model ($effectiveModel).",
+                error,
+                transient = false,
+            )
         }
         val ms = System.currentTimeMillis() - started
         return "${preset.shortLabel} OK (${ms}ms · $effectiveModel): ${reply.content.trim().take(32)}"

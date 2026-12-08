@@ -179,6 +179,10 @@ fun WebReaderScreen(
     var pageLoaded by remember { mutableStateOf(false) }
     var lastPageUrl by remember { mutableStateOf("") }
     var pageLoadTick by remember { mutableIntStateOf(0) }
+    // The document whose automatic pass has already started. Translation begins as soon as the
+    // page is visible, not when the site finishes loading its ads and trackers: on an ad-heavy
+    // chapter page "finished" can be twenty seconds after the first strip is on screen.
+    var scanStartedFor by remember { mutableIntStateOf(-1) }
     // Advances when the document changes, so an apply retry from an old chapter cannot land on
     // an image at the same index in the next one.
     val documentGeneration = remember { mutableIntStateOf(0) }
@@ -416,6 +420,21 @@ fun WebReaderScreen(
         if (view != null && view.canGoBack()) view.goBack() else onBack()
     }
 
+    /**
+     * Starts the automatic pass for the document now on screen, once. Called as soon as the page
+     * is visible and again from onPageFinished as a fallback; the generation guard keeps the scan
+     * loop from restarting when both arrive.
+     */
+    fun startScanning(view: WebView, url: String?) {
+        val generation = documentGeneration.intValue
+        if (scanStartedFor == generation) return
+        scanStartedFor = generation
+        val target = url?.takeIf { it.isNotBlank() } ?: view.url.orEmpty()
+        viewModel.onPageUrl(target)
+        injectReaderScripts(view, target, viewModel, blocker, darkPage)
+        pageLoadTick += 1
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0),
@@ -620,6 +639,11 @@ fun WebReaderScreen(
                                 return null
                             }
 
+                            override fun onPageCommitVisible(view: WebView, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                startScanning(view, url)
+                            }
+
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                 documentGeneration.intValue++
                                 pageLoaded = false
@@ -638,7 +662,9 @@ fun WebReaderScreen(
                                 viewModel.onPageUrl(loadedUrl)
                                 viewModel.onPageTitle(view.title.orEmpty())
                                 injectReaderScripts(view, loadedUrl, viewModel, blocker, darkPage)
-                                pageLoadTick += 1
+                                // Normally already started when the page became visible; this is
+                                // the fallback for a WebView that never reports that milestone.
+                                startScanning(view, loadedUrl)
                             }
 
                             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -670,6 +696,12 @@ fun WebReaderScreen(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView, newProgress: Int) {
                                 viewModel.onProgress(newProgress)
+                                // A site that keeps a request open can hold onPageFinished back
+                                // long after the chapter is readable; past this point the images
+                                // are on the page, so the automatic pass may start.
+                                if (newProgress >= SCAN_START_PROGRESS) {
+                                    startScanning(view, view.url)
+                                }
                             }
                         }
 
@@ -794,6 +826,13 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
  * how often it looks for strips that appeared afterwards.
  */
 private const val QUIET_SCANS_BEFORE_SLOWING = 10
+
+/**
+ * Page progress at which the automatic pass may start. At this point the chapter's strips and the
+ * site's layout are on the page; waiting for onPageFinished waits for every ad and tracker the
+ * site loads, which on a manhwa aggregator can be most of the reader's wait.
+ */
+private const val SCAN_START_PROGRESS = 60
 
 /** Asks the page for the strips it has not handed over yet. */
 private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->

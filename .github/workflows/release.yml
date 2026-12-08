@@ -91,9 +91,19 @@ jobs:
           name: manhwa-translate-release
           path: out/*.apk
 
+      # This repository publishes releases as immutable, so an existing release cannot have its
+      # assets replaced. Publishing is therefore create-only: a tag that already has a release is
+      # left exactly as published instead of failing the build on a forbidden asset delete.
       - name: Publish the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/*.apk
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; its assets are immutable, nothing to do."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" out/*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

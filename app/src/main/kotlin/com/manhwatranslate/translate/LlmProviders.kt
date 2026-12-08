@@ -5,6 +5,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.ComicStyleLocalizer
 import com.manhwatranslate.core.translate.ContextualTranslationProvider
+import com.manhwatranslate.core.translate.LlmPrompt
 import com.manhwatranslate.core.translate.TranslationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -108,9 +109,12 @@ class GeminiTranslationProvider(
         target: TranslationLanguage,
         context: TranslationContext,
     ): List<String> {
-        if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
+        // A key pasted from the AI Studio page often carries a trailing newline, and a newline in
+        // a URL makes the whole call fail as a broken request rather than a bad key.
+        val key = apiKey.trim()
+        if (key.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
-            "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$key"
         val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
         val payload = buildJsonObject {
             put("contents", buildJsonArray {
@@ -139,7 +143,17 @@ class GeminiTranslationProvider(
                 "generationConfig",
                 buildJsonObject {
                     put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
-                    put("maxOutputTokens", 4096)
+                    // A page of dialogue fits comfortably; a truncated batch loses lines.
+                    put("maxOutputTokens", 8192)
+                    // Translating a page is not a reasoning task, and a thinking budget turns a
+                    // 1 s answer into a 10-30 s one. The 2.5/3.x models take the switch; older
+                    // models reject the field, so it is only sent where it is understood.
+                    if (supportsThinkingBudget(model)) {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject { put("thinkingBudget", 0) },
+                        )
+                    }
                 },
             )
         }
@@ -167,6 +181,12 @@ class GeminiTranslationProvider(
     }
 
     private companion object {
+        /** Gemini 2.5 and 3.x accept a thinking budget; 1.x and 2.0 reject the field. */
+        fun supportsThinkingBudget(model: String): Boolean {
+            val name = model.lowercase()
+            return name.contains("2.5") || name.startsWith("gemini-3") || name.contains("gemini-3")
+        }
+
         val UNCENSORED_HARM_CATEGORIES = listOf(
             "HARM_CATEGORY_HARASSMENT",
             "HARM_CATEGORY_HATE_SPEECH",
