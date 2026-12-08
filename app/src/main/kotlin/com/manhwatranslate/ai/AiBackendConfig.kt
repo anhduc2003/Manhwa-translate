@@ -318,15 +318,15 @@ object CuratedOfflineModels {
         ),
         OfflineGgufOption(
             title = "Gemma 3 12B Instruct (Q4_K_M · ~7.3 GB)",
-            subtitle = "Đa ngữ mạnh, thoại tiếng Việt tự nhiên; cần RAM ≥ 16 GB, hợp máy khỏe hoặc có GPU.",
+            subtitle = "Đa ngữ mạnh, thoại tiếng Việt tự nhiên nhất cho trang tiếng Anh; cần RAM ≥ 16 GB, hợp máy khỏe hoặc có GPU.",
             url = "https://huggingface.co/ggml-org/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf",
-            speedBadge = "💎 Cao cấp 12B",
+            speedBadge = "💎 12B · tốt nhất cho trang Anh",
         ),
         OfflineGgufOption(
             title = "Qwen 2.5 14B Instruct (Q4_K_M · ~9 GB)",
-            subtitle = "Bản dịch sát nghĩa và mượt nhất trong danh sách; cần RAM ≥ 16 GB, rất chậm trên CPU điện thoại.",
+            subtitle = "Bám nghĩa gốc sát nhất, tốt cho trang tiếng Anh; cần RAM ≥ 16 GB, rất chậm trên CPU điện thoại.",
             url = "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-            speedBadge = "🏆 Cao nhất 14B",
+            speedBadge = "🏆 14B · sát nghĩa nhất",
         ),
     )
 }

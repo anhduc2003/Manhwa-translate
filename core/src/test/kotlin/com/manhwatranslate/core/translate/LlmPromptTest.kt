@@ -69,6 +69,26 @@ class LlmPromptTest {
     }
 
     @Test
+    fun `an English page is not introduced as a Korean one`() {
+        val latin = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            compact = true,
+            source = SourceScript.LATIN,
+        )
+        assertTrue(latin.contains("đọc bản tiếng Anh"))
+        assertFalse(latin.contains("dịch giả truyện tranh Hàn Quốc/Nhật Bản"))
+
+        val korean = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            compact = true,
+            source = SourceScript.KOREAN,
+        )
+        assertTrue(korean.contains("dịch giả truyện tranh Hàn Quốc/Nhật Bản"))
+    }
+
+    @Test
     fun `the compact prompt still carries the core pronoun rules`() {
         val prompt = LlmPrompt.system(
             TranslationLanguage.VIETNAMESE,

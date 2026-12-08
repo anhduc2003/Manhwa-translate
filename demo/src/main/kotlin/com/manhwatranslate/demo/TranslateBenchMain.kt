@@ -47,7 +47,12 @@ private data class BenchPage(
 @Serializable
 private data class BenchFixture(val suite: String, val note: String = "", val pages: List<BenchPage>)
 
-private data class Variant(val name: String, val repair: Boolean, val native: Boolean = false)
+private data class Variant(
+    val name: String,
+    val repair: Boolean,
+    val native: Boolean = false,
+    val englishFrame: Boolean = false,
+)
 
 private data class VariantResult(
     val name: String,
@@ -124,6 +129,7 @@ private fun defaultVariants(): List<Variant> = listOf(
     Variant(name = "base", repair = false),
     Variant(name = "gate", repair = true),
     Variant(name = "native", repair = false, native = true),
+    Variant(name = "latin", repair = false, englishFrame = true),
 )
 
 private fun runVariant(
@@ -150,12 +156,22 @@ private fun runVariant(
         val translated = if (variant.native) {
             sources.map { translateNative(model, it, tuning) }.toMutableList()
         } else {
-            val system = LlmPrompt.system(
+            val baseSystem = LlmPrompt.system(
                 target = TranslationLanguage.VIETNAMESE,
                 tuning = tuning,
                 compact = true,
                 source = pageScript,
             )
+            // An English page read by a model that was told it is translating Korean keeps the
+            // Korean failure modes; this variant only changes the framing line.
+            val system = if (variant.englishFrame) {
+                baseSystem.replaceFirst(
+                    "Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt.",
+                    "Bạn là biên tập viên Việt hóa truyện tranh, đọc bản tiếng Anh của một trang manhwa/webtoon.",
+                )
+            } else {
+                baseSystem
+            }
             val user = LlmPrompt.user(sources, context)
             val raw = generate(model, buildPrompt(model, system, user), maxPredictFor(sources), tuning.llmTemperature)
             val parsed = runCatching { LlmPrompt.parse(raw, sources.size) }.getOrElse {

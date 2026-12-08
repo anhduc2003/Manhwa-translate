@@ -78,9 +78,17 @@ object LlmPrompt {
             return genericRules
         }
 
+        // Told it is translating Korean, a model reading an English scanlation keeps looking for
+        // Korean particles; naming the real source keeps it on the words in front of it.
+        val role = if (source == SourceScript.LATIN) {
+            "Bạn là biên tập viên Việt hóa truyện tranh, đọc bản tiếng Anh của một trang manhwa/webtoon."
+        } else {
+            "Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt."
+        }
+
         if (compact) {
             return """
-                Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt.
+                $role
                 Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
                 $styleRule
@@ -89,7 +97,7 @@ object LlmPrompt {
         }
 
         return """
-            Bạn là biên tập viên dịch truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt, chuyên webtoon/manhwa/manga.
+            $role
             Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.$sourceRule
 
             TRƯỚC KHI DỊCH — đọc hết phần "BỐI CẢNH TRANG" (nếu có) để xác định:

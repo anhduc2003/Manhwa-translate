@@ -2024,7 +2024,7 @@ private fun LlmUrlSheet(
     ) {
         SheetHeader(palette, "Tải mô hình GGUF", onClose)
         Text(
-            text = "Chọn theo máy: 1.5B–3B (1–2 GB) nhanh trên mọi điện thoại; 7B (4,7 GB) chuẩn hơn, cần RAM ≥ 12 GB; Gemma 3 12B (7,3 GB) hoặc Qwen 14B (9 GB) cho câu thoại tự nhiên nhất, cần RAM ≥ 16 GB và chậm hơn 2–4 lần.",
+            text = "Chọn theo máy: 1.5B–3B (1–2 GB) nhanh trên mọi điện thoại; 7B (4,7 GB) chuẩn hơn, cần RAM ≥ 12 GB; Gemma 3 12B (7,3 GB) hoặc Qwen 14B (9 GB) cho câu thoại tự nhiên nhất, cần RAM ≥ 16 GB và chậm hơn 2–4 lần.\n\nTrang tiếng Anh: dùng Gemma 3 12B (tự nhiên) hoặc Qwen 14B (sát nghĩa). Model 1.5B–3B để lại chữ tiếng Anh giữa câu, còn 7B thỉnh thoảng lẫn tiếng Trung.",
             color = palette.textSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,
