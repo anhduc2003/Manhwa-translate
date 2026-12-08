@@ -47,7 +47,7 @@ private data class BenchPage(
 @Serializable
 private data class BenchFixture(val suite: String, val note: String = "", val pages: List<BenchPage>)
 
-private data class Variant(val name: String, val repair: Boolean)
+private data class Variant(val name: String, val repair: Boolean, val native: Boolean = false)
 
 private data class VariantResult(
     val name: String,
@@ -123,6 +123,7 @@ private fun runBench(args: Array<String>) {
 private fun defaultVariants(): List<Variant> = listOf(
     Variant(name = "base", repair = false),
     Variant(name = "gate", repair = true),
+    Variant(name = "native", repair = false, native = true),
 )
 
 private fun runVariant(
@@ -146,21 +147,25 @@ private fun runVariant(
             sourceLines = sources,
         )
         val pageScript = if (page.lang == "en") SourceScript.LATIN else SourceScript.KOREAN
-        val system = LlmPrompt.system(
-            target = TranslationLanguage.VIETNAMESE,
-            tuning = tuning,
-            compact = true,
-            source = pageScript,
-        )
-        val user = LlmPrompt.user(sources, context)
-        val raw = generate(model, buildPrompt(model, system, user), maxPredictFor(sources), tuning.llmTemperature)
-        val parsed = runCatching { LlmPrompt.parse(raw, sources.size) }.getOrElse {
-            println("  [${variant.name}/${page.id}] mô hình phá định dạng: ${it.message}")
-            sources
+        val translated = if (variant.native) {
+            sources.map { translateNative(model, it, tuning) }.toMutableList()
+        } else {
+            val system = LlmPrompt.system(
+                target = TranslationLanguage.VIETNAMESE,
+                tuning = tuning,
+                compact = true,
+                source = pageScript,
+            )
+            val user = LlmPrompt.user(sources, context)
+            val raw = generate(model, buildPrompt(model, system, user), maxPredictFor(sources), tuning.llmTemperature)
+            val parsed = runCatching { LlmPrompt.parse(raw, sources.size) }.getOrElse {
+                println("  [${variant.name}/${page.id}] mô hình phá định dạng: ${it.message}")
+                sources
+            }
+            parsed.mapIndexed { index, line ->
+                DialoguePolish.polish(sources[index], line, TranslationLanguage.VIETNAMESE)
+            }.toMutableList()
         }
-        val translated = parsed.mapIndexed { index, line ->
-            DialoguePolish.polish(sources[index], line, TranslationLanguage.VIETNAMESE)
-        }.toMutableList()
 
         if (variant.repair) {
             for (index in translated.indices) {
@@ -199,6 +204,22 @@ private fun runVariant(
         outputs = outputs,
         references = references,
     )
+}
+
+/**
+ * Translation-specialised checkpoints (Hunyuan-MT, Seed-X) are trained on one instruction and one
+ * segment at a time, so they are scored on that prompt; otherwise the report would measure the
+ * scanlation prompt instead of the model.
+ */
+private fun translateNative(model: LlamaModel, source: String, tuning: TranslationTuning): String {
+    val instruction = "Translate the following segment into Vietnamese, without additional explanation."
+    val raw = generate(
+        model = model,
+        prompt = buildPrompt(model, system = "", user = "$instruction\n\n$source"),
+        maxPredict = 160,
+        temperature = tuning.llmTemperature,
+    )
+    return DialoguePolish.polish(source, DialoguePolish.firstDialogueBlock(raw), TranslationLanguage.VIETNAMESE)
 }
 
 private fun repairLine(
