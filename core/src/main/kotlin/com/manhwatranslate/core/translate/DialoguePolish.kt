@@ -58,7 +58,6 @@ object DialoguePolish {
         text = text.replace(STRETCHED_ELLIPSIS, "…")
         text = restoreEnding(source, text)
         text = text.replace(Regex("""[ \t]{2,}"""), " ").trim()
-        text = normalizeShoutedLettering(source, text, target)
         return capitalizeStart(text, target)
     }
 
@@ -98,22 +97,6 @@ object DialoguePolish {
             return translated.dropLast(1) + if (wantedQuestion) "?" else "!"
         }
         return translated + if (wantedQuestion) "?" else "!"
-    }
-
-    /**
-     * English lettering is upper-case by convention, not because a character is shouting, and the
-     * model copies that case into Vietnamese. A source with no lower-case letters therefore comes
-     * back as sentence case.
-     */
-    private fun normalizeShoutedLettering(source: String, translated: String, target: TranslationLanguage): String {
-        if (target != TranslationLanguage.VIETNAMESE) return translated
-        if (!isUpperLettering(source) || !isUpperLettering(translated)) return translated
-        return translated.lowercase()
-    }
-
-    private fun isUpperLettering(text: String): Boolean {
-        val letters = text.filter(Char::isLetter)
-        return letters.length >= 3 && letters.none(Char::isLowerCase)
     }
 
     private fun capitalizeStart(text: String, target: TranslationLanguage): String {

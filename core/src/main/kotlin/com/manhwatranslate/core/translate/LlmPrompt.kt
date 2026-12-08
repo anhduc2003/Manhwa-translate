@@ -10,7 +10,7 @@ object LlmPrompt {
 
     /** A whole page for a cloud model; on-device ceilings are lower and the provider caps them. */
     const val DEFAULT_CONTEXT_LINES = 120
-    const val DEFAULT_CONTEXT_CHARS = 6000
+    const val DEFAULT_CONTEXT_CHARS = Int.MAX_VALUE
 
     fun system(
         target: TranslationLanguage,

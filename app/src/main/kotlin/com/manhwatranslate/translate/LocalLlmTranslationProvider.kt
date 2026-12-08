@@ -309,7 +309,20 @@ class LocalLlmTranslationProvider(
                 val model = getOrLoadModel(tuning)
                 val cleaned = texts.map(ComicTextNormalizer::normalize)
                 val rawOutputs = if (cleaned.size == 1) {
-                    listOf(translateSingle(model, cleaned.first(), sourceLanguage, target, tuning, pageContext))
+                    listOf(
+                        runCatching { translateSingle(model, cleaned.first(), sourceLanguage, target, tuning, pageContext) }
+                            .getOrElse { error ->
+                                if (error is CancellationException) throw error
+                                translateSingle(
+                                    model,
+                                    cleaned.first(),
+                                    sourceLanguage,
+                                    target,
+                                    tuning,
+                                    TranslationContext(),
+                                )
+                            },
+                    )
                 } else {
                     val batchAttempt = runCatching {
                         translateBatch(model, cleaned, sourceLanguage, target, tuning, pageContext)
@@ -362,9 +375,9 @@ class LocalLlmTranslationProvider(
     }
 
     private fun contextCharLimit(preset: TranslationSpeedPreset): Int = when (preset) {
-        TranslationSpeedPreset.FAST -> 1_200
-        TranslationSpeedPreset.BALANCED -> 2_000
-        TranslationSpeedPreset.QUALITY -> 3_000
+        TranslationSpeedPreset.FAST -> 600
+        TranslationSpeedPreset.BALANCED -> 1_200
+        TranslationSpeedPreset.QUALITY -> 1_800
     }
 
     private fun polishLine(
