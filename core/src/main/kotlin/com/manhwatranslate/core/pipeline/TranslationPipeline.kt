@@ -1991,8 +1991,71 @@ class TranslationPipeline(
                 shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
-        return items
+        return unifyContainerLettering(items)
     }
+
+    /**
+     * One bubble, one lettering design.
+     *
+     * Detection can leave a bubble as two blocks — a name tag above the line, a sentence that the
+     * wall test could not join — and each block then measured its own ink and its own outline.
+     * The result is a bubble whose lines are drawn in different colours and weights, which reads
+     * as a rendering fault even though every block chose something legible on its own. Blocks
+     * that sit in the same container take the design of the largest one; each keeps its own fitted
+     * size, so the text still fits the space it has.
+     */
+    private fun unifyContainerLettering(items: List<RenderItem>): List<RenderItem> {
+        if (items.size < 2) return items
+        val parent = IntArray(items.size) { it }
+        fun root(index: Int): Int {
+            var current = index
+            while (parent[current] != current) current = parent[current]
+            return current
+        }
+        for (i in items.indices) {
+            for (j in i + 1 until items.size) {
+                if (!sameContainer(items[i].layout.box, items[j].layout.box)) continue
+                val left = root(i)
+                val right = root(j)
+                if (left != right) parent[right] = left
+            }
+        }
+        val groups = items.indices.groupBy { root(it) }.values.filter { it.size > 1 }
+        if (groups.isEmpty()) return items
+        val updated = items.toMutableList()
+        for (group in groups) {
+            val dominant = group.maxByOrNull { item ->
+                val box = items[item].layout.box
+                box.area
+            } ?: continue
+            val source = items[dominant]
+            for (index in group) {
+                if (index == dominant) continue
+                val item = items[index]
+                updated[index] = item.copy(
+                    layout = item.layout.copy(font = item.layout.font.copy(family = source.layout.font.family)),
+                    lettering = source.lettering,
+                    originalTextColorArgb = 0,
+                    lineTextColors = emptyList(),
+                    strokeWidthFactor = source.strokeWidthFactor,
+                )
+            }
+        }
+        return updated
+    }
+
+    /** Two blocks on the same bubble: touching, or one line-height apart with lines above each other. */
+    private fun sameContainer(first: RectI, second: RectI): Boolean {
+        val gap = maxOf(first.top, second.top) - minOf(first.bottom, second.bottom)
+        val narrow = minOf(first.width, second.width).coerceAtLeast(1)
+        val overlap = first.horizontalOverlap(second)
+        if (overlap < narrow * 0.4f) return false
+        return gap <= maxOf(first.height, second.height) * 0.8f
+    }
+
+    /** Test seam: the container pass as the renderer runs it. */
+    internal fun unifyContainerLetteringForTest(items: List<RenderItem>): List<RenderItem> =
+        unifyContainerLettering(items)
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
         val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
