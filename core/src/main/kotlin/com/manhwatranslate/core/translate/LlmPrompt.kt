@@ -156,6 +156,7 @@ object LlmPrompt {
         Lỗi: ${DialogueQuality.describe(issues)}
         Dịch lại câu gốc thành MỘT câu thoại ${target.label} ngắn, đúng nghĩa, tự nhiên như truyện tranh.
         Không giữ nguyên câu gốc, không lặp từ, không thêm lời dẫn hay giải thích.
+        Chỉ dùng chữ Quốc ngữ cho tiếng Việt (không viết chữ Hàn, Nhật hay Trung).
         Chỉ xuất đúng câu đã dịch.
     """.trimIndent()
 
