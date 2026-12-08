@@ -23,6 +23,11 @@ object DialoguePolish {
     private val SPACE_BEFORE_PUNCT = Regex("""\s+([!?.,;:…])""")
     private val STRETCHED_ELLIPSIS = Regex("""\.{3,}""")
     private val STRAY_QUOTES = Regex("""^["“”'](.+)["“”']$""", RegexOption.DOT_MATCHES_ALL)
+
+    // "Nó cảm giác như…" is the English "it feels like…" kept word for word; Vietnamese says "Cứ như".
+    private val IT_FEELS_CALQUE = Regex("""(?iu)^\s*(?:nó|điều đó)\s+cảm (?:giác|thấy)\s+như\s+""")
+    // A simile takes the bare classifier: "như một con nai" reads as a machine's "like a deer".
+    private val SIMILE_ONE_CLASSIFIER = Regex("""(?iu)\b(như|tựa như|giống như)\s+một\s+(con|chiếc|cái|người|đứa)\s+""")
     private val PREFIXES = listOf(LEADING_MARKER, ESCAPED_MARKER, LEADING_NUMBER, LABEL)
 
     /**
@@ -57,6 +62,10 @@ object DialoguePolish {
         text = text.replace(SPACE_BEFORE_PUNCT, "$1")
         text = text.replace(STRETCHED_ELLIPSIS, "…")
         text = restoreEnding(source, text)
+        if (target == TranslationLanguage.VIETNAMESE) {
+            text = SIMILE_ONE_CLASSIFIER.replace(text, "$1 $2 ")
+            text = IT_FEELS_CALQUE.replaceFirst(text, "Cứ như ")
+        }
         text = text.replace(Regex("""[ \t]{2,}"""), " ").trim()
         return capitalizeStart(text, target)
     }

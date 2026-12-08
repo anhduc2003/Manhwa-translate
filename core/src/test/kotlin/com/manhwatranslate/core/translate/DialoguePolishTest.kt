@@ -71,6 +71,31 @@ class DialoguePolishTest {
     }
 
     @Test
+    fun `the English it-feels-like calque becomes Vietnamese`() {
+        assertEquals(
+            "Cứ như tôi đang bị cưỡng hiếp vậy!",
+            polish("IT FEELS LIKE I'M GETTING RAPED!", "Nó cảm giác như tôi đang bị cưỡng hiếp vậy!"),
+        )
+        assertEquals(
+            "Cứ như cô ấy bỏ đi.",
+            polish("IT FEELS LIKE SHE LEFT.", "Điều đó cảm thấy như cô ấy bỏ đi."),
+        )
+    }
+
+    @Test
+    fun `a simile drops the classifier a translator copying English keeps`() {
+        assertEquals(
+            "Tôi cảm thấy như con nai bị sư tử rình đuổi.",
+            polish(
+                "I FEEL LIKE A DEER GETTING HUNTED BY A LION,",
+                "Tôi cảm thấy như một con nai bị sư tử rình đuổi.",
+            ),
+        )
+        // A counted noun that is not a simile keeps its number.
+        assertEquals("Tôi thấy một con nai.", polish("I SAW A DEER.", "Tôi thấy một con nai."))
+    }
+
+    @Test
     fun `the first complete answer is the one used`() {
         val raw = "Here is the translation:\n\nCậu đang làm gì đấy?\n\nCậu đang làm gì đấy?"
         assertEquals("Cậu đang làm gì đấy?", DialoguePolish.firstDialogueBlock(raw))
