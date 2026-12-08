@@ -40,7 +40,16 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
 | **AI offline** | Chạy model GGUF (llama.cpp) ngay trên máy, không cần mạng. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
+| **Ảnh sắc nét như gốc** | Ảnh chương được giữ đúng chiều rộng mà màn hình vẽ ra: trang dài được cắt thành dải cùng độ phân giải gốc, phần thu nhỏ dùng lọc vùng thay vì lấy mẫu bilinear. |
+| **Dịch nối mạch cả chương** | Mỗi ảnh nhận mạch truyện và cách xưng hô của những ảnh trước trong chương, nên câu thoại tiếp nối và cặp đại từ (em–anh, tao–mày, ta–ngươi…) giữ nguyên tới cuối chương. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
+
+### Dịch web bằng model AI
+
+Trong trình đọc, mở **Cài đặt → Chất lượng bản dịch → Model dịch cho trình đọc** để chọn riêng
+backend cho web (OpenAI-compatible, Gemini, AI offline GGUF hoặc nguồn miễn phí). Model AI nhận
+thêm các dòng đã dịch của ảnh trước, tên nhân vật và tín hiệu xưng hô đọc từ bản gốc (오빠, さん,
+先輩, 您, 陛下…) nên bản dịch đọc như một chương liền mạch thay vì từng ảnh rời.
 
 ## Cài đặt
 
