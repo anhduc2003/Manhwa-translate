@@ -168,6 +168,9 @@ class AppContainer(context: Context) {
 
     val aiAssistantService = com.manhwatranslate.ai.AiAssistantService(
         localLlmResolver = { localLlmFor(latestSettings.localLlmModelPath) },
+        savedKeyFor = { preset ->
+            secretsStore.apiKeyForPreset(preset.id, preset.legacyTranslationType)
+        },
     )
 
     fun hardwareProfileSummary(): String =
