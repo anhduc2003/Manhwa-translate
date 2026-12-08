@@ -78,4 +78,59 @@ class LlmPromptTest {
         assertTrue(prompt.contains("Không trộn đại từ"))
         assertTrue(prompt.contains("tao–mày"))
     }
+
+    @Test
+    fun `a later page sees the chapter's previous lines so the dialogue continues`() {
+        val user = LlmPrompt.user(
+            texts = listOf("I told you to wait."),
+            context = TranslationContext(
+                pageIndex = 4,
+                pageCount = 12,
+                previousLines = listOf(
+                    "Get out of here. -> Cút khỏi đây đi.",
+                    "Not without you. -> Không có cậu thì tôi không đi.",
+                ),
+            ),
+        )
+        assertTrue(user.contains("CÁC CÂU ĐÃ DỊCH TRƯỚC ĐÓ TRONG CHƯƠNG"))
+        assertTrue(user.contains("Cút khỏi đây đi."))
+        assertTrue(user.contains("Không có cậu thì tôi không đi."))
+        assertTrue(user.contains("giữ đúng tên riêng"), "the previous page must be context, not work")
+    }
+
+    @Test
+    fun `the address terms of the page are spelled out before the model picks a pronoun`() {
+        val user = LlmPrompt.user(
+            texts = listOf("오빠, 가지 마"),
+            context = TranslationContext(
+                pageIndex = 2,
+                pageCount = 5,
+                addressSignals = listOf(
+                    AddressSignal(
+                        term = "오빠",
+                        meaning = "nữ gọi nam lớn tuổi hơn, thân hoặc người yêu",
+                        suggestion = "em–anh",
+                        script = com.manhwatranslate.core.model.SourceScript.KOREAN,
+                    ),
+                ),
+            ),
+        )
+        assertTrue(user.contains("TÍN HIỆU XƯNG HÔ"))
+        assertTrue(user.contains("오빠"))
+        assertTrue(user.contains("em–anh"))
+    }
+
+    @Test
+    fun `the system prompt asks for a chapter that reads as one script`() {
+        val prompt = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning())
+        assertTrue(prompt.contains("MỘT CHƯƠNG"))
+        assertTrue(prompt.contains("NỐI MẠCH CHƯƠNG"))
+        assertTrue(prompt.contains("오빠"))
+    }
+
+    @Test
+    fun `the compact local prompt keeps the continuity rule too`() {
+        val prompt = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning(), compact = true)
+        assertTrue(prompt.contains("Nối mạch chương"))
+    }
 }
