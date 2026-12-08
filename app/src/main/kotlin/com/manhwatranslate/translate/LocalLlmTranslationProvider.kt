@@ -11,6 +11,7 @@ import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.BatchFormatter
 import com.manhwatranslate.core.translate.ComicStyleLocalizer
 import com.manhwatranslate.core.translate.ComicTextNormalizer
+import com.manhwatranslate.core.translate.LlmPrompt
 import com.manhwatranslate.core.translate.TranslationFailure
 import com.manhwatranslate.core.translate.TranslationProvider
 import de.kherud.llama.InferenceParameters

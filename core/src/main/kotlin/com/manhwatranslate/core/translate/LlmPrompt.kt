@@ -1,13 +1,11 @@
-package com.manhwatranslate.translate
+package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
-import com.manhwatranslate.core.translate.BatchFormatter
-import com.manhwatranslate.core.translate.TranslationContext
 
 /** Shared instruction builder & response parser across local GGUF and cloud LLM translators. */
-internal object LlmPrompt {
+object LlmPrompt {
 
     fun system(
         target: TranslationLanguage,
@@ -77,6 +75,7 @@ internal object LlmPrompt {
         return """
             Bạn là biên tập viên dịch truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt, chuyên webtoon/manhwa/manga.
             Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.
+            Viết như bản dịch xuất bản: câu thoại tự nhiên đúng ngữ cảnh, KHÔNG dịch word-by-word; giữ nguyên tên riêng dạng Latinh và thuật ngữ đã có trong mục bối cảnh; từ tượng thanh chuyển sang từ tương đương tiếng Việt; không thêm chú thích hay lời dẫn.
 
             TRƯỚC KHI DỊCH — đọc hết phần "BỐI CẢNH TRANG" (nếu có) để xác định:
             - ai đang nói với ai, vai vế/quan hệ (ngang hàng, thân, yêu đương, gia đình, cấp trên, người lạ, kẻ thù);
@@ -193,6 +192,6 @@ internal object LlmPrompt {
             .filter { it.isNotEmpty() }
         if (lines.size == expected) return lines
         if (lines.size > expected) return lines.take(expected)
-        throw TranslationException("Mô hình trả về ${lines.size}/$expected dòng đã dịch")
+        throw TranslationFailure("Mô hình trả về ${lines.size}/$expected dòng đã dịch", transient = false)
     }
 }

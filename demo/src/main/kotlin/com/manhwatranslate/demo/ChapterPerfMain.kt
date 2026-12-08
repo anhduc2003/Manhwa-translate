@@ -66,13 +66,27 @@ fun main(args: Array<String>) {
     val filler = File("models/migan-core-fp16.onnx").takeIf { it.isFile }?.let {
         MiganBackgroundFiller(DesktopInpaintModel(it.toPath()))
     }
-    val provider = CountingProvider(googleFreeProvider())
-    val session = if (chapterMode) ChapterTranslationSession(TranslationService(provider)) else null
+    // `gemini` runs the chapter through the app's prompt and batching against the real API, so a
+    // quality/speed claim is measured on the same text the reader would get.
+    val geminiKey = System.getenv("GEMINI_API_KEY").orEmpty()
+    val model = System.getenv("GEMINI_MODEL") ?: "gemini-2.5-flash"
+    val provider = CountingProvider(
+        if (args.contains("gemini")) GeminiDemoProvider(geminiKey, model) else googleFreeProvider(),
+    )
+    val session = if (chapterMode) {
+        ChapterTranslationSession(
+            service = TranslationService(provider),
+            batchLines = if (args.contains("gemini")) 32 else 24,
+        )
+    } else {
+        null
+    }
     // One recogniser per worker: the ONNX graphs are shared by the process, but each keeps its own
     // scratch buffers and a chapter run reads several strips at once.
     val ocrs = (0 until workers).map { newOcr() }
     println(
-        "mode=${if (chapterMode) "chapter" else "page"} workers=$workers slices=$slices heap=${heapMb}MB " +
+        "backend=${if (args.contains("gemini")) model else "google-free"} " +
+            "mode=${if (chapterMode) "chapter" else "page"} workers=$workers slices=$slices heap=${heapMb}MB " +
             "budget=${budgetMb}MB pixels=$maxPixels speed=$speed " +
             "ocr=${ocrs.all { it != null }} filler=${filler != null}",
     )

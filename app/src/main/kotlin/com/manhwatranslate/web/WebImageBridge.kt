@@ -222,6 +222,11 @@ class WebImageBridge(
                 com.manhwatranslate.core.web.ChapterTranslationSession(
                     service = engine.translator(settings),
                     style = settings.comicStyle,
+                    // A cloud model answers a whole page of dialogue in one call, and a chapter is
+                    // where that pays: the strips in flight are joined into a few large batches
+                    // instead of one round trip per strip. A free endpoint keeps the smaller
+                    // batch it was tuned for.
+                    batchLines = if (settings.provider.requiresApiKey) 32 else 24,
                 ).also {
                     chapterTranslator = it
                     chapterTranslatorKey = key
