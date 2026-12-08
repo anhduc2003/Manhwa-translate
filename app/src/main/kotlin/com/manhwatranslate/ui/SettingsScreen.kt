@@ -2024,7 +2024,7 @@ private fun LlmUrlSheet(
     ) {
         SheetHeader(palette, "Tải mô hình GGUF", onClose)
         Text(
-            text = "Khuyên dùng Qwen2.5 1.5B–3B Q4_K_M (1–2 GB) để dịch tiếng Việt/Hàn/Trung/Nhật nhanh trên CPU điện thoại. Các model 7B (>4 GB) thường rất chậm trên CPU.",
+            text = "Chọn theo máy: 1.5B–3B (1–2 GB) nhanh trên mọi điện thoại; 7B (4,7 GB) chuẩn hơn, cần RAM ≥ 12 GB; Gemma 3 12B (7,3 GB) hoặc Qwen 14B (9 GB) cho câu thoại tự nhiên nhất, cần RAM ≥ 16 GB và chậm hơn 2–4 lần.",
             color = palette.textSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,

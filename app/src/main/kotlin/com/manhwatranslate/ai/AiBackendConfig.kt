@@ -310,5 +310,23 @@ object CuratedOfflineModels {
             url = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
             speedBadge = "Chất lượng cao",
         ),
+        OfflineGgufOption(
+            title = "Qwen 2.5 7B Instruct (Q4_K_M · ~4.7 GB)",
+            subtitle = "Dịch mượt và sát nghĩa hơn hẳn nhóm 1.5–3B; cần RAM ≥ 12 GB, chậm hơn 2–3 lần trên CPU.",
+            url = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            speedBadge = "🎯 Chuẩn hơn 7B",
+        ),
+        OfflineGgufOption(
+            title = "Gemma 3 12B Instruct (Q4_K_M · ~7.3 GB)",
+            subtitle = "Đa ngữ mạnh, thoại tiếng Việt tự nhiên; cần RAM ≥ 16 GB, hợp máy khỏe hoặc có GPU.",
+            url = "https://huggingface.co/ggml-org/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf",
+            speedBadge = "💎 Cao cấp 12B",
+        ),
+        OfflineGgufOption(
+            title = "Qwen 2.5 14B Instruct (Q4_K_M · ~9 GB)",
+            subtitle = "Bản dịch sát nghĩa và mượt nhất trong danh sách; cần RAM ≥ 16 GB, rất chậm trên CPU điện thoại.",
+            url = "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            speedBadge = "🏆 Cao nhất 14B",
+        ),
     )
 }

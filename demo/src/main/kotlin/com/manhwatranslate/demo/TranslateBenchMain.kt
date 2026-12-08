@@ -37,7 +37,12 @@ import kotlin.system.exitProcess
 private data class BenchLine(val source: String, val reference: String)
 
 @Serializable
-private data class BenchPage(val id: String, val genre: String, val lines: List<BenchLine>)
+private data class BenchPage(
+    val id: String,
+    val genre: String,
+    val lines: List<BenchLine>,
+    val lang: String = "ko",
+)
 
 @Serializable
 private data class BenchFixture(val suite: String, val note: String = "", val pages: List<BenchPage>)
@@ -140,10 +145,12 @@ private fun runVariant(
             chapterTitle = page.genre,
             sourceLines = sources,
         )
+        val pageScript = if (page.lang == "en") SourceScript.LATIN else SourceScript.KOREAN
         val system = LlmPrompt.system(
             target = TranslationLanguage.VIETNAMESE,
             tuning = tuning,
             compact = true,
+            source = pageScript,
         )
         val user = LlmPrompt.user(sources, context)
         val raw = generate(model, buildPrompt(model, system, user), maxPredictFor(sources), tuning.llmTemperature)
@@ -159,7 +166,7 @@ private fun runVariant(
             for (index in translated.indices) {
                 val issues = DialogueQuality.inspect(sources[index], translated[index], TranslationLanguage.VIETNAMESE)
                 if (DialogueQuality.blocking(issues).isEmpty()) continue
-                val fixed = repairLine(model, sources[index], translated[index], issues, tuning)
+                val fixed = repairLine(model, sources[index], translated[index], issues, pageScript, tuning)
                 if (fixed != null) {
                     val candidate = DialogueQuality.blocking(
                         DialogueQuality.inspect(sources[index], fixed, TranslationLanguage.VIETNAMESE),
@@ -199,9 +206,15 @@ private fun repairLine(
     source: String,
     draft: String,
     issues: List<DialogueIssue>,
+    sourceScript: SourceScript,
     tuning: TranslationTuning,
 ): String? {
-    val system = LlmPrompt.system(TranslationLanguage.VIETNAMESE, tuning, compact = true)
+    val system = LlmPrompt.system(
+        TranslationLanguage.VIETNAMESE,
+        tuning,
+        compact = true,
+        source = sourceScript,
+    )
     val user = LlmPrompt.repairUser(source, draft, issues)
     val raw = generate(
         model,
