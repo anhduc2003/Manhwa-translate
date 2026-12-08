@@ -106,8 +106,13 @@ object ComicStyleLocalizer {
          * the uncensored pass still apply.
          */
         applyComicStyle: Boolean = true,
+        /**
+         * Off for callers that run their own post-pass with the parsed sheet: applying the same
+         * rule twice rewrites a term whose translation starts with its source ("Em" -> "Em gái").
+         */
+        applyGlossary: Boolean = true,
     ): String {
-        var out = applyGlossary(translated, tuning.glossaryRules).trim()
+        var out = if (applyGlossary) applyGlossary(translated, tuning.glossaryRules).trim() else translated.trim()
         if (out.isEmpty()) return out
         if (target != TranslationLanguage.VIETNAMESE) return out
 
@@ -127,27 +132,8 @@ object ComicStyleLocalizer {
     }
 
     /** Parses user glossary lines (`source = target`, `source -> target`, `source => target`) and applies exact replacements. */
-    fun applyGlossary(text: String, rulesText: String): String {
-        if (rulesText.isBlank() || text.isBlank()) return text
-        var result = text
-        for (rawLine in rulesText.lineSequence()) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            val sepIndex = when {
-                "=>" in line -> line.indexOf("=>") to 2
-                "->" in line -> line.indexOf("->") to 2
-                "=" in line -> line.indexOf("=") to 1
-                else -> null
-            } ?: continue
-            val key = line.substring(0, sepIndex.first).trim()
-            val replacement = line.substring(sepIndex.first + sepIndex.second).trim()
-            if (key.isEmpty()) continue
-            val escaped = Regex.escape(key)
-            val pattern = Regex("""(?<![\p{L}\p{N}])$escaped(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
-            result = pattern.replace(result, Regex.escapeReplacement(replacement))
-        }
-        return result
-    }
+    fun applyGlossary(text: String, rulesText: String): String =
+        GlossarySheet.apply(text, GlossarySheet.parse(rulesText))
 
     private fun applyCalqueFixes(text: String): String {
         var out = text

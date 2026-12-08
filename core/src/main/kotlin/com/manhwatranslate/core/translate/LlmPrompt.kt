@@ -1,18 +1,22 @@
-package com.manhwatranslate.translate
+package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
-import com.manhwatranslate.core.translate.BatchFormatter
-import com.manhwatranslate.core.translate.TranslationContext
 
 /** Shared instruction builder & response parser across local GGUF and cloud LLM translators. */
-internal object LlmPrompt {
+object LlmPrompt {
+
+    /** A whole page for a cloud model; on-device ceilings are lower and the provider caps them. */
+    const val DEFAULT_CONTEXT_LINES = 120
+    const val DEFAULT_CONTEXT_CHARS = Int.MAX_VALUE
 
     fun system(
         target: TranslationLanguage,
         tuning: TranslationTuning = TranslationTuning(),
         compact: Boolean = false,
+        source: SourceScript = SourceScript.AUTO,
     ): String {
         val vietnamese = target == TranslationLanguage.VIETNAMESE
         val styleRule = if (!vietnamese) {
@@ -49,6 +53,16 @@ internal object LlmPrompt {
             ?.let { "\n- Thuật ngữ & tên riêng bắt buộc giữ đúng:\n${it.lines().filter { l -> l.isNotBlank() }.take(12).joinToString("\n") { l -> "  * $l" }}" }
             .orEmpty()
 
+        // A Korean page needs the Korean rules; an English scanlation read off a Latin page
+        // needs to be told so, or the model keeps looking for particles that are not there.
+        val sourceRule = when (source) {
+            SourceScript.LATIN -> "\nNgôn ngữ nguồn: tiếng Anh (Latinh). Dịch sát nghĩa sang ${target.label}, giữ tên riêng."
+            SourceScript.CHINESE -> "\nNgôn ngữ nguồn: tiếng Trung. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.JAPANESE -> "\nNgôn ngữ nguồn: tiếng Nhật. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.KOREAN -> "\nNgôn ngữ nguồn: tiếng Hàn. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.AUTO -> ""
+        }
+
         if (!vietnamese) {
             val genericRules = """
                 Bạn là dịch giả truyện tranh (manhwa, webtoon, manga) chuyên nghiệp.
@@ -64,10 +78,18 @@ internal object LlmPrompt {
             return genericRules
         }
 
+        // Told it is translating Korean, a model reading an English scanlation keeps looking for
+        // Korean particles; naming the real source keeps it on the words in front of it.
+        val role = if (source == SourceScript.LATIN) {
+            "Bạn là biên tập viên Việt hóa truyện tranh, đọc bản tiếng Anh của một trang manhwa/webtoon."
+        } else {
+            "Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt."
+        }
+
         if (compact) {
             return """
-                Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt.
-                Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.
+                $role
+                Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
                 $styleRule
                 Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$uncensoredRule$customSection$glossarySection
@@ -75,8 +97,8 @@ internal object LlmPrompt {
         }
 
         return """
-            Bạn là biên tập viên dịch truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt, chuyên webtoon/manhwa/manga.
-            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.
+            $role
+            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.$sourceRule
 
             TRƯỚC KHI DỊCH — đọc hết phần "BỐI CẢNH TRANG" (nếu có) để xác định:
             - ai đang nói với ai, vai vế/quan hệ (ngang hàng, thân, yêu đương, gia đình, cấp trên, người lạ, kẻ thù);
@@ -127,11 +149,53 @@ internal object LlmPrompt {
     }
 
     /**
+     * A single line the quality gate refused, re-asked with the reason. Small models fix a bad
+     * line far more reliably when the sentence says what is wrong than when the whole page is
+     * translated again.
+     */
+    fun repairUser(
+        source: String,
+        draft: String,
+        issues: List<DialogueIssue>,
+        target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
+    ): String = """
+        Câu gốc: "$source"
+        Bản dịch hiện tại: "$draft"
+        Lỗi: ${DialogueQuality.describe(issues)}
+        Dịch lại câu gốc thành MỘT câu thoại ${target.label} ngắn, đúng nghĩa, tự nhiên như truyện tranh.
+        Không giữ nguyên câu gốc, không lặp từ, không thêm lời dẫn hay giải thích.
+        Chỉ dùng chữ Quốc ngữ cho tiếng Việt (không viết chữ Hàn, Nhật hay Trung).
+        Chỉ xuất đúng câu đã dịch.
+    """.trimIndent()
+
+    /**
      * The batch plus the rest of the page. A model that sees only its 24-line chunk cannot know
      * that the same two people have been addressing each other as "tôi/cậu" for the previous
      * three bubbles, so every batch carries the whole page as read-only context.
      */
-    fun user(texts: List<String>, context: TranslationContext? = null): String = buildString {
+    fun user(
+        texts: List<String>,
+        context: TranslationContext? = null,
+        maxContextLines: Int = DEFAULT_CONTEXT_LINES,
+        maxContextChars: Int = DEFAULT_CONTEXT_CHARS,
+    ): String = buildString {
+        val block = contextBlock(context, texts, maxContextLines, maxContextChars)
+        if (block.isNotEmpty()) append(block).append('\n')
+        append("CÁC DÒNG CẦN DỊCH (giữ nguyên [[n]], chỉ xuất phần này):\n")
+        append(BatchFormatter.format(texts))
+    }
+
+    /**
+     * Everything the model should know about the page before reading [texts]: where it is in the
+     * chapter, and the whole page's dialogue in order. Read-only for the generator; a hybrid pass
+     * that rewrites its own numbered input can prepend the same block.
+     */
+    fun contextBlock(
+        context: TranslationContext?,
+        texts: List<String> = emptyList(),
+        maxLines: Int = DEFAULT_CONTEXT_LINES,
+        maxChars: Int = DEFAULT_CONTEXT_CHARS,
+    ): String = buildString {
         val page = buildString {
             if (context != null && context.pageIndex > 0) {
                 append("Trang ").append(context.pageIndex)
@@ -151,18 +215,29 @@ internal object LlmPrompt {
         val allLines = context?.sourceLines.orEmpty()
             .map { it.replace('\n', ' ').trim() }
             .filter { it.isNotEmpty() }
-            .take(120)
+            .budgeted(maxLines.coerceAtLeast(0), maxChars.coerceAtLeast(0))
         if (allLines.isNotEmpty() && allLines != texts) {
             append("BỐI CẢNH TRANG (toàn bộ thoại theo thứ tự, chỉ để hiểu ai nói với ai — KHÔNG dịch phần này):\n")
             allLines.forEachIndexed { index, line ->
                 append(index + 1).append(". ").append(line).append('\n')
             }
-            append('\n')
         } else if (allLines.size > 1) {
-            append("Danh sách dưới đây là toàn bộ thoại của trang; hãy đọc hết để giữ đúng quan hệ và xưng hô trước khi dịch.\n\n")
+            append("Danh sách dưới đây là toàn bộ thoại của trang; hãy đọc hết để giữ đúng quan hệ và xưng hô trước khi dịch.\n")
         }
-        append("CÁC DÒNG CẦN DỊCH (giữ nguyên [[n]], chỉ xuất phần này):\n")
-        append(BatchFormatter.format(texts))
+    }
+
+    /** Keeps the page's opening dialogue: the part that names the speakers and sets the scene. */
+    private fun List<String>.budgeted(maxLines: Int, maxChars: Int): List<String> {
+        if (isEmpty()) return this
+        val kept = ArrayList<String>(size)
+        var chars = 0
+        for (line in this) {
+            if (kept.size >= maxLines) break
+            if (kept.isNotEmpty() && chars + line.length > maxChars) break
+            kept += line
+            chars += line.length
+        }
+        return kept
     }
 
     fun parse(raw: String, expected: Int): List<String> {

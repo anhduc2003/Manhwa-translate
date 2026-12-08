@@ -1,6 +1,5 @@
 package com.manhwatranslate.translate
 
-import com.manhwatranslate.core.translate.TranslationFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -19,17 +18,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
-
-/**
- * A translation backend failed. [transient] marks the failures worth retrying: a timeout or a
- * connection reset may pass on the next try, while a bad key, a spent quota or a 404 will fail
- * exactly the same way and should go straight to the backup provider.
- */
-class TranslationException(
-    message: String,
-    cause: Throwable? = null,
-    transient: Boolean = false,
-) : TranslationFailure(message, cause, transient)
 
 /** What a streamed completion said: the visible answer, and the model's separate reasoning. */
 data class StreamedAnswer(

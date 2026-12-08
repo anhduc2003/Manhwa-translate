@@ -1,0 +1,32 @@
+{
+  "suite": "manhwa-en-vi",
+  "note": "Thoại tiếng Anh đọc từ một trang manhwa đã được scanlator Việt hóa; bản tham chiếu viết theo lối scanlation tiếng Việt (ngắn, đời thường, đúng vai vế).",
+  "pages": [
+    {
+      "id": "intimate",
+      "lang": "en",
+      "genre": "manhwa 18+ · hai nhân vật thân mật",
+      "lines": [
+        { "source": "I THOUGHT SHE ONLY HAD BIG BOOBS, BUT HER ASS IS REALLY NICE, TOO!", "reference": "Tưởng cô ấy chỉ có bộ ngực khủng, ai ngờ mông cũng hấp dẫn thật!" },
+        { "source": "IT'S PALE AND TIGHT!", "reference": "Da trắng mà lại còn chặt nữa!" },
+        { "source": "WHY AREN'T YOU SAYING ANYTHING? HOW DOES IT FEEL?", "reference": "Sao anh không nói gì? Cảm giác thế nào?" },
+        { "source": "IT FEELS COMPLETELY DIFFERENT...", "reference": "Cảm giác hoàn toàn khác..." },
+        { "source": "IT FEELS LIKE I'M GETTING RAPED!", "reference": "Cứ như đang bị cưỡng hiếp vậy!" },
+        { "source": "I FEEL LIKE A DEER GETTING HUNTED BY A LION,", "reference": "Tôi như con nai bị sư tử săn đuổi," }
+      ]
+    },
+    {
+      "id": "dialogue",
+      "lang": "en",
+      "genre": "manhwa 18+ · đối thoại",
+      "lines": [
+        { "source": "AND I'M WAITING TO SEE WHAT YOU'LL DO TO ME...", "reference": "Và tôi đang chờ xem anh sẽ làm gì với tôi..." },
+        { "source": "REALLY? WHAT WOULD YOU LIKE ME TO DO?", "reference": "Thật sao? Anh muốn tôi làm gì?" },
+        { "source": "WHAT ARE YOU TALKING ABOUT? YOU NEED TO TELL ME EVERYTHING.", "reference": "Anh nói gì vậy? Anh phải kể hết cho tôi." },
+        { "source": "I-I CAN'T SAY IT...", "reference": "E-em không thể nói ra..." },
+        { "source": "N-NO... IT'S SO EMBARRASSING...", "reference": "K-không... ngại lắm..." },
+        { "source": "Hnng! MMmh!", "reference": "Hừm! Mmh!" }
+      ]
+    }
+  ]
+}

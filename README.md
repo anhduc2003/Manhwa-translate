@@ -38,7 +38,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Nhận diện thông minh** | Tự chọn mô hình phù hợp, bắt cả chữ nhỏ trên ảnh nén. |
 | **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng. |
 | **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
-| **AI offline** | Chạy model GGUF (llama.cpp) ngay trên máy, không cần mạng. |
+| **AI offline** | Chạy model GGUF (llama.cpp) ngay trên máy, không cần mạng. Đọc cả trang để giữ xưng hô, áp thuật ngữ chương, tự kiểm tra và dịch lại câu bị bỏ sót hoặc lặp. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 
@@ -66,6 +66,28 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 bằng ONNX Runtime trên desktop, nên một trang thật đi hết pipeline mà không cần khung chữ viết tay;
 `-Ptruth=ocr.json` in ra độ phủ của bộ dò so với khung tay, `-Ptruth` đi kèm `-Ptranslations=pairs.json`
 để layout dùng bản dịch thật, và `-Pfont=condensed` để đặt mọi khối bằng phông tiêu đề.
+
+## Chất lượng dịch offline
+
+Model GGUF trên máy không có người biên tập phía sau, nên app tự làm phần đó:
+
+| Lớp | Việc nó làm |
+| --- | --- |
+| Ngữ cảnh trang | Mỗi nhóm thoại vẫn nhận lời thoại của trang theo thứ tự (tối đa 24–60 câu tuỳ chế độ), nên xưng hô và vai vế không đổi giữa các bong bóng. |
+| Thuật ngữ | Bảng thuật ngữ của người dùng được đưa vào prompt và áp lại lên câu đã dịch, khớp cả từ, ưu tiên mục dài nhất. |
+| Cổng chất lượng | Soi từng câu với bản gốc: còn chữ Hàn/Nhật/Trung, trả lại nguyên văn, dài bất thường, lặp cụm, mất dấu `?`/`!`. |
+| Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi (tối đa 3–6 câu mỗi trang); nếu cả nhóm hỏng vì ngữ cảnh quá dài, nhóm được dịch lại bằng prompt gọn. Chế độ Nhanh bỏ qua bước sửa để giữ tốc độ. |
+| Hậu xử lý | Bỏ nhãn `Bản dịch:`, marker `[[n]]`, ngoặc kép tự thêm, gộp khoảng trắng, trả lại dấu câu cuối. |
+
+Đo chất lượng bằng bộ đề Hàn–Việt có bản tham chiếu viết theo lối scanlation:
+
+```bash
+./gradlew :demo:translateBench -Pargs="models/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+./gradlew :demo:translateBench -Pargs="models/model.gguf --variants=base,gate"
+```
+
+Kết quả in ra từng dòng, chrF so với bản tham chiếu, số lỗi nặng còn lại và thời gian. Chỉ giữ
+thay đổi prompt/hậu xử lý khi chrF tăng và số câu hỏng giảm.
 
 ## Kiến trúc
 
