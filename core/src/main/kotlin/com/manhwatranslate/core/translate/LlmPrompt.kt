@@ -1,13 +1,11 @@
-package com.manhwatranslate.translate
+package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
-import com.manhwatranslate.core.translate.BatchFormatter
-import com.manhwatranslate.core.translate.TranslationContext
 
 /** Shared instruction builder & response parser across local GGUF and cloud LLM translators. */
-internal object LlmPrompt {
+object LlmPrompt {
 
     fun system(
         target: TranslationLanguage,
@@ -127,11 +125,42 @@ internal object LlmPrompt {
     }
 
     /**
+     * A single line the quality gate refused, re-asked with the reason. Small models fix a bad
+     * line far more reliably when the sentence says what is wrong than when the whole page is
+     * translated again.
+     */
+    fun repairUser(
+        source: String,
+        draft: String,
+        issues: List<DialogueIssue>,
+        target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
+    ): String = """
+        Câu gốc: "$source"
+        Bản dịch hiện tại: "$draft"
+        Lỗi: ${DialogueQuality.describe(issues)}
+        Dịch lại câu gốc thành MỘT câu thoại ${target.label} ngắn, đúng nghĩa, tự nhiên như truyện tranh.
+        Không giữ nguyên câu gốc, không lặp từ, không thêm lời dẫn hay giải thích.
+        Chỉ xuất đúng câu đã dịch.
+    """.trimIndent()
+
+    /**
      * The batch plus the rest of the page. A model that sees only its 24-line chunk cannot know
      * that the same two people have been addressing each other as "tôi/cậu" for the previous
      * three bubbles, so every batch carries the whole page as read-only context.
      */
     fun user(texts: List<String>, context: TranslationContext? = null): String = buildString {
+        val block = contextBlock(context, texts)
+        if (block.isNotEmpty()) append(block).append('\n')
+        append("CÁC DÒNG CẦN DỊCH (giữ nguyên [[n]], chỉ xuất phần này):\n")
+        append(BatchFormatter.format(texts))
+    }
+
+    /**
+     * Everything the model should know about the page before reading [texts]: where it is in the
+     * chapter, and the whole page's dialogue in order. Read-only for the generator; a hybrid pass
+     * that rewrites its own numbered input can prepend the same block.
+     */
+    fun contextBlock(context: TranslationContext?, texts: List<String> = emptyList()): String = buildString {
         val page = buildString {
             if (context != null && context.pageIndex > 0) {
                 append("Trang ").append(context.pageIndex)
@@ -157,12 +186,9 @@ internal object LlmPrompt {
             allLines.forEachIndexed { index, line ->
                 append(index + 1).append(". ").append(line).append('\n')
             }
-            append('\n')
         } else if (allLines.size > 1) {
-            append("Danh sách dưới đây là toàn bộ thoại của trang; hãy đọc hết để giữ đúng quan hệ và xưng hô trước khi dịch.\n\n")
+            append("Danh sách dưới đây là toàn bộ thoại của trang; hãy đọc hết để giữ đúng quan hệ và xưng hô trước khi dịch.\n")
         }
-        append("CÁC DÒNG CẦN DỊCH (giữ nguyên [[n]], chỉ xuất phần này):\n")
-        append(BatchFormatter.format(texts))
     }
 
     fun parse(raw: String, expected: Int): List<String> {

@@ -1,9 +1,8 @@
-package com.manhwatranslate.translate
+package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
-import com.manhwatranslate.core.translate.TranslationContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -78,5 +77,42 @@ class LlmPromptTest {
         assertTrue(prompt.contains("tôi–cậu"))
         assertTrue(prompt.contains("Không trộn đại từ"))
         assertTrue(prompt.contains("tao–mày"))
+    }
+}
+
+class LlmPromptHelpersTest {
+
+    @Test
+    fun `the repair sentence names the defect and the language`() {
+        val sentence = LlmPrompt.repairUser(
+            source = "뭐?",
+            draft = "뭐?",
+            issues = listOf(DialogueIssue(DialogueIssueKind.UNTRANSLATED_SCRIPT)),
+        )
+        assertTrue(sentence.contains("còn chữ gốc"))
+        assertTrue(sentence.contains("Tiếng Việt"))
+        assertTrue(sentence.contains("Câu gốc: \"뭐?\""))
+    }
+
+    @Test
+    fun `the context block can be reused by a rewrite pass`() {
+        val block = LlmPrompt.contextBlock(
+            TranslationContext(
+                chapterTitle = "Chương 145",
+                sourceLines = listOf("야, 너 또 지각이지?", "시끄러워."),
+            ),
+        )
+        assertTrue(block.contains("Truyện/chương: Chương 145"))
+        assertTrue(block.contains("2. 시끄러워."))
+    }
+
+    @Test
+    fun `a user glossary reaches the prompt`() {
+        val prompt = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(glossaryRules = "마수 = Ma thú"),
+            compact = true,
+        )
+        assertTrue(prompt.contains("마수 = Ma thú"))
     }
 }

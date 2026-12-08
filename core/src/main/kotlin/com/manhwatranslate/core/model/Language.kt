@@ -113,7 +113,7 @@ enum class TranslationProviderType(
         label = "LLM Truyện Tranh (GGUF)",
         requiresApiKey = false,
         hint = "Chạy mô hình AI mã nguồn mở chuyên Tiếng Việt (Sailor2 1B, SeaLLMs 1.5B, Qwen2.5) trực tiếp trên máy, " +
-            "dịch văn phong manhwa tự nhiên không cần mạng hay API.",
+            "đọc cả trang để giữ xưng hô, kiểm tra và dịch lại câu lỗi — không cần mạng hay API.",
         runsOnDevice = true,
     ),
     GOOGLE_FREE(

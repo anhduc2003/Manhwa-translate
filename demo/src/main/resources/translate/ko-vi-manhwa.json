@@ -1,0 +1,59 @@
+{
+  "suite": "manhwa-ko-vi",
+  "note": "Câu thoại Hàn lấy từ nhịp webtoon thường gặp; bản tham chiếu viết theo lối scanlation tiếng Việt (ngắn, đúng vai vế, không Hán-Việt nặng).",
+  "pages": [
+    {
+      "id": "school",
+      "genre": "đời thường · hai bạn học",
+      "lines": [
+        { "source": "야, 너 또 지각이지?", "reference": "Này, lại muộn nữa à?" },
+        { "source": "시끄러워. 어제 알람이 안 울렸단 말이야.", "reference": "Im đi. Hôm qua báo thức có kêu đâu." },
+        { "source": "핑계 대지 마. 선생님한테 들키면 끝장이야.", "reference": "Đừng viện cớ. Bị cô giáo bắt gặp là toi đấy." },
+        { "source": "알겠어, 알겠어. 빨리 가자.", "reference": "Rồi rồi, đi nhanh lên." }
+      ]
+    },
+    {
+      "id": "fight",
+      "genre": "hành động · hai kẻ thù",
+      "lines": [
+        { "source": "이 자식, 어디 한번 덤벼 봐.", "reference": "Thằng khốn, thử nhào vào xem nào." },
+        { "source": "네가 나한테 이길 수 있을 것 같아?", "reference": "Mày nghĩ mày thắng được tao à?" },
+        { "source": "그 검을 내려놓으면 살려 주마.", "reference": "Bỏ kiếm xuống, tao tha cho một mạng." },
+        { "source": "웃기지 마. 죽어도 안 내려놓아.", "reference": "Đừng có mơ. Chết cũng không bỏ." }
+      ]
+    },
+    {
+      "id": "confession",
+      "genre": "ngôn tình · tỏ tình",
+      "lines": [
+        { "source": "...너, 나한테 그런 말을 하는 거야?", "reference": "…Cậu nói với tôi những lời đó sao?" },
+        { "source": "미안해. 하지만 이게 진심이야.", "reference": "Xin lỗi. Nhưng tôi nói thật lòng." },
+        { "source": "나를 두고 어디로 가려고?", "reference": "Cậu định bỏ tôi mà đi đâu?" },
+        { "source": "돌아올게. 반드시.", "reference": "Tôi sẽ về. Nhất định." }
+      ]
+    },
+    {
+      "id": "dungeon",
+      "genre": "isekai · hầm ngục",
+      "lines": [
+        { "source": "이 던전, 뭔가 이상해.", "reference": "Hầm ngục này có gì đó lạ." },
+        { "source": "조용히 해. 뭔가 다가오고 있어.", "reference": "Suỵt. Có thứ gì đó đang tới." },
+        { "source": "설마... 저게 전설 속의 마수?", "reference": "Không lẽ… đó là ma thú trong truyền thuyết?" },
+        { "source": "도망쳐! 우리가 상대할 수 있는 존재가 아니야!", "reference": "Chạy đi! Đó không phải thứ chúng ta đối đầu được!" },
+        { "source": "젠장, 늦었어!", "reference": "Chết tiệt, muộn mất rồi!" },
+        { "source": "...너희, 여기서 뭐 하는 거냐?", "reference": "…Bọn ngươi, đang làm gì ở đây?" }
+      ]
+    },
+    {
+      "id": "senior",
+      "genre": "học đường · tiền bối và hậu bối",
+      "lines": [
+        { "source": "선배, 저... 할 말이 있어요.", "reference": "Tiền bối, em… có chuyện muốn nói." },
+        { "source": "왜 그래? 얼굴이 안 좋아 보여.", "reference": "Sao thế? Trông mặt không ổn lắm." },
+        { "source": "저, 사실... 선배를 좋아해요.", "reference": "Em… thật ra em thích tiền bối." },
+        { "source": "...미안, 나는 너를 그런 식으로 생각해 본 적이 없어.", "reference": "…Xin lỗi, anh chưa từng nghĩ về em theo cách đó." },
+        { "source": "괜찮아요. 그냥 말해 보고 싶었어요.", "reference": "Không sao đâu. Chỉ là em muốn nói ra thôi." }
+      ]
+    }
+  ]
+}

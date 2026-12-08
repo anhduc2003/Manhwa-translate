@@ -2,7 +2,8 @@ package com.manhwatranslate.translate
 
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
-import com.manhwatranslate.core.translate.TranslationProvider
+import com.manhwatranslate.core.translate.ContextualTranslationProvider
+import com.manhwatranslate.core.translate.TranslationContext
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -13,7 +14,7 @@ import kotlinx.coroutines.CancellationException
 class HybridNmtLlmProvider(
     private val onnxNmt: OnnxNmtTranslationProvider,
     private val localLlm: LocalLlmTranslationProvider?,
-) : TranslationProvider {
+) : ContextualTranslationProvider {
 
     override val id: String = onnxNmt.id
     override val displayName: String = if (localLlm?.isModelAvailable() == true) {
@@ -27,12 +28,19 @@ class HybridNmtLlmProvider(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
+    ): List<String> = translateWithContext(texts, sourceLanguage, target, TranslationContext())
+
+    override suspend fun translateWithContext(
+        texts: List<String>,
+        sourceLanguage: SourceScript,
+        target: TranslationLanguage,
+        context: TranslationContext,
     ): List<String> {
         val drafts = onnxNmt.translate(texts, sourceLanguage, target)
         val llm = localLlm ?: return drafts
         if (!llm.isModelAvailable()) return drafts
         return runCatching {
-            llm.rewriteDrafts(sources = texts, drafts = drafts, target = target)
+            llm.rewriteDrafts(sources = texts, drafts = drafts, target = target, context = context)
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             drafts

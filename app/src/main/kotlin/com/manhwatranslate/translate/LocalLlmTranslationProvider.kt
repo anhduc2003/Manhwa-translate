@@ -7,10 +7,19 @@ import com.manhwatranslate.core.edit.AiAssistantPlanParser
 import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
+import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.BatchFormatter
 import com.manhwatranslate.core.translate.ComicStyleLocalizer
 import com.manhwatranslate.core.translate.ComicTextNormalizer
+import com.manhwatranslate.core.translate.ContextualTranslationProvider
+import com.manhwatranslate.core.translate.DialogueIssueKind
+import com.manhwatranslate.core.translate.DialoguePolish
+import com.manhwatranslate.core.translate.DialogueQuality
+import com.manhwatranslate.core.translate.GlossarySheet
+import com.manhwatranslate.core.translate.GlossaryTerm
+import com.manhwatranslate.core.translate.LlmPrompt
+import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationFailure
 import com.manhwatranslate.core.translate.TranslationProvider
 import de.kherud.llama.InferenceParameters
@@ -43,7 +52,7 @@ class LocalLlmTranslationProvider(
     private val tuningProvider: () -> TranslationTuning = { TranslationTuning() },
     private val accelerationModeProvider: () -> AccelerationMode = { AccelerationMode.AUTO },
     private val gpuLayersProvider: () -> Int = { 99 },
-) : TranslationProvider, Closeable {
+) : ContextualTranslationProvider, Closeable {
 
     override val id: String = "local-llm"
     override val displayName: String = "LLM trên máy (GGUF CPU/GPU)"
@@ -276,32 +285,138 @@ class LocalLlmTranslationProvider(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
+    ): List<String> = translateWithContext(texts, sourceLanguage, target, TranslationContext())
+
+    /**
+     * The page context is the difference between "tôi/cậu" on one bubble and "tao/mày" on the
+     * next: a chunk of three lines cannot know who has been addressing whom for the rest of the
+     * page. The user's glossary is parsed once here so the prompt and the final pass apply the
+     * same terms.
+     */
+    override suspend fun translateWithContext(
+        texts: List<String>,
+        sourceLanguage: SourceScript,
+        target: TranslationLanguage,
+        pageContext: TranslationContext,
     ): List<String> {
         if (texts.isEmpty()) return emptyList()
         val tuning = tuningProvider()
+        val terms = GlossarySheet.parse(tuning.glossaryRules)
         return mutex.withLock {
             withContext(Dispatchers.Default) {
                 val model = getOrLoadModel(tuning)
                 val cleaned = texts.map(ComicTextNormalizer::normalize)
                 val rawOutputs = if (cleaned.size == 1) {
-                    listOf(translateSingle(model, cleaned.first(), target, tuning))
+                    listOf(translateSingle(model, cleaned.first(), target, tuning, pageContext))
                 } else {
                     val batchAttempt = runCatching {
-                        translateBatch(model, cleaned, target, tuning)
+                        translateBatch(model, cleaned, target, tuning, pageContext)
                     }.getOrNull()
-                    batchAttempt ?: cleaned.map { line -> translateSingle(model, line, target, tuning) }
+                    batchAttempt ?: cleaned.map { line -> translateSingle(model, line, target, tuning, pageContext) }
                 }
-                rawOutputs.mapIndexed { index, translated ->
-                    ComicStyleLocalizer.localize(
-                        translated = translated,
-                        source = texts[index],
-                        target = target,
-                        tuning = tuning,
-                        applyComicStyle = false,
-                    )
+                val polished = rawOutputs.mapIndexed { index, translated ->
+                    polishLine(texts[index], translated, target, tuning, terms)
                 }
+                // A batch that came back half-untranslated usually means the long page context
+                // confused a small model; one plain retry is cheaper than repairing line by line.
+                val settled = if (DialogueQuality.needsPageRetry(texts, polished, target)) {
+                    val plain = runCatching {
+                        translateBatch(model, cleaned, target, tuning, TranslationContext())
+                            .mapIndexed { index, translated ->
+                                polishLine(texts[index], translated, target, tuning, terms)
+                            }
+                    }.getOrNull()
+                    if (plain != null &&
+                        DialogueQuality.blockingCount(texts, plain, target) <
+                        DialogueQuality.blockingCount(texts, polished, target)
+                    ) {
+                        plain
+                    } else {
+                        polished
+                    }
+                } else {
+                    polished
+                }
+                repairBlockedLines(model, texts, settled, target, tuning, terms)
             }
         }
+    }
+
+    private fun polishLine(
+        source: String,
+        translated: String,
+        target: TranslationLanguage,
+        tuning: TranslationTuning,
+        terms: List<GlossaryTerm>,
+    ): String = DialoguePolish.polish(
+        source = source,
+        translated = ComicStyleLocalizer.localize(
+            translated = translated,
+            source = source,
+            target = target,
+            tuning = tuning,
+            applyComicStyle = false,
+            applyGlossary = false,
+        ),
+        target = target,
+        terms = terms,
+    )
+
+    /**
+     * One more generation for the bubbles a reader would immediately see are broken: Korean left
+     * in place, a phrase looped to the token limit, a sentence that grew into a paragraph. Only
+     * blocking defects are re-asked, and only a handful per batch, so a good page pays nothing.
+     */
+    private suspend fun repairBlockedLines(
+        model: LlamaModel,
+        sources: List<String>,
+        translated: List<String>,
+        target: TranslationLanguage,
+        tuning: TranslationTuning,
+        terms: List<GlossaryTerm>,
+    ): List<String> {
+        if (target != TranslationLanguage.VIETNAMESE) return translated
+        val budget = when (tuning.speedPreset) {
+            TranslationSpeedPreset.FAST -> 0
+            TranslationSpeedPreset.BALANCED -> 3
+            TranslationSpeedPreset.QUALITY -> 6
+        }
+        if (budget == 0) return translated
+        val output = translated.toMutableList()
+        var repaired = 0
+        for (index in sources.indices) {
+            if (repaired >= budget) break
+            val issues = DialogueQuality.inspect(sources[index], output[index], target)
+            if (DialogueQuality.blocking(issues).isEmpty()) continue
+            repaired++
+            val candidate = runCatching {
+                val raw = runGeneration(
+                    model = model,
+                    prompt = buildPrompt(
+                        model,
+                        LlmPrompt.system(target, tuning, compact = true),
+                        LlmPrompt.repairUser(sources[index], output[index], issues, target),
+                    ),
+                    maxPredict = (sources[index].length * (tuning.speedPreset.llmPredictMultiplier + 0.5f))
+                        .toInt()
+                        .coerceIn(32, 128),
+                    expectedBatchCount = 1,
+                    temperature = (tuning.llmTemperature * 0.5f).coerceIn(0f, 0.2f),
+                )
+                DialoguePolish.polish(
+                    source = sources[index],
+                    translated = DialoguePolish.firstDialogueBlock(raw),
+                    target = target,
+                    terms = terms,
+                )
+            }.getOrNull()
+            if (candidate.isNullOrBlank()) continue
+            // A model asked to fix a line sometimes answers with the complaint instead of the line.
+            val candidateIssues = DialogueQuality.blocking(DialogueQuality.inspect(sources[index], candidate, target))
+            if (candidateIssues.any { it.kind == DialogueIssueKind.MARKUP_LEAK }) continue
+            if (candidateIssues.size < DialogueQuality.blocking(issues).size) output[index] = candidate
+        }
+        return output
     }
 
     /**
@@ -312,6 +427,7 @@ class LocalLlmTranslationProvider(
         sources: List<String>,
         drafts: List<String>,
         target: TranslationLanguage,
+        context: TranslationContext = TranslationContext(),
     ): List<String> {
         if (sources.isEmpty() || sources.size != drafts.size) return drafts
         val tuning = tuningProvider()
@@ -327,12 +443,13 @@ class LocalLlmTranslationProvider(
                         "[[${i + 1}]] $cleanSrc => ${drafts[i]}"
                     }
                 }
+                val pageBlock = LlmPrompt.contextBlock(context, texts = emptyList())
                 val polished = if (pairedInputs.size == 1) {
                     val system = LlmPrompt.hybridPolishSystem(target, tuning)
                     val maxPredict = (drafts.first().length * tuning.speedPreset.llmPredictMultiplier).toInt().coerceIn(36, 128)
                     val raw = runGeneration(
                         model = model,
-                        prompt = buildPrompt(model, system, pairedInputs.first()),
+                        prompt = buildPrompt(model, system, pageBlock + pairedInputs.first()),
                         maxPredict = maxPredict,
                         expectedBatchCount = 1,
                         temperature = safeTemp,
@@ -341,7 +458,7 @@ class LocalLlmTranslationProvider(
                 } else {
                     val batchAttempt = runCatching {
                         val system = LlmPrompt.hybridPolishSystem(target, tuning)
-                        val user = pairedInputs.joinToString("\n")
+                        val user = pageBlock + pairedInputs.joinToString("\n")
                         val charBudget = drafts.sumOf { it.length }
                         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + drafts.size * 20).toInt().coerceIn(64, 240)
                         val raw = runGeneration(
@@ -363,7 +480,7 @@ class LocalLlmTranslationProvider(
                         val maxPredict = (drafts[i].length * tuning.speedPreset.llmPredictMultiplier).toInt().coerceIn(36, 128)
                         val raw = runGeneration(
                             model = model,
-                            prompt = buildPrompt(model, system, singlePrompt),
+                            prompt = buildPrompt(model, system, pageBlock + singlePrompt),
                             maxPredict = maxPredict,
                             expectedBatchCount = 1,
                             temperature = safeTemp,
@@ -389,9 +506,10 @@ class LocalLlmTranslationProvider(
         texts: List<String>,
         target: TranslationLanguage,
         tuning: TranslationTuning,
+        pageContext: TranslationContext,
     ): List<String> {
         val system = LlmPrompt.system(target, tuning, compact = true)
-        val user = LlmPrompt.user(texts)
+        val user = LlmPrompt.user(texts, pageContext)
         val charBudget = texts.sumOf { it.length }
         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + texts.size * 24).toInt().coerceIn(64, 240)
         val raw = runGeneration(
@@ -412,14 +530,16 @@ class LocalLlmTranslationProvider(
         text: String,
         target: TranslationLanguage,
         tuning: TranslationTuning,
+        pageContext: TranslationContext,
     ): String {
         val cleanInput = text.trim()
         if (cleanInput.isEmpty()) return text
         val system = LlmPrompt.system(target, tuning, compact = true)
+        val user = LlmPrompt.user(listOf(cleanInput), pageContext)
         val maxPredict = (cleanInput.length * (tuning.speedPreset.llmPredictMultiplier + 0.5f)).toInt().coerceIn(32, 128)
         val raw = runGeneration(
             model = model,
-            prompt = buildPrompt(model, system, cleanInput),
+            prompt = buildPrompt(model, system, user),
             maxPredict = maxPredict,
             expectedBatchCount = 1,
             temperature = tuning.llmTemperature,

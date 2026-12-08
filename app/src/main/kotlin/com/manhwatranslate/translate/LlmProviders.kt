@@ -5,6 +5,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.translate.ComicStyleLocalizer
 import com.manhwatranslate.core.translate.ContextualTranslationProvider
+import com.manhwatranslate.core.translate.LlmPrompt
 import com.manhwatranslate.core.translate.TranslationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
