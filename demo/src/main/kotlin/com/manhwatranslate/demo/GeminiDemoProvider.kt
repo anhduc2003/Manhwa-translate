@@ -35,9 +35,10 @@ class GeminiDemoProvider(
         target: TranslationLanguage,
         context: TranslationContext,
     ): List<String> {
-        if (apiKey.isBlank()) throw TranslationFailure("Chưa có GEMINI_API_KEY", transient = false)
+        val key = apiKey.trim()
+        if (key.isBlank()) throw TranslationFailure("Chưa có GEMINI_API_KEY", transient = false)
         val endpoint =
-            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$key"
         val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
         val payload = buildJsonObject {
             put(

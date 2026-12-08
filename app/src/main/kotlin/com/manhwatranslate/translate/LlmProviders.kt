@@ -109,9 +109,12 @@ class GeminiTranslationProvider(
         target: TranslationLanguage,
         context: TranslationContext,
     ): List<String> {
-        if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
+        // A key pasted from the AI Studio page often carries a trailing newline, and a newline in
+        // a URL makes the whole call fail as a broken request rather than a bad key.
+        val key = apiKey.trim()
+        if (key.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
-            "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$key"
         val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
         val payload = buildJsonObject {
             put("contents", buildJsonArray {
