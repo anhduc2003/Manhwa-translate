@@ -73,7 +73,7 @@ Model GGUF trên máy không có người biên tập phía sau, nên app tự l
 
 | Lớp | Việc nó làm |
 | --- | --- |
-| Ngữ cảnh trang | Mỗi nhóm thoại vẫn nhận toàn bộ lời thoại của trang theo thứ tự, nên xưng hô và vai vế không đổi giữa các bong bóng. |
+| Ngữ cảnh trang | Mỗi nhóm thoại vẫn nhận lời thoại của trang theo thứ tự (tối đa 24–60 câu tuỳ chế độ), nên xưng hô và vai vế không đổi giữa các bong bóng. |
 | Thuật ngữ | Bảng thuật ngữ của người dùng được đưa vào prompt và áp lại lên câu đã dịch, khớp cả từ, ưu tiên mục dài nhất. |
 | Cổng chất lượng | Soi từng câu với bản gốc: còn chữ Hàn/Nhật/Trung, trả lại nguyên văn, dài bất thường, lặp cụm, mất dấu `?`/`!`. |
 | Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi (tối đa 3–6 câu mỗi trang); nếu cả nhóm hỏng vì ngữ cảnh quá dài, nhóm được dịch lại bằng prompt gọn. Chế độ Nhanh bỏ qua bước sửa để giữ tốc độ. |

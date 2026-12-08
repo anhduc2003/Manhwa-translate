@@ -19,6 +19,7 @@ import com.manhwatranslate.core.translate.DialogueQuality
 import com.manhwatranslate.core.translate.GlossarySheet
 import com.manhwatranslate.core.translate.GlossaryTerm
 import com.manhwatranslate.core.translate.LlmPrompt
+import com.manhwatranslate.core.translate.RepairBudget
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationFailure
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -65,6 +66,7 @@ class LocalLlmTranslationProvider(
     )
 
     private val mutex = Mutex()
+    private val repairBudget = RepairBudget()
     private var loadedModel: LlamaModel? = null
     private var loadedKey: LoadedKey? = null
     @Volatile
@@ -312,7 +314,14 @@ class LocalLlmTranslationProvider(
                     val batchAttempt = runCatching {
                         translateBatch(model, cleaned, target, tuning, pageContext)
                     }.getOrNull()
-                    batchAttempt ?: cleaned.map { line -> translateSingle(model, line, target, tuning, pageContext) }
+                    batchAttempt ?: cleaned.map { line ->
+                        runCatching { translateSingle(model, line, target, tuning, pageContext) }
+                            .getOrElse { error ->
+                                if (error is CancellationException) throw error
+                                // An oversized context must not be the reason a bubble stays foreign.
+                                translateSingle(model, line, target, tuning, TranslationContext())
+                            }
+                    }
                 }
                 val polished = rawOutputs.mapIndexed { index, translated ->
                     polishLine(texts[index], translated, target, tuning, terms)
@@ -337,9 +346,25 @@ class LocalLlmTranslationProvider(
                 } else {
                     polished
                 }
-                repairBlockedLines(model, texts, settled, target, tuning, terms)
+                repairBlockedLines(model, texts, settled, target, tuning, terms, pageContext)
             }
         }
+    }
+
+    /**
+     * The page context is read-only for the model, but it still costs tokens: a 120-line page on a
+     * 1024-token window would crowd out the three lines actually being translated.
+     */
+    private fun contextLineLimit(preset: TranslationSpeedPreset): Int = when (preset) {
+        TranslationSpeedPreset.FAST -> 24
+        TranslationSpeedPreset.BALANCED -> 40
+        TranslationSpeedPreset.QUALITY -> 60
+    }
+
+    private fun contextCharLimit(preset: TranslationSpeedPreset): Int = when (preset) {
+        TranslationSpeedPreset.FAST -> 1_200
+        TranslationSpeedPreset.BALANCED -> 2_000
+        TranslationSpeedPreset.QUALITY -> 3_000
     }
 
     private fun polishLine(
@@ -374,6 +399,7 @@ class LocalLlmTranslationProvider(
         target: TranslationLanguage,
         tuning: TranslationTuning,
         terms: List<GlossaryTerm>,
+        pageContext: TranslationContext,
     ): List<String> {
         if (target != TranslationLanguage.VIETNAMESE) return translated
         val budget = when (tuning.speedPreset) {
@@ -382,10 +408,14 @@ class LocalLlmTranslationProvider(
             TranslationSpeedPreset.QUALITY -> 6
         }
         if (budget == 0) return translated
+        // The service hands one page over in batches of three, so the budget has to survive the
+        // batch boundaries or a 30-line page quietly pays 30 generations instead of three.
+        val remaining = repairBudget.remaining(pageContext, budget)
+        if (remaining == 0) return translated
         val output = translated.toMutableList()
         var repaired = 0
         for (index in sources.indices) {
-            if (repaired >= budget) break
+            if (repaired >= remaining) break
             val issues = DialogueQuality.inspect(sources[index], output[index], target)
             if (DialogueQuality.blocking(issues).isEmpty()) continue
             repaired++
@@ -416,6 +446,7 @@ class LocalLlmTranslationProvider(
             if (candidateIssues.any { it.kind == DialogueIssueKind.MARKUP_LEAK }) continue
             if (candidateIssues.size < DialogueQuality.blocking(issues).size) output[index] = candidate
         }
+        repairBudget.record(pageContext, repaired)
         return output
     }
 
@@ -443,7 +474,12 @@ class LocalLlmTranslationProvider(
                         "[[${i + 1}]] $cleanSrc => ${drafts[i]}"
                     }
                 }
-                val pageBlock = LlmPrompt.contextBlock(context, texts = emptyList())
+                val pageBlock = LlmPrompt.contextBlock(
+                    context,
+                    texts = emptyList(),
+                    maxLines = contextLineLimit(tuning.speedPreset),
+                    maxChars = contextCharLimit(tuning.speedPreset),
+                )
                 val polished = if (pairedInputs.size == 1) {
                     val system = LlmPrompt.hybridPolishSystem(target, tuning)
                     val maxPredict = (drafts.first().length * tuning.speedPreset.llmPredictMultiplier).toInt().coerceIn(36, 128)
@@ -509,7 +545,7 @@ class LocalLlmTranslationProvider(
         pageContext: TranslationContext,
     ): List<String> {
         val system = LlmPrompt.system(target, tuning, compact = true)
-        val user = LlmPrompt.user(texts, pageContext)
+        val user = LlmPrompt.user(texts, pageContext, contextLineLimit(tuning.speedPreset), contextCharLimit(tuning.speedPreset))
         val charBudget = texts.sumOf { it.length }
         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + texts.size * 24).toInt().coerceIn(64, 240)
         val raw = runGeneration(
@@ -535,7 +571,12 @@ class LocalLlmTranslationProvider(
         val cleanInput = text.trim()
         if (cleanInput.isEmpty()) return text
         val system = LlmPrompt.system(target, tuning, compact = true)
-        val user = LlmPrompt.user(listOf(cleanInput), pageContext)
+        val user = LlmPrompt.user(
+            listOf(cleanInput),
+            pageContext,
+            contextLineLimit(tuning.speedPreset),
+            contextCharLimit(tuning.speedPreset),
+        )
         val maxPredict = (cleanInput.length * (tuning.speedPreset.llmPredictMultiplier + 0.5f)).toInt().coerceIn(32, 128)
         val raw = runGeneration(
             model = model,

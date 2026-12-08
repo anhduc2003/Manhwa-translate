@@ -65,6 +65,12 @@ class DialoguePolishTest {
     }
 
     @Test
+    fun `a reasoning block never leaves its opening tag in the bubble`() {
+        assertEquals("Gì cơ?", DialoguePolish.firstDialogueBlock("<think>so sánh hai cách dịch</think>\nGì cơ?"))
+        assertEquals("Gì cơ?", polish("뭐?", "<think>so sánh hai cách dịch</think>\nGì cơ?"))
+    }
+
+    @Test
     fun `the first complete answer is the one used`() {
         val raw = "Here is the translation:\n\nCậu đang làm gì đấy?\n\nCậu đang làm gì đấy?"
         assertEquals("Cậu đang làm gì đấy?", DialoguePolish.firstDialogueBlock(raw))

@@ -107,6 +107,31 @@ class LlmPromptHelpersTest {
     }
 
     @Test
+    fun `the page context can be capped for a small on-device window`() {
+        val lines = (1..40).map { "line $it" }
+        val block = LlmPrompt.contextBlock(
+            TranslationContext(sourceLines = lines),
+            texts = emptyList(),
+            maxLines = 5,
+        )
+        assertTrue(block.contains("5. line 5"))
+        assertFalse(block.contains("6. line 6"))
+    }
+
+    @Test
+    fun `the context also stops at a character budget`() {
+        val lines = listOf("a".repeat(80), "b".repeat(80), "c".repeat(80))
+        val block = LlmPrompt.contextBlock(
+            TranslationContext(sourceLines = lines),
+            texts = emptyList(),
+            maxLines = 10,
+            maxChars = 100,
+        )
+        assertTrue(block.contains("1. ${"a".repeat(80)}"))
+        assertFalse(block.contains("2. "))
+    }
+
+    @Test
     fun `a user glossary reaches the prompt`() {
         val prompt = LlmPrompt.system(
             TranslationLanguage.VIETNAMESE,

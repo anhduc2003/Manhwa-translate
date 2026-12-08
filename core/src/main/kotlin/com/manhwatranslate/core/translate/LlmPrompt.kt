@@ -7,6 +7,10 @@ import com.manhwatranslate.core.model.TranslationTuning
 /** Shared instruction builder & response parser across local GGUF and cloud LLM translators. */
 object LlmPrompt {
 
+    /** A whole page for a cloud model; on-device ceilings are lower and the provider caps them. */
+    const val DEFAULT_CONTEXT_LINES = 120
+    const val DEFAULT_CONTEXT_CHARS = 6000
+
     fun system(
         target: TranslationLanguage,
         tuning: TranslationTuning = TranslationTuning(),
@@ -148,8 +152,13 @@ object LlmPrompt {
      * that the same two people have been addressing each other as "tôi/cậu" for the previous
      * three bubbles, so every batch carries the whole page as read-only context.
      */
-    fun user(texts: List<String>, context: TranslationContext? = null): String = buildString {
-        val block = contextBlock(context, texts)
+    fun user(
+        texts: List<String>,
+        context: TranslationContext? = null,
+        maxContextLines: Int = DEFAULT_CONTEXT_LINES,
+        maxContextChars: Int = DEFAULT_CONTEXT_CHARS,
+    ): String = buildString {
+        val block = contextBlock(context, texts, maxContextLines, maxContextChars)
         if (block.isNotEmpty()) append(block).append('\n')
         append("CÁC DÒNG CẦN DỊCH (giữ nguyên [[n]], chỉ xuất phần này):\n")
         append(BatchFormatter.format(texts))
@@ -160,7 +169,12 @@ object LlmPrompt {
      * chapter, and the whole page's dialogue in order. Read-only for the generator; a hybrid pass
      * that rewrites its own numbered input can prepend the same block.
      */
-    fun contextBlock(context: TranslationContext?, texts: List<String> = emptyList()): String = buildString {
+    fun contextBlock(
+        context: TranslationContext?,
+        texts: List<String> = emptyList(),
+        maxLines: Int = DEFAULT_CONTEXT_LINES,
+        maxChars: Int = DEFAULT_CONTEXT_CHARS,
+    ): String = buildString {
         val page = buildString {
             if (context != null && context.pageIndex > 0) {
                 append("Trang ").append(context.pageIndex)
@@ -180,7 +194,7 @@ object LlmPrompt {
         val allLines = context?.sourceLines.orEmpty()
             .map { it.replace('\n', ' ').trim() }
             .filter { it.isNotEmpty() }
-            .take(120)
+            .budgeted(maxLines.coerceAtLeast(0), maxChars.coerceAtLeast(0))
         if (allLines.isNotEmpty() && allLines != texts) {
             append("BỐI CẢNH TRANG (toàn bộ thoại theo thứ tự, chỉ để hiểu ai nói với ai — KHÔNG dịch phần này):\n")
             allLines.forEachIndexed { index, line ->
@@ -189,6 +203,20 @@ object LlmPrompt {
         } else if (allLines.size > 1) {
             append("Danh sách dưới đây là toàn bộ thoại của trang; hãy đọc hết để giữ đúng quan hệ và xưng hô trước khi dịch.\n")
         }
+    }
+
+    /** Keeps the page's opening dialogue: the part that names the speakers and sets the scene. */
+    private fun List<String>.budgeted(maxLines: Int, maxChars: Int): List<String> {
+        if (isEmpty()) return this
+        val kept = ArrayList<String>(size)
+        var chars = 0
+        for (line in this) {
+            if (kept.size >= maxLines) break
+            if (kept.isNotEmpty() && chars + line.length > maxChars) break
+            kept += line
+            chars += line.length
+        }
+        return kept
     }
 
     fun parse(raw: String, expected: Int): List<String> {

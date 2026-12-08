@@ -12,7 +12,7 @@ import com.manhwatranslate.core.model.TranslationLanguage
  */
 object DialoguePolish {
 
-    private val THINK_BLOCK = Regex("""(?is)think>.*?</think>""")
+    private val THINK_BLOCK = Regex("""(?is)<think>.*?</think>""")
     private val LEADING_MARKER = Regex("""^\s*\[\[\d+]]\s*""")
     private val ESCAPED_MARKER = Regex("""^\s*\\?\[\d+\\?]\s*""")
     private val LEADING_NUMBER = Regex("""^\s*\d{1,3}[.)]\s+""")
