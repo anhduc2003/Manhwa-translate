@@ -7,6 +7,7 @@ enum class DialogueIssueKind(val label: String) {
     EMPTY("bỏ trống"),
     MARKUP_LEAK("lẫn ký hiệu hoặc lời dẫn"),
     UNTRANSLATED_SCRIPT("còn chữ gốc"),
+    UNTRANSLATED_WORD("còn chữ tiếng Anh"),
     SOURCE_ECHO("trả lại nguyên văn"),
     LENGTH_BLOWUP("dài bất thường so với câu gốc"),
     REPETITION("lặp cụm từ"),
@@ -39,6 +40,13 @@ object DialogueQuality {
         .filter { it != DialogueIssueKind.EMPTY }
         .map { Regex(Regex.escape(it.label), RegexOption.IGNORE_CASE) }
     private val REPEATED_WORD = Regex("""(?i)\b(\p{L}{2,})\b(?:\s+\1){3,}""")
+    private val ASCII_WORD = Regex("[A-Za-z]{3,}")
+
+    // Words Vietnamese readers already treat as their own; leaving one is not a defect.
+    private val LATIN_LOANWORDS = setOf(
+        "tv", "mv", "idol", "fan", "camera", "video", "app", "web", "shop", "selfie",
+        "boss", "couple", "show", "game", "live", "gym", "club", "taxi", "okay",
+    )
 
     fun inspect(
         source: String,
@@ -67,6 +75,9 @@ object DialogueQuality {
                 issues += DialogueIssue(DialogueIssueKind.UNTRANSLATED_SCRIPT, "$residual ký tự")
             }
         }
+        if (target == TranslationLanguage.VIETNAMESE && latinLeftovers(source, text) > 0) {
+            issues += DialogueIssue(DialogueIssueKind.UNTRANSLATED_WORD, "từ tiếng Anh")
+        }
         if (isEcho(source, text)) {
             issues += DialogueIssue(DialogueIssueKind.SOURCE_ECHO)
         }
@@ -90,6 +101,7 @@ object DialogueQuality {
         DialogueIssueKind.EMPTY,
         DialogueIssueKind.MARKUP_LEAK,
         DialogueIssueKind.UNTRANSLATED_SCRIPT,
+        DialogueIssueKind.UNTRANSLATED_WORD,
         DialogueIssueKind.SOURCE_ECHO,
         DialogueIssueKind.LENGTH_BLOWUP,
         DialogueIssueKind.REPETITION,
@@ -155,6 +167,28 @@ object DialogueQuality {
         residual += KANA.findAll(text).count()
         residual += HAN.findAll(text).count()
         return residual
+    }
+
+    /**
+     * English words a Latin-script source still leaves in the line. A model that stalls on a word
+     * keeps it as typed ("Feels như thế nào?", "co bó tight quá"), which reads as an unfinished
+     * bubble; a word the source capitalises is treated as a kept name and left alone.
+     */
+    private fun latinLeftovers(source: String, text: String): Int {
+        val letters = source.count(Char::isLetter)
+        if (letters == 0) return 0
+        val asciiLetters = source.count { it in 'A'..'Z' || it in 'a'..'z' }
+        if (asciiLetters * 2 < letters) return 0
+        if (text.trim().equals(source.trim(), ignoreCase = true)) return 0
+        val sourceWords = ASCII_WORD.findAll(source)
+            .associateBy { it.value.lowercase() }
+        if (sourceWords.isEmpty()) return 0
+        val mixedCase = source.any { it in 'a'..'z' }
+        return ASCII_WORD.findAll(text).count { match ->
+            val word = match.value.lowercase()
+            val inSource = sourceWords[word] ?: return@count false
+            word !in LATIN_LOANWORDS && !(mixedCase && inSource.value.first().isUpperCase())
+        }
     }
 
     private fun hasRunawayRepeat(text: String): Boolean {

@@ -89,6 +89,47 @@ class DialogueQualityTest {
     }
 
     @Test
+    fun `an English word left in a Vietnamese line is blocking`() {
+        val issues = DialogueQuality.inspect(
+            "IT FEELS COMPLETELY DIFFERENT...",
+            "Feels hoàn toàn khác…",
+            target,
+        )
+        assertTrue(issues.any { it.kind == DialogueIssueKind.UNTRANSLATED_WORD })
+        assertTrue(DialogueQuality.blocking(issues).isNotEmpty())
+    }
+
+    @Test
+    fun `a name the English source capitalises is not an English leftover`() {
+        val issues = DialogueQuality.inspect(
+            "Rose, hand me the sword.",
+            "Rose, đưa thanh kiếm cho tôi.",
+            target,
+        )
+        assertFalse(issues.any { it.kind == DialogueIssueKind.UNTRANSLATED_WORD })
+    }
+
+    @Test
+    fun `a loanword Vietnamese already uses is not an English leftover`() {
+        val issues = DialogueQuality.inspect(
+            "Turn on the TV, the show is starting.",
+            "Bật TV lên, show sắp bắt đầu rồi.",
+            target,
+        )
+        assertFalse(issues.any { it.kind == DialogueIssueKind.UNTRANSLATED_WORD })
+    }
+
+    @Test
+    fun `a Korean source is not checked for English leftovers`() {
+        val issues = DialogueQuality.inspect(
+            "루피, 이리 와.",
+            "Luffy, lại đây.",
+            target,
+        )
+        assertFalse(issues.any { it.kind == DialogueIssueKind.UNTRANSLATED_WORD })
+    }
+
+    @Test
     fun `blank translations are blocking`() {
         val issues = DialogueQuality.inspect("안녕.", "   ", target)
         assertEquals(listOf(DialogueIssueKind.EMPTY), issues.map { it.kind })
