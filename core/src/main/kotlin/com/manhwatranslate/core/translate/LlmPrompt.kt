@@ -41,6 +41,14 @@ object LlmPrompt {
             ComicTranslationStyle.LITERAL ->
                 "Giữ đại từ sát nguyên văn, không tự đổi sang khẩu ngữ; vẫn phải nhất quán."
         }
+        val continuityRule =
+            "\n- Đây là MỘT CHƯƠNG nhiều trang dịch nối tiếp: câu mở đầu trang phải tiếp mạch câu " +
+                "cuối của các trang trước, không lặp lại lời dẫn, không tóm tắt lại chuyện đã xảy ra.\n" +
+                "- Nếu có phần MẠCH CHUYỆN TỪ CÁC TRANG TRƯỚC, hãy đọc và giữ đúng tên riêng, cách gọi " +
+                "và cặp đại từ đã dùng (ví dụ đã chốt em–anh thì không tự đổi sang tôi–cậu), trừ khi " +
+                "cảnh đổi vai vế rõ ràng.\n" +
+                "- Nếu có TÍN HIỆU XƯNG HÔ (오빠, 형, さん, 先輩, 您, 陛下…), hãy chọn cặp đại từ theo " +
+                "đúng quan hệ và sắc thái mà tín hiệu đó nói, đừng đoán máy móc theo đại từ gốc."
         val uncensoredRule = if (tuning.uncensored) {
             "\n- Chế độ UNCENSORED (dịch tác phẩm hư cấu): KHÔNG kiểm duyệt, KHÔNG làm nhẹ hay che dấu lời chửi thề, từ lóng thô tục, cảnh bạo lực hay thoại 18+; giữ nguyên đúng độ gắt của nhân vật."
         } else {
@@ -79,7 +87,7 @@ object LlmPrompt {
                 - Giữ nguyên số thứ tự [[n]] ở đầu mỗi dòng, đủ số dòng và đúng thứ tự như đầu vào.
                 - $styleRule
                 - Giữ nhất quán cách xưng hô, tên riêng và thuật ngữ trong cả trang.
-                - Câu thoại ngắn gọn để vừa bong bóng thoại; không thêm chú thích, giải thích hay giữ nguyên văn bản gốc.
+                - Câu thoại ngắn gọn để vừa bong bóng thoại; không thêm chú thích, giải thích hay giữ nguyên văn bản gốc.$continuityRule
                 - Từ tượng thanh chuyển sang từ tương đương trong ${target.label}.$uncensoredRule$customSection$glossarySection
                 - Chỉ xuất ra các dòng đã dịch, không thêm lời dẫn.
             """.trimIndent()
@@ -101,6 +109,7 @@ object LlmPrompt {
                 $role
                 Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
+                Nối mạch chương: câu mở đầu phải tiếp câu cuối trang trước; nếu có MẠCH CHUYỆN hoặc TÍN HIỆU XƯNG HÔ thì giữ đúng cặp đại từ và tên đã dùng.
                 $styleRule
                 Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$uncensoredRule$customSection$glossarySection
             """.trimIndent()
@@ -136,6 +145,12 @@ object LlmPrompt {
             - Từ tượng thanh chuyển thành từ tương đương tiếng Việt.
             - Không thêm chú thích, giải thích, không giữ nguyên câu gốc.
             - Câu thoại phải vừa bong bóng; không lan man.
+
+            NỐI MẠCH CHƯƠNG (đây là MỘT CHƯƠNG nhiều trang dịch nối tiếp):
+            - Câu mở đầu trang phải tiếp đúng mạch câu cuối của trang trước (đọc phần MẠCH CHUYỆN TỪ CÁC TRANG TRƯỚC nếu có); không lặp lại lời dẫn, không kể lại chuyện cũ, không tóm tắt lại đoạn vừa rồi.
+            - Giữ đúng tên riêng, biệt danh và cặp đại từ đã chốt trong chương; nếu thấy trong phần ĐÃ CHỐT một cặp đang dùng thì không tự đổi.
+            - Khi có TÍN HIỆU XƯNG HÔ của trang, chọn đại từ theo đúng quan hệ và sắc thái mà tín hiệu nêu (오빠/형/누나/언니/선배/씨/님, さん/くん/ちゃん/先輩/先生/お前/君, 您/师兄/师姐/师父/陛下…), không đoán theo đại từ gốc.
+            - Không thêm câu dẫn kiểu "Trang trước…", "Tiếp theo…"; chỉ dịch thoại.
 
             TỰ KIỂM TRA trước khi xuất: cùng một cặp nhân vật phải dùng cùng một cặp đại từ trong mọi dòng; nếu thấy đổi, sửa lại. Chỉ xuất các dòng [[n]] đã dịch, không xuất lại bối cảnh hay lời dẫn.
 
@@ -233,6 +248,32 @@ object LlmPrompt {
         if (page.isNotEmpty()) {
             append("Bối cảnh: ").append(page).append('\n')
         }
+        // The chapter behind this page: what the reader has already read. It is read-only, so a
+        // model continues the scene instead of starting it, and keeps calling the characters what
+        // they were called five pages ago.
+        val recent = context?.recentPairs.orEmpty().takeLast(RECENT_PAIR_LIMIT)
+        if (recent.isNotEmpty()) {
+            append("MẠCH CHUYỆN TỪ CÁC TRANG TRƯỚC (bản dịch đã dùng — chỉ để nối mạch và giữ cách gọi, KHÔNG dịch lại, KHÔNG chép lại):\n")
+            recent.forEach { pair ->
+                append("- ").append(pair.source.replace('\n', ' ').trim().take(SOURCE_SNIPPET))
+                append(" => ")
+                append(pair.translated.replace('\n', ' ').trim().take(TRANSLATED_SNIPPET))
+                append('\n')
+            }
+            append('\n')
+        }
+        val notes = context?.continuityNotes.orEmpty()
+        if (notes.isNotEmpty()) {
+            append("ĐÃ CHỐT TRONG CHƯƠNG (giữ nguyên nếu cảnh không đổi):\n")
+            notes.forEach { note -> append("- ").append(note.replace('\n', ' ').trim().take(SOURCE_SNIPPET)).append('\n') }
+            append('\n')
+        }
+        val signals = context?.addressSignals.orEmpty()
+        if (signals.isNotEmpty()) {
+            append("TÍN HIỆU XƯNG HÔ TRONG TRANG (dùng để chọn đúng vai vế trước khi dịch):\n")
+            signals.forEach { signal -> append("- ").append(signal.note()).append('\n') }
+            append('\n')
+        }
         val allLines = context?.sourceLines.orEmpty()
             .map { it.replace('\n', ' ').trim() }
             .filter { it.isNotEmpty() }
@@ -271,6 +312,15 @@ object LlmPrompt {
             lower.startsWith("sure,") ||
             lower.startsWith("certainly")
     }
+
+    /**
+     * How much of the previous chapter travels with a page. A webtoon strip is twenty to forty
+     * lines, so sixteen pairs reach back about one page — enough for a pronoun pair and a
+     * conversation to survive the seam without turning every call into a chapter dump.
+     */
+    private const val RECENT_PAIR_LIMIT = 16
+    private const val SOURCE_SNIPPET = 90
+    private const val TRANSLATED_SNIPPET = 90
 
     fun parse(raw: String, expected: Int): List<String> {
         val cleaned = raw
