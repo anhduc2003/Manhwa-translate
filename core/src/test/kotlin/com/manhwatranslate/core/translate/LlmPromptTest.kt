@@ -233,4 +233,53 @@ class LlmPromptHelpersTest {
         val prompt = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning(), compact = true)
         assertTrue(prompt.contains("Nối mạch chương"))
     }
+
+    @Test
+    fun `the on-device prompt is short, names the line count and shows no example to echo`() {
+        val prompt = LlmPrompt.localSystem(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            lineCount = 7,
+            source = SourceScript.KOREAN,
+        )
+        assertTrue(prompt.contains("Dịch 7 dòng"))
+        assertTrue(prompt.contains("[[1]]"))
+        assertTrue(prompt.contains("không ngoặc kép"))
+        // A 1.5B model copies any example dialogue it is shown; the measured prompt carries none.
+        assertFalse(prompt.contains("오빠"), prompt)
+        assertFalse(prompt.contains("=>"), prompt)
+        assertFalse(prompt.contains("Ví dụ"), prompt)
+        assertTrue(prompt.length < 700, "the local prompt must fit a phone context, was ${prompt.length} chars")
+    }
+
+    @Test
+    fun `the on-device prompt still carries the glossary and the uncensored rule`() {
+        val prompt = LlmPrompt.localSystem(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(uncensored = true, glossaryRules = "마수 = Ma thú"),
+            lineCount = 2,
+        )
+        assertTrue(prompt.contains("Ma thú"))
+        assertTrue(prompt.contains("18+"))
+    }
+
+    @Test
+    fun `the on-device user turn pins the settled pair and nothing else`() {
+        val user = LlmPrompt.localUser(
+            texts = listOf("오빠, 가지 마"),
+            context = TranslationContext(
+                settledPronounPair = "em–anh",
+                addressSignals = listOf(
+                    AddressSignal("오빠", "nữ gọi nam lớn tuổi hơn", "em–anh", SourceScript.KOREAN),
+                    AddressSignal("선배", "tiền bối", "tôi–anh/chị (tiền bối)", SourceScript.KOREAN),
+                ),
+                recentPairs = listOf(TranslationPair("이전 대사", "Lời thoại trước")),
+            ),
+        )
+        assertTrue(user.contains("Xưng hô: đã dùng em–anh"))
+        assertTrue(user.contains("[[1]] 오빠, 가지 마"))
+        assertFalse(user.contains("Lời thoại trước"), "previous dialogue makes a small model copy it")
+        assertFalse(user.contains("=>"), user)
+        assertEquals(1, user.lines().count { it.startsWith("Xưng hô:") })
+    }
 }

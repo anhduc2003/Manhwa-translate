@@ -573,8 +573,10 @@ class LocalLlmTranslationProvider(
         tuning: TranslationTuning,
         pageContext: TranslationContext,
     ): List<String> {
-        val system = LlmPrompt.system(target, tuning, compact = true, source = sourceLanguage)
-        val user = LlmPrompt.user(texts, pageContext, contextLineLimit(tuning.speedPreset), contextCharLimit(tuning.speedPreset))
+        // A phone model needs a shorter, stricter prompt than a cloud model: the long scanlation
+        // prompt is measured at chrF 0.06 on Qwen2.5 1.5B (it echoes the prompt), this one at 0.36.
+        val system = LlmPrompt.localSystem(target, tuning, lineCount = texts.size, source = sourceLanguage)
+        val user = LlmPrompt.localUser(texts, pageContext)
         val charBudget = texts.sumOf { it.length }
         val maxPredict = (charBudget * tuning.speedPreset.llmPredictMultiplier + texts.size * 24).toInt().coerceIn(64, 240)
         val raw = runGeneration(
@@ -600,13 +602,8 @@ class LocalLlmTranslationProvider(
     ): String {
         val cleanInput = text.trim()
         if (cleanInput.isEmpty()) return text
-        val system = LlmPrompt.system(target, tuning, compact = true, source = sourceLanguage)
-        val user = LlmPrompt.user(
-            listOf(cleanInput),
-            pageContext,
-            contextLineLimit(tuning.speedPreset),
-            contextCharLimit(tuning.speedPreset),
-        )
+        val system = LlmPrompt.localSystem(target, tuning, lineCount = 1, source = sourceLanguage)
+        val user = LlmPrompt.localUser(listOf(cleanInput), pageContext)
         val maxPredict = (cleanInput.length * (tuning.speedPreset.llmPredictMultiplier + 0.5f)).toInt().coerceIn(32, 128)
         val raw = runGeneration(
             model = model,

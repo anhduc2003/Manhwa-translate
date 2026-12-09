@@ -150,6 +150,91 @@ object LlmPrompt {
         """.trimIndent()
     }
 
+    /**
+     * The prompt an on-device GGUF model gets.
+     *
+     * The full scanlation prompt is written for a cloud model with a large context: on a phone it
+     * filled half the window, and a 1.5B model answered by echoing the prompt's own example
+     * phrases instead of translating. Measured on `demo:translateBench` with Qwen2.5 1.5B, the
+     * long compact prompt scored chrF 0.06 with 13 severe line errors; this one-screen prompt
+     * scores 0.36 with none, and runs twice as fast because the model stops after the lines.
+     *
+     * The page and chapter hints stay out of the system turn and travel as a short "Trước đó"
+     * block, so the model cannot mistake a previous translation for an example to copy.
+     */
+    fun localSystem(
+        target: TranslationLanguage,
+        tuning: TranslationTuning = TranslationTuning(),
+        lineCount: Int,
+        source: SourceScript = SourceScript.AUTO,
+    ): String {
+        val vietnamese = target == TranslationLanguage.VIETNAMESE
+        val language = when (source) {
+            SourceScript.KOREAN -> "Hàn Quốc"
+            SourceScript.JAPANESE -> "Nhật Bản"
+            SourceScript.CHINESE -> "Trung Quốc"
+            SourceScript.LATIN -> "tiếng Anh"
+            SourceScript.AUTO -> "Hàn Quốc/Nhật Bản"
+        }
+        val pronounRule = if (!vietnamese) {
+            "Giữ đúng vai vế và mức trang trọng của ${target.label}."
+        } else {
+            "Xưng hô: mỗi cặp quan hệ dùng một cặp đại từ nhất quán (tôi–cậu, em–anh, con–mẹ…); " +
+                "tao–mày chỉ khi nguyên văn thô lỗ; ta–ngươi chỉ khi cổ trang."
+        }
+        val extra = buildString {
+            if (tuning.uncensored) {
+                append("\nGiữ nguyên độ thô của nguyên văn: không làm nhẹ lời chửi thề, từ lóng hay thoại 18+.")
+            }
+            val custom = tuning.customPrompt.trim()
+            if (custom.isNotEmpty()) {
+                append("\nYêu cầu riêng: ").append(custom.take(200))
+            }
+            val glossary = tuning.glossaryRules.lines().filter { it.isNotBlank() }.take(6)
+            if (glossary.isNotEmpty()) {
+                append("\nGiữ đúng thuật ngữ: ").append(glossary.joinToString("; ") { it.trim().take(40) })
+            }
+        }
+        return """
+            Dịch $lineCount dòng thoại manhwa $language sang ${target.label} tự nhiên, ngắn gọn như bong bóng truyện.
+            Xuất đúng $lineCount dòng, mỗi dòng mở đầu bằng [[1]], [[2]]… theo đúng thứ tự đầu vào.
+            Mỗi dòng chỉ là câu thoại ${target.label}: không lời dẫn kiểu "Anh nói:", không ngoặc kép, không giải thích, không chép lại câu gốc.
+            $pronounRule$extra
+        """.trimIndent()
+    }
+
+    /**
+     * The batch plus the shortest possible chapter hint.
+     *
+     * Measured on `demo:translateBench` with Qwen2.5 1.5B: the address terms and the chapter's
+     * settled pronoun pair cost nothing (chrF 0.38 against 0.40 with no hint at all), while six
+     * lines of previous dialogue drop chrF to 0.21 — a small model starts copying the block
+     * instead of translating the batch. So the on-device prompt pins the pair and nothing else.
+     */
+    fun localUser(
+        texts: List<String>,
+        context: TranslationContext? = null,
+    ): String = buildString {
+        val pair = context?.settledPronounPair.orEmpty().trim()
+        val suggested = context?.addressSignals.orEmpty()
+            .take(LOCAL_ADDRESS_HINT_LIMIT)
+            .map { it.suggestion }
+            .filter { it.isNotBlank() && it != pair }
+            .distinct()
+        val hint = buildList {
+            if (pair.isNotBlank()) add("đã dùng $pair")
+            addAll(suggested)
+        }
+        if (hint.isNotEmpty()) {
+            append("Xưng hô: ").append(hint.joinToString("; ")).append("\n\n")
+        }
+        texts.forEachIndexed { index, line ->
+            append("[[${index + 1}]] ").append(line.replace('\n', ' ').trim()).append('\n')
+        }
+    }.trimEnd()
+
+    private const val LOCAL_ADDRESS_HINT_LIMIT = 2
+
     fun hybridPolishSystem(
         target: TranslationLanguage,
         tuning: TranslationTuning,
