@@ -1033,8 +1033,26 @@ private fun MinimalSettingsCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.cardBg)
-            .border(1.dp, palette.cardBorder, shape),
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        palette.cardBg,
+                        palette.heroStart.copy(alpha = 0.13f),
+                        palette.cardBg,
+                    ),
+                ),
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(
+                        palette.heroStart.copy(alpha = 0.78f),
+                        palette.accentPink.copy(alpha = 0.52f),
+                        palette.cardBorder,
+                    ),
+                ),
+                shape,
+            ),
         content = content,
     )
 }

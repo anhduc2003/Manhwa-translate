@@ -238,18 +238,32 @@ fun GroupCard(
 ) {
     val accents = LocalAccents.current
     val shape = MaterialTheme.shapes.large
-    val resolvedBorder = border ?: if (glowBorder) {
-        BorderStroke(1.dp, Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)))
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-    }
+    val resolvedBorder = border ?: BorderStroke(
+        if (glowBorder) 1.25.dp else 1.dp,
+        Brush.horizontalGradient(
+            if (glowBorder) listOf(accents.glowStart, accents.glowEnd, accents.accentPink.copy(alpha = 0.72f))
+            else listOf(accents.hairline, accents.glowStart.copy(alpha = 0.42f), accents.hairline),
+        ),
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
         border = resolvedBorder,
+        tonalElevation = 2.dp,
     ) {
-        Column(content = content)
+        Column(
+            modifier = Modifier.background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                        accents.heroStart.copy(alpha = 0.075f),
+                        MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                    ),
+                ),
+            ),
+            content = content,
+        )
     }
 }
 
@@ -589,13 +603,31 @@ fun ManhwaBottomNavBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(accents.navBarBg)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        accents.navBarBg.copy(alpha = 0.94f),
+                        accents.navBarBg,
+                    ),
+                ),
+            )
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-            thickness = 1.dp,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            accents.glowStart.copy(alpha = 0.9f),
+                            accents.glowEnd.copy(alpha = 0.9f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
         )
         Row(
             modifier = Modifier

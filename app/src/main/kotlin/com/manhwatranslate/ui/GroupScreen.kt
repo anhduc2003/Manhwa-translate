@@ -5,6 +5,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -55,9 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.manhwatranslate.ui.theme.LocalAccents
 
 /**
  * One group: every page it holds, plus the things the group was missing — add more images, pick
@@ -71,6 +74,7 @@ fun GroupScreen(
     onBack: () -> Unit,
     onOpenPage: (String) -> Unit,
 ) {
+    val accents = LocalAccents.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val pages = remember(state.pages, groupId) {
         state.pages.filter { it.groupId == groupId }.sortedBy { it.pageIndex }
@@ -104,7 +108,13 @@ fun GroupScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)),
+                ),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
