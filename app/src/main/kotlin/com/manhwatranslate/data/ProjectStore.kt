@@ -47,6 +47,19 @@ data class SavedPage(
 }
 
 /**
+ * The name the library shows for a group of pages. A translated image used to become "its own
+ * group" only because its `groupId` happened to be unique, which left no place to keep a name, no
+ * way to move a page into it and no way to merge two of them. The record fixes that: the group is
+ * a thing the user owns, not a side effect of how the pages arrived.
+ */
+@Serializable
+data class PageGroup(
+    val id: String,
+    val title: String,
+    val createdAt: Long = 0L,
+)
+
+/**
  * Every processed page lives in its own folder: the source image, the erased plate the text is
  * redrawn on, a thumbnail, and the page record with all region boxes and translations.
  */
@@ -63,12 +76,16 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     }
 
     private val indexFile: File by lazy { File(root, "index.json") }
+    private val groupsFile: File by lazy { File(root, "groups.json") }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storeMutex = Mutex()
     private val indexReady = CompletableDeferred<Unit>()
 
     private val _pages = MutableStateFlow<List<SavedPage>>(emptyList())
     val pages: StateFlow<List<SavedPage>> = _pages.asStateFlow()
+
+    private val _groups = MutableStateFlow<List<PageGroup>>(emptyList())
+    val groups: StateFlow<List<PageGroup>> = _groups.asStateFlow()
 
     init {
         ioScope.launch {
@@ -80,6 +97,10 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                     val existingIds = _pages.value.mapTo(HashSet()) { it.id }
                     _pages.value = _pages.value + loaded.filterNot { it.id in existingIds }
                 }
+                // Groups a previous version never stored are named after their first page, so the
+                // library keeps working with a library written before groups existed.
+                _groups.value = reconcileGroupRecords(loadGroups(), _pages.value)
+                persistGroups(_groups.value)
             }
             indexReady.complete(Unit)
         }
@@ -139,6 +160,15 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
             val updated = listOf(page) + _pages.value.filterNot { it.id == id }
             persistIndex(updated)
             _pages.value = updated
+            val group = _groups.value.firstOrNull { it.id == groupId }
+            if (group == null) {
+                _groups.value = _groups.value + PageGroup(
+                    id = groupId,
+                    title = defaultGroupTitle(updated.filter { it.groupId == groupId }),
+                    createdAt = page.createdAt,
+                )
+                persistGroups(_groups.value)
+            }
             pruneOldPages(updated)
         }
         page
@@ -169,6 +199,86 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
             }
         }
 
+    // ---- Groups ----
+
+    private fun commit(newPages: List<SavedPage>, newGroups: List<PageGroup>) {
+        val before = _pages.value.associateBy { it.id }
+        newPages.forEach { page -> if (before[page.id] != page) writeRecord(page) }
+        persistIndex(newPages)
+        _pages.value = newPages
+        _groups.value = newGroups
+        persistGroups(newGroups)
+    }
+
+    suspend fun renameGroup(groupId: String, title: String) = withContext(Dispatchers.IO) {
+        val clean = title.trim().take(80)
+        if (clean.isBlank()) return@withContext
+        awaitIndexLoaded()
+        storeMutex.withLock {
+            _groups.value = _groups.value.map { if (it.id == groupId) it.copy(title = clean) else it }
+            persistGroups(_groups.value)
+        }
+    }
+
+    /**
+     * Appends [pageIds] to [targetGroupId]. Moved pages land after the pages already there, and
+     * every affected group is renumbered so reading order never has holes or duplicates.
+     */
+    suspend fun movePages(pageIds: Collection<String>, targetGroupId: String) = withContext(Dispatchers.IO) {
+        if (pageIds.isEmpty()) return@withContext
+        awaitIndexLoaded()
+        val ids = pageIds.toSet()
+        storeMutex.withLock {
+            val current = _pages.value
+            val moved = current.filter { it.id in ids }
+                .sortedWith(compareBy({ it.pageIndex }, { it.createdAt }))
+            if (moved.isEmpty()) return@withLock
+            val appended = moved.withIndex().associate { (index, page) -> page.id to 10_000 + index }
+            val stages = current.map { page ->
+                when {
+                    page.id in ids -> page.copy(groupId = targetGroupId, pageIndex = appended.getValue(page.id))
+                    else -> page
+                }
+            }
+            val normalized = normalizePageOrder(stages)
+            val targetPages = normalized.filter { it.groupId == targetGroupId }
+            val existingGroup = _groups.value.firstOrNull { it.id == targetGroupId }
+            val groups = _groups.value.filterNot { it.id == targetGroupId } + PageGroup(
+                id = targetGroupId,
+                title = existingGroup?.title?.takeIf { it.isNotBlank() } ?: defaultGroupTitle(targetPages),
+                createdAt = existingGroup?.createdAt ?: System.currentTimeMillis(),
+            )
+            commit(normalized, groups.filter { group -> normalized.any { it.groupId == group.id } })
+        }
+    }
+
+    /** Renumbers every group; used after pages were appended one by one. */
+    suspend fun reindexGroups() = withContext(Dispatchers.IO) {
+        awaitIndexLoaded()
+        storeMutex.withLock { commit(normalizePageOrder(_pages.value), _groups.value) }
+    }
+
+    /** Moves the pages of [sourceGroupId] into [targetGroupId] and forgets the empty source. */
+    suspend fun mergeGroups(sourceGroupId: String, targetGroupId: String) {
+        if (sourceGroupId == targetGroupId) return
+        val ids = pages.value.filter { it.groupId == sourceGroupId }.map { it.id }
+        if (ids.isEmpty()) return
+        movePages(ids, targetGroupId)
+    }
+
+    suspend fun deletePages(pageIds: Collection<String>) = withContext(Dispatchers.IO) {
+        if (pageIds.isEmpty()) return@withContext
+        awaitIndexLoaded()
+        val ids = pageIds.toSet()
+        storeMutex.withLock {
+            _pages.value.filter { it.id in ids }.forEach { page ->
+                directoryOf(page.id).deleteRecursively()
+            }
+            val remaining = _pages.value.filterNot { it.id in ids }
+            commit(remaining, _groups.value.filter { group -> remaining.any { it.groupId == group.id } })
+        }
+    }
+
     fun load(id: String): SavedPage? = _pages.value.firstOrNull { it.id == id }
 
     fun groupOf(groupId: String): List<SavedPage> =
@@ -190,8 +300,7 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         directoryOf(id).deleteRecursively()
         storeMutex.withLock {
             val updated = _pages.value.filterNot { it.id == id }
-            persistIndex(updated)
-            _pages.value = updated
+            commit(updated, _groups.value.filter { group -> updated.any { it.groupId == group.id } })
         }
     }
 
@@ -202,8 +311,7 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 directoryOf(page.id).deleteRecursively()
             }
             val updated = _pages.value.filterNot { it.groupId == groupId }
-            persistIndex(updated)
-            _pages.value = updated
+            commit(updated, _groups.value.filterNot { it.id == groupId })
         }
     }
 
@@ -240,6 +348,27 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 indexFile.readText(),
             )
         }.getOrDefault(emptyList())
+    }
+
+    private fun loadGroups(): List<PageGroup> {
+        if (!groupsFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(PageGroup.serializer()),
+                groupsFile.readText(),
+            )
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistGroups(groups: List<PageGroup>) {
+        runCatching {
+            groupsFile.writeText(
+                json.encodeToString(
+                    kotlinx.serialization.builtins.ListSerializer(PageGroup.serializer()),
+                    groups,
+                ),
+            )
+        }
     }
 
     private fun persistIndex(pages: List<SavedPage>) {

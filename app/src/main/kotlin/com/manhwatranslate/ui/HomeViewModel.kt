@@ -9,6 +9,7 @@ import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.pipeline.PipelineStageTimer
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.data.AppSettings
+import com.manhwatranslate.data.PageGroup
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.TranslationException
@@ -36,6 +37,7 @@ data class ProcessingState(
 data class HomeUiState(
     val settings: AppSettings = AppSettings(),
     val pages: List<SavedPage> = emptyList(),
+    val groups: List<PageGroup> = emptyList(),
     val processing: ProcessingState? = null,
 )
 
@@ -68,13 +70,18 @@ class HomeViewModel(
                 _state.value = _state.value.copy(pages = pages)
             }
         }
+        viewModelScope.launch {
+            container.projectStore.groups.collectLatest { groups ->
+                _state.value = _state.value.copy(groups = groups)
+            }
+        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch { container.settingsRepository.update(transform) }
     }
 
-    fun translate(uris: List<Uri>) {
+    fun translate(uris: List<Uri>, intoGroupId: String? = null) {
         if (uris.isEmpty()) return
         if (job?.isActive == true) {
             _events.tryEmit(HomeEvent.Message("Đang dịch trang khác, vui lòng đợi"))
@@ -88,7 +95,13 @@ class HomeViewModel(
                 )
                 return@launch
             }
-            val groupId = UUID.randomUUID().toString()
+            // Adding images to an open group keeps its name and appends after its last page
+            // instead of opening yet another one-page group, which is what made a single
+            // translated image impossible to grow into a chapter.
+            val groupId = intoGroupId ?: UUID.randomUUID().toString()
+            val alreadyInGroup = intoGroupId?.let { id ->
+                container.projectStore.pages.value.count { it.groupId == id }
+            } ?: 0
             var firstPageId: String? = null
             val total = uris.size
             for ((index, uri) in uris.withIndex()) {
@@ -114,8 +127,8 @@ class HomeViewModel(
                         settings = settings,
                         title = title,
                         groupId = groupId,
-                        pageIndex = index,
-                        pageCount = total,
+                        pageIndex = alreadyInGroup + index,
+                        pageCount = alreadyInGroup + total,
                         durationMs = result.elapsedMillis,
                         warnings = result.warnings,
                         skippedCount = result.skipped.size,
@@ -135,8 +148,9 @@ class HomeViewModel(
                     _events.tryEmit(HomeEvent.Message("Lỗi xử lý ảnh: ${error.message ?: error.javaClass.simpleName}"))
                 }
             }
+            if (intoGroupId != null) container.projectStore.reindexGroups()
             _state.value = _state.value.copy(processing = null)
-            firstPageId?.let { _events.tryEmit(HomeEvent.OpenPage(it)) }
+            if (intoGroupId == null) firstPageId?.let { _events.tryEmit(HomeEvent.OpenPage(it)) }
         }
     }
 
@@ -154,9 +168,52 @@ class HomeViewModel(
     }
 
     fun deleteGroup(groupId: String) {
+        viewModelScope.launch { container.projectStore.deleteGroup(groupId) }
+    }
+
+    fun deletePages(pageIds: Collection<String>) {
+        if (pageIds.isEmpty()) return
         viewModelScope.launch {
-            container.projectStore.deleteGroup(groupId)
-            _events.tryEmit(HomeEvent.Message("Đã xoá nhóm trang"))
+            container.projectStore.deletePages(pageIds)
+            _events.tryEmit(HomeEvent.Message("Đã xoá ${pageIds.size} ảnh"))
+        }
+    }
+
+    fun deleteGroups(groupIds: Collection<String>) {
+        if (groupIds.isEmpty()) return
+        viewModelScope.launch {
+            groupIds.forEach { container.projectStore.deleteGroup(it) }
+            _events.tryEmit(HomeEvent.Message("Đã xoá ${groupIds.size} nhóm"))
+        }
+    }
+
+    fun renameGroup(groupId: String, title: String) {
+        viewModelScope.launch { container.projectStore.renameGroup(groupId, title) }
+    }
+
+    fun mergeGroups(sourceGroupId: String, targetGroupId: String) {
+        if (sourceGroupId == targetGroupId) return
+        viewModelScope.launch {
+            container.projectStore.mergeGroups(sourceGroupId, targetGroupId)
+            _events.tryEmit(HomeEvent.Message("Đã gộp nhóm"))
+        }
+    }
+
+    fun movePagesToGroup(pageIds: Collection<String>, targetGroupId: String) {
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            container.projectStore.movePages(pageIds, targetGroupId)
+            _events.tryEmit(HomeEvent.Message("Đã chuyển ${pageIds.size} ảnh"))
+        }
+    }
+
+    fun movePagesToNewGroup(pageIds: Collection<String>, title: String) {
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            val groupId = UUID.randomUUID().toString()
+            container.projectStore.movePages(pageIds, groupId)
+            container.projectStore.renameGroup(groupId, title)
+            _events.tryEmit(HomeEvent.Message("Đã tạo nhóm mới"))
         }
     }
 

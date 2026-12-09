@@ -1,0 +1,84 @@
+package com.manhwatranslate.data
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class PageGroupsTest {
+
+    private fun page(
+        id: String,
+        groupId: String,
+        index: Int,
+        createdAt: Long,
+        title: String = "trang-$id.jpg",
+    ) = SavedPage(
+        id = id,
+        groupId = groupId,
+        pageIndex = index,
+        pageCount = 1,
+        createdAt = createdAt,
+        title = title,
+        width = 800,
+        height = 1200,
+        regions = emptyList(),
+        translations = emptyList(),
+        targetLanguage = "vi",
+        providerName = "Test",
+        durationMs = 0,
+    )
+
+    @Test
+    fun `a library saved before groups existed gets named after its first page`() {
+        val pages = listOf(
+            page("a", "g1", 0, 100, "chuong-1-trang-1.jpg"),
+            page("b", "g1", 1, 150),
+        )
+        val groups = reconcileGroupRecords(emptyList(), pages)
+        assertEquals(1, groups.size)
+        assertEquals("chuong-1-trang-1", groups.single().title)
+        assertEquals(100L, groups.single().createdAt)
+    }
+
+    @Test
+    fun `a stored name survives a restart and empty groups are dropped`() {
+        val pages = listOf(page("a", "g1", 0, 100))
+        val stored = listOf(
+            PageGroup("g1", "Chương 7", createdAt = 5),
+            PageGroup("ghost", "Nhóm đã xoá hết", createdAt = 6),
+        )
+        val groups = reconcileGroupRecords(stored, pages)
+        assertEquals(listOf(PageGroup("g1", "Chương 7", createdAt = 5)), groups)
+    }
+
+    @Test
+    fun `every group keeps its own zero-based pages and count`() {
+        val pages = listOf(
+            page("a", "g1", 4, 100),
+            page("b", "g1", 9, 200),
+            page("c", "g2", 7, 300),
+        )
+        val ordered = normalizePageOrder(pages).associateBy { it.id }
+        assertEquals(0, ordered.getValue("a").pageIndex)
+        assertEquals(2, ordered.getValue("a").pageCount)
+        assertEquals(1, ordered.getValue("b").pageIndex)
+        assertEquals(2, ordered.getValue("b").pageCount)
+        assertEquals(0, ordered.getValue("c").pageIndex)
+        assertEquals(1, ordered.getValue("c").pageCount)
+    }
+
+    @Test
+    fun `pages that share an index keep the order they arrived in`() {
+        val pages = listOf(
+            page("late", "g1", 3, createdAt = 900),
+            page("early", "g1", 3, createdAt = 100),
+        )
+        val ordered = normalizePageOrder(pages)
+        assertEquals(listOf("early", "late"), ordered.sortedBy { it.pageIndex }.map { it.id })
+    }
+
+    @Test
+    fun `a group card is titled after its first page when the name is blank`() {
+        assertEquals("Nhóm ảnh", defaultGroupTitle(emptyList()))
+        assertEquals("Nhóm 1 ảnh", defaultGroupTitle(listOf(page("a", "g1", 0, 1, " .jpg"))))
+    }
+}

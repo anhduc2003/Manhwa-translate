@@ -138,8 +138,12 @@ private fun AppRoot(
                 route = "group/{groupId}",
                 arguments = listOf(navArgument("groupId") { type = NavType.StringType }),
             ) { entry ->
+                val factory = remember(container) {
+                    viewModelFactory { initializer { HomeViewModel(application, container) } }
+                }
+                val groupViewModel: HomeViewModel = viewModel(factory = factory)
                 GroupScreen(
-                    container = container,
+                    viewModel = groupViewModel,
                     groupId = entry.arguments?.getString("groupId").orEmpty(),
                     onBack = { navController.popBackStack() },
                     onOpenPage = { pageId -> navController.navigate("editor/$pageId") },

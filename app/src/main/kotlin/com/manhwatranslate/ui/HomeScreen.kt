@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -112,15 +114,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class HistoryBatch(
-    val groupId: String,
-    val coverPage: SavedPage,
-    val totalPages: Int,
-    val latestTimestamp: Long,
-    val totalRegions: Int,
-    val isCompleted: Boolean,
-)
-
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -144,6 +137,15 @@ fun HomeScreen(
         val uri = pendingCapture
         pendingCapture = null
         if (success && uri != null) viewModel.translate(listOf(uri))
+    }
+
+    var pendingGroup by remember { mutableStateOf<String?>(null) }
+    val addToGroup = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(20),
+    ) { uris ->
+        val target = pendingGroup
+        pendingGroup = null
+        if (uris.isNotEmpty() && target != null) viewModel.translate(uris, intoGroupId = target)
     }
 
     LaunchedEffect(Unit) {
@@ -180,6 +182,13 @@ fun HomeScreen(
         onOpenGroup = onOpenGroup,
         onDeletePage = { viewModel.deletePage(it) },
         onDeleteGroup = { viewModel.deleteGroup(it) },
+        onDeleteGroups = { viewModel.deleteGroups(it) },
+        onRenameGroup = { groupId, title -> viewModel.renameGroup(groupId, title) },
+        onMergeGroups = { source, target -> viewModel.mergeGroups(source, target) },
+        onAddImagesToGroup = { groupId ->
+            pendingGroup = groupId
+            addToGroup.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
         onCancelProcessing = { viewModel.cancel() },
     )
 }
@@ -196,32 +205,20 @@ internal fun HomeContent(
     onOpenGroup: (String) -> Unit,
     onDeletePage: (String) -> Unit,
     onDeleteGroup: (String) -> Unit = {},
+    onDeleteGroups: (Set<String>) -> Unit = {},
+    onRenameGroup: (String, String) -> Unit = { _, _ -> },
+    onMergeGroups: (String, String) -> Unit = { _, _ -> },
+    onAddImagesToGroup: (String) -> Unit = {},
     onCancelProcessing: () -> Unit,
 ) {
     // 0 = Trang chủ, 2 = Thư viện (Tab 1 mở Đọc web, Tab 3 mở Cài đặt)
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
 
-    val historyBatches = remember(state.pages) {
-        state.pages
-            .groupBy { it.groupId }
-            .map { (groupId, groupPages) ->
-                val sorted = groupPages.sortedBy { it.pageIndex }
-                val cover = sorted.first()
-                val hasFailed = groupPages.any { p ->
-                    p.translations.any { it.status == TranslationStatus.FAILED }
-                }
-                HistoryBatch(
-                    groupId = groupId,
-                    coverPage = cover,
-                    totalPages = groupPages.size,
-                    latestTimestamp = groupPages.maxOf { it.createdAt },
-                    totalRegions = groupPages.sumOf { it.regions.size },
-                    isCompleted = !hasFailed && groupPages.any { it.regions.isNotEmpty() },
-                )
-            }
-            .sortedByDescending { it.latestTimestamp }
-    }
+    val historyBatches = remember(state.pages, state.groups) { libraryGroups(state.pages, state.groups) }
+    val selection = remember { LibrarySelectionState() }
+    val drag = remember { LibraryDragState() }
+    val itemBounds = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
 
     val accents = LocalAccents.current
     Scaffold(
@@ -323,34 +320,29 @@ internal fun HomeContent(
                                 }
                             } else {
                                 items(historyBatches, key = { it.groupId }) { batch ->
-                                    HistoryBatchCard(
-                                        batch = batch,
+                                    LibraryGroupCard(
+                                        group = batch,
                                         onOpen = { onOpenGroup(batch.groupId) },
                                         onDelete = { onDeleteGroup(batch.groupId) },
+                                        onAddImages = { onAddImagesToGroup(batch.groupId) },
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
                             }
                         } else {
-                            item(key = "libraryTitle") {
-                                SectionTitle(
-                                    text = "Tất cả nhóm đã dịch",
-                                    trailing = if (state.pages.isEmpty()) null else
-                                        "${historyBatches.size} nhóm · ${state.pages.size} trang",
-                                )
-                            }
-                            if (historyBatches.isEmpty()) {
-                                item(key = "emptyLibrary") { EmptyLibrary(onPickImages = onPickImages) }
-                            } else {
-                                items(historyBatches, key = { "library-${it.groupId}" }) { batch ->
-                                    HistoryBatchCard(
-                                        batch = batch,
-                                        onOpen = { onOpenGroup(batch.groupId) },
-                                        onDelete = { onDeleteGroup(batch.groupId) },
-                                        modifier = Modifier.animateItem(),
-                                    )
-                                }
-                            }
+                            librarySection(
+                                groups = historyBatches,
+                                selection = selection,
+                                drag = drag,
+                                bounds = itemBounds,
+                                onOpenGroup = onOpenGroup,
+                                onDeleteGroup = onDeleteGroup,
+                                onDeleteGroups = onDeleteGroups,
+                                onRenameGroup = onRenameGroup,
+                                onMergeGroups = onMergeGroups,
+                                onAddImagesToGroup = onAddImagesToGroup,
+                                onPickImages = onPickImages,
+                            )
                         }
                     }
                 }
@@ -482,117 +474,7 @@ private fun ConfigRow(settings: AppSettings, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun HistoryBatchCard(
-    batch: HistoryBatch,
-    onOpen: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var confirmDelete by remember { mutableStateOf(false) }
-    val page = batch.coverPage
-    val accents = LocalAccents.current
-    val displayTitle = page.title.substringBeforeLast('.').ifBlank { "Trang đã dịch" }
-
-    GroupCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpen)
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                AsyncImage(
-                    model = File(
-                        LocalContext.current.filesDir,
-                        "pages/${page.id}/${page.fileNameThumb}",
-                    ),
-                    contentDescription = displayTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (accents.imageScrim.alpha > 0f) {
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .background(accents.imageScrim),
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${formatRelativeTime(batch.latestTimestamp)} • ${batch.totalPages} trang",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (batch.isCompleted) {
-                    Spacer(Modifier.height(2.dp))
-                    StatusBadge(text = "Đã hoàn thành", positive = true)
-                } else {
-                    Text(
-                        text = "${batch.totalRegions} vùng thoại · ${page.providerName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            IconButton(onClick = { confirmDelete = true }) {
-                Icon(
-                    Icons.Outlined.DeleteOutline,
-                    contentDescription = "Xoá",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
-
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = {
-                Text(if (batch.totalPages > 1) "Xoá nhóm ${batch.totalPages} trang?" else "Xoá trang này?")
-            },
-            text = { Text("Ảnh đã dịch và dữ liệu nhận diện sẽ bị xoá khỏi máy.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDelete()
-                }) { Text("Xoá") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("Huỷ") }
-            },
-        )
-    }
-}
-
-@Composable
-private fun EmptyLibrary(
+internal fun EmptyLibrary(
     onPickImages: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -631,17 +513,19 @@ private fun EmptyLibrary(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun PageCard(
     page: SavedPage,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongPress: () -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val accents = LocalAccents.current
     Surface(
-        modifier = modifier.clickable(onClick = onOpen),
+        modifier = modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
@@ -844,7 +728,7 @@ private fun TranslationProviderType.shortLabel(): String = when (this) {
     TranslationProviderType.GEMINI -> "Gemini"
 }
 
-private fun formatRelativeTime(timestamp: Long): String {
+internal fun formatRelativeTime(timestamp: Long): String {
     val diff = (System.currentTimeMillis() - timestamp).coerceAtLeast(0L)
     val minutes = diff / 60_000L
     val hours = diff / 3_600_000L

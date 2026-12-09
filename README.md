@@ -38,7 +38,8 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Nhận diện thông minh** | Tự chọn mô hình phù hợp, bắt cả chữ nhỏ trên ảnh nén. |
 | **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng. |
 | **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
-| **AI offline** | Chạy model GGUF (llama.cpp) ngay trên máy, không cần mạng. Đọc cả trang để giữ xưng hô, áp thuật ngữ chương, tự kiểm tra và dịch lại câu bị bỏ sót hoặc lặp. |
+| **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
+| **Thư viện nhóm** | Mỗi lần dịch là một nhóm có tên: thêm ảnh vào nhóm, chọn tất cả, xoá hàng loạt, đổi tên, gộp nhóm, hoặc kéo nhóm này thả lên nhóm kia để gộp. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 

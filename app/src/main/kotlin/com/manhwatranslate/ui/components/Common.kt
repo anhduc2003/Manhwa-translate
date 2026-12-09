@@ -233,11 +233,12 @@ fun SectionTitle(
 fun GroupCard(
     modifier: Modifier = Modifier,
     glowBorder: Boolean = false,
+    border: BorderStroke? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val accents = LocalAccents.current
     val shape = MaterialTheme.shapes.large
-    val border = if (glowBorder) {
+    val resolvedBorder = border ?: if (glowBorder) {
         BorderStroke(1.dp, Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)))
     } else {
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
@@ -246,7 +247,7 @@ fun GroupCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = border,
+        border = resolvedBorder,
     ) {
         Column(content = content)
     }
