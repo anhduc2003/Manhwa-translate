@@ -19,6 +19,7 @@ import com.manhwatranslate.core.translate.DialogueQuality
 import com.manhwatranslate.core.translate.GlossarySheet
 import com.manhwatranslate.core.translate.GlossaryTerm
 import com.manhwatranslate.core.translate.LlmPrompt
+import com.manhwatranslate.core.translate.ModelMemoryGuard
 import com.manhwatranslate.core.translate.RepairBudget
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationFailure
@@ -73,6 +74,16 @@ class LocalLlmTranslationProvider(
     var activeBackendSummary: String = ""
         private set
 
+    /** Physical RAM, the number Android kills the process over; 0 when the context is missing. */
+    private fun totalRamBytes(): Long {
+        val ctx = context ?: return 0L
+        val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            ?: return 0L
+        val info = android.app.ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.totalMem
+    }
+
     fun isModelAvailable(): Boolean {
         if (modelPath.isBlank()) return false
         val file = File(modelPath)
@@ -118,6 +129,9 @@ class LocalLlmTranslationProvider(
                 "File mô hình không đúng chuẩn GGUF (${file.name}). Có thể tải bị lỗi hoặc file hỏng.",
                 transient = false,
             )
+        }
+        ModelMemoryGuard.rejection(file.length(), totalRamBytes())?.let { reason ->
+            throw TranslationFailure(reason, transient = false)
         }
         if (Build.SUPPORTED_ABIS.none { it.startsWith("arm64") }) {
             throw TranslationFailure(

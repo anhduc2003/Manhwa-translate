@@ -62,8 +62,14 @@ class AppContainer(context: Context) {
         scope = appScope,
         download = { url, onProgress -> modelDownloader.download(url, onProgress) },
         persist = { model ->
+            // Downloading a GGUF is a request to translate with it: leaving the backend on an
+            // online provider made a finished download look like nothing happened at all.
             settingsRepository.update {
-                it.copy(localLlmModelPath = model.path, localLlmModelName = model.name)
+                it.copy(
+                    localLlmModelPath = model.path,
+                    localLlmModelName = model.name,
+                    provider = TranslationProviderType.LOCAL_LLM,
+                )
             }
         },
         discard = { url -> modelDownloader.discardPartial(url) },

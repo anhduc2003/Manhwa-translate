@@ -274,7 +274,9 @@ class SettingsViewModel(
             _state.value = _state.value.copy(message = "Đang nạp và thử mô hình GGUF…")
             val started = android.os.SystemClock.elapsedRealtime()
             val outcome = runCatching {
-                container.providerFor(settings).translate(
+                // The test is about the downloaded file, so it must run the local backend even
+                // when the active provider is still a cloud or free one.
+                container.providerFor(settings.copy(provider = TranslationProviderType.LOCAL_LLM)).translate(
                     texts = listOf("Good morning"),
                     sourceLanguage = com.manhwatranslate.core.model.SourceScript.LATIN,
                     target = settings.target,
