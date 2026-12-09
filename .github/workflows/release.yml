@@ -50,6 +50,21 @@ jobs:
           fi
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/debug.keystore" >> "$GITHUB_ENV"
 
+      # The phone's installer matches the certificate byte for byte. A cache miss would generate a
+      # different key, publish it silently, and leave every existing install unable to update
+      # ("Chứng chỉ không hợp lệ", "App not installed"). Pin the exact certificate instead.
+      - name: Check the signing certificate has not rotated
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
+          ACTUAL=$(keytool -list -v -keystore .keystore/debug.keystore -storepass android \
+            | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
+          echo "expected=$EXPECTED"
+          echo "actual  =$ACTUAL"
+          if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::The signing key rotated; an APK signed with it cannot install over the previous release. Restore the cached keystore (cache key android-debug-keystore-v2) or, if the rotation was intentional, update signing/expected-cert.sha256 and tell users to uninstall once."
+            exit 1
+          fi
+
       - name: Point Gradle at the preinstalled Android SDK
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
@@ -67,23 +82,36 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Verify the APK is signed for every installer
+      - name: Verify every APK is signed by the same certificate
         run: |
           APKSIGNER=$(ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          APK=app/build/outputs/apk/release/app-arm64-v8a-release.apk
-          "$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs "$APK" 2>&1 | tee sign-report.txt | head -8
-          grep -q "Verified using v1 scheme (JAR signing): true" sign-report.txt \
-            || { echo "::error::The APK has no v1 JAR signature, so installers that read META-INF/*.RSA (Vivo/Funtouch) reject it as missing the developer certificate."; exit 1; }
-          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" sign-report.txt \
-            || { echo "::error::The APK has no v2 signature."; exit 1; }
-          unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
-            || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
+          EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
+          : > sign-report.txt
+          for APK in app/build/outputs/apk/release/*.apk; do
+            echo "== $(basename "$APK")" | tee -a sign-report.txt
+            REPORT=$("$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs "$APK" 2>&1)
+            echo "$REPORT" | head -12 | tee -a sign-report.txt
+            echo "$REPORT" | grep -q "Verified using v1 scheme (JAR signing): true" \
+              || { echo "::error::$APK has no v1 JAR signature, so installers that read META-INF/*.RSA (Vivo/Funtouch) reject it."; exit 1; }
+            echo "$REPORT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" \
+              || { echo "::error::$APK has no v2 signature."; exit 1; }
+            unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
+              || { echo "::error::META-INF/CERT.RSA is missing from $APK."; exit 1; }
+            ACTUAL=$(echo "$REPORT" | grep -i "certificate SHA-256 digest" | head -1 | sed 's/.*digest: //' | tr -d ' ')
+            if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "::error::$APK is signed with $ACTUAL, not the pinned $EXPECTED; it will not install over the previous release."
+              exit 1
+            fi
+          done
 
       - name: Collect the APKs
         run: |
           mkdir -p out
           find app/build/outputs/apk/release -name "*.apk" -exec cp {} out/ \;
+          sha256sum out/*.apk | sed 's# out/# #' > out/SHA256SUMS.txt
+          cp sign-report.txt out/
           ls -lh out
+          cat out/SHA256SUMS.txt
 
       - name: Upload the APKs
         uses: actions/upload-artifact@v4
@@ -95,5 +123,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.apk
+          files: |
+            out/*.apk
+            out/SHA256SUMS.txt
+            out/sign-report.txt
           generate_release_notes: true

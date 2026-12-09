@@ -46,6 +46,20 @@ jobs:
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/debug.keystore" >> "$GITHUB_ENV"
           keytool -list -keystore .keystore/debug.keystore -storepass android | tail -2
 
+      # Debug and release APKs must share one certificate, or installing one over the other fails
+      # with a signature error; pinning the digest catches a rotated cache key here too.
+      - name: Check the signing certificate has not rotated
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
+          ACTUAL=$(keytool -list -v -keystore .keystore/debug.keystore -storepass android \
+            | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
+          echo "expected=$EXPECTED"
+          echo "actual  =$ACTUAL"
+          if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::The signing key rotated; installs over the previous build will be rejected. Restore the cached keystore (cache key android-debug-keystore-v2) or update signing/expected-cert.sha256 deliberately."
+            exit 1
+          fi
+
       - name: Point Gradle at the preinstalled Android SDK
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"

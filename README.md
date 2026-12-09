@@ -49,6 +49,26 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 Tải APK từ **Releases** — chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.
 APK được ký cả v1 (JAR) lẫn v2, nên bộ cài của Vivo/Funtouch vẫn đọc được chứng chỉ nhà phát triển.
 
+## Chứng chỉ & cập nhật
+
+Mọi APK trên trang Releases (kể cả APK debug của CI) được ký bằng **một khoá cố định** trong
+Actions cache, nên bản mới cài đè lên bản cũ mà không mất dữ liệu. Chứng chỉ hiện tại:
+
+```
+SHA-256 51f57a2ada1450ada027224b2b93dcd1a89fb2a562d881329cb2c9abf057b249
+DN      CN=Android Debug, O=Android, C=US
+```
+
+`signing/expected-cert.sha256` giữ đúng dấu vân tay này; workflow Release và CI đều kiểm tra
+APK ký ra phải khớp, nếu cache khoá bị trôi (Actions xoá cache) thì build **thất bại** thay vì
+âm thầm phát hành APK không cài đè được. Mỗi release còn kèm `SHA256SUMS.txt` và
+`sign-report.txt` để đối chiếu tệp tải về.
+
+**Lưu ý khi tự build:** chạy `./gradlew assembleRelease` trên máy không có biến
+`MT_DEBUG_KEYSTORE` sẽ ký bằng khoá debug của chính máy đó — APK này **không cài đè** được lên
+bản phát hành (Android báo chứng chỉ không khớp). Muốn thử trên máy mà vẫn giữ dữ liệu, hãy cài
+đúng APK trong Releases, hoặc gỡ app trước khi cài bản tự build.
+
 ## Build từ mã nguồn
 
 Yêu cầu: **JDK 17+**, **Android SDK 35**.

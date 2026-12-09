@@ -30,8 +30,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 69
-        versionName = "2.3.0"
+        versionCode = 70
+        versionName = "2.3.1"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -58,6 +58,7 @@ android {
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword ?: releaseStorePassword
                 enableV1Signing = true
+                enableV3Signing = true
             }
         }
         if (sharedDebugKeystore != null) {
@@ -83,7 +84,15 @@ android {
             signingConfig = when {
                 hasReleaseKeystore -> signingConfigs.getByName("release")
                 sharedDebugKeystore != null -> signingConfigs.getByName("sharedDebug")
-                else -> signingConfigs.getByName("debug")
+                else -> {
+                    // A machine's own debug key is not the key the published APKs use, so the
+                    // build cannot install over them; say so instead of failing on the phone.
+                    logger.warn(
+                        "release APK is signed with this machine's debug key: it will NOT install over a published APK. " +
+                            "Set MT_DEBUG_KEYSTORE to the shared keystore to build an updatable APK.",
+                    )
+                    signingConfigs.getByName("debug")
+                }
             }
             isMinifyEnabled = true
             isShrinkResources = true
