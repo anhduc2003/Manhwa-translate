@@ -39,7 +39,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng. |
 | **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
 | **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
-| **Thư viện nhóm** | Mỗi lần dịch là một nhóm có tên: thêm ảnh vào nhóm, chọn tất cả, xoá hàng loạt, đổi tên, gộp nhóm, hoặc kéo nhóm này thả lên nhóm kia để gộp. |
+| **Thư viện** | Dịch một ảnh thì ảnh đó đứng riêng ở mục Ảnh lẻ; dịch từ hai ảnh trở lên mới thành nhóm có tên. Kéo ảnh lẻ thả lên nhóm để đưa vào nhóm, kéo nhóm lên nhóm để gộp, chọn tất cả để xoá, đổi tên và thêm ảnh vào nhóm có sẵn. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 

@@ -77,6 +77,40 @@ class PageGroupsTest {
     }
 
     @Test
+    fun `one-image groups from an older library become loose images`() {
+        val pages = listOf(page("a", "g1", 0, 1), page("b", "g2", 0, 2))
+        assertEquals(setOf("g1", "g2"), groupsToLoosen(emptyList(), pages))
+    }
+
+    @Test
+    fun `a renamed one-image group stays a group`() {
+        val pages = listOf(page("a", "g1", 0, 1, title = "trang.jpg"))
+        val stored = listOf(PageGroup("g1", "Bìa chương 3"))
+        assertEquals(emptySet<String>(), groupsToLoosen(stored, pages))
+    }
+
+    @Test
+    fun `a group with several pages is never loosened`() {
+        val pages = listOf(page("a", "g1", 0, 1), page("b", "g1", 1, 2))
+        assertEquals(emptySet<String>(), groupsToLoosen(emptyList(), pages))
+    }
+
+    @Test
+    fun `loose pages are never numbered like part of a chapter`() {
+        val pages = listOf(page("a", "", 0, 3), page("b", "", 0, 1))
+        val ordered = normalizePageOrder(pages).associateBy { it.id }
+        assertEquals(0, ordered.getValue("a").pageIndex)
+        assertEquals(1, ordered.getValue("a").pageCount)
+        assertEquals(1, ordered.getValue("b").pageCount)
+    }
+
+    @Test
+    fun `loose pages do not produce a group record`() {
+        val groups = reconcileGroupRecords(emptyList(), listOf(page("a", "", 0, 1)))
+        assertEquals(emptyList<PageGroup>(), groups)
+    }
+
+    @Test
     fun `a group card is titled after its first page when the name is blank`() {
         assertEquals("Nhóm ảnh", defaultGroupTitle(emptyList()))
         assertEquals("Nhóm 1 ảnh", defaultGroupTitle(listOf(page("a", "g1", 0, 1, " .jpg"))))

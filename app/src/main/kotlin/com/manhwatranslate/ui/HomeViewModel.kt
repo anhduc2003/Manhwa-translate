@@ -95,10 +95,10 @@ class HomeViewModel(
                 )
                 return@launch
             }
-            // Adding images to an open group keeps its name and appends after its last page
-            // instead of opening yet another one-page group, which is what made a single
-            // translated image impossible to grow into a chapter.
-            val groupId = intoGroupId ?: UUID.randomUUID().toString()
+            // One image is a loose page the library shows on its own; a batch is a group with a
+            // name. Adding images to an open group keeps its name and appends after its last page.
+            val loose = intoGroupId == null && uris.size == 1
+            val groupId = intoGroupId ?: if (loose) "" else UUID.randomUUID().toString()
             val alreadyInGroup = intoGroupId?.let { id ->
                 container.projectStore.pages.value.count { it.groupId == id }
             } ?: 0
@@ -127,8 +127,8 @@ class HomeViewModel(
                         settings = settings,
                         title = title,
                         groupId = groupId,
-                        pageIndex = alreadyInGroup + index,
-                        pageCount = alreadyInGroup + total,
+                        pageIndex = if (loose) 0 else alreadyInGroup + index,
+                        pageCount = if (loose) 1 else alreadyInGroup + total,
                         durationMs = result.elapsedMillis,
                         warnings = result.warnings,
                         skippedCount = result.skipped.size,
@@ -204,6 +204,25 @@ class HomeViewModel(
         viewModelScope.launch {
             container.projectStore.movePages(pageIds, targetGroupId)
             _events.tryEmit(HomeEvent.Message("Đã chuyển ${pageIds.size} ảnh"))
+        }
+    }
+
+    /** Puts the chosen loose images (or pages) into one new named group. */
+    fun groupPages(pageIds: Collection<String>, title: String) {
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            val groupId = UUID.randomUUID().toString()
+            container.projectStore.movePages(pageIds, groupId)
+            container.projectStore.renameGroup(groupId, title)
+            _events.tryEmit(HomeEvent.Message("Đã tạo nhóm ${pageIds.size} ảnh"))
+        }
+    }
+
+    fun detachPages(pageIds: Collection<String>) {
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            container.projectStore.detachPages(pageIds)
+            _events.tryEmit(HomeEvent.Message("Đã tách ${pageIds.size} ảnh ra khỏi nhóm"))
         }
     }
 

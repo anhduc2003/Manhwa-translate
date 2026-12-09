@@ -183,6 +183,10 @@ fun HomeScreen(
         onDeletePage = { viewModel.deletePage(it) },
         onDeleteGroup = { viewModel.deleteGroup(it) },
         onDeleteGroups = { viewModel.deleteGroups(it) },
+        onDeletePages = { viewModel.deletePages(it) },
+        onGroupPages = { ids, title -> viewModel.groupPages(ids, title) },
+        onMovePagesToGroup = { ids, groupId -> viewModel.movePagesToGroup(ids, groupId) },
+        onDetachPages = { viewModel.detachPages(it) },
         onRenameGroup = { groupId, title -> viewModel.renameGroup(groupId, title) },
         onMergeGroups = { source, target -> viewModel.mergeGroups(source, target) },
         onAddImagesToGroup = { groupId ->
@@ -209,6 +213,10 @@ internal fun HomeContent(
     onRenameGroup: (String, String) -> Unit = { _, _ -> },
     onMergeGroups: (String, String) -> Unit = { _, _ -> },
     onAddImagesToGroup: (String) -> Unit = {},
+    onDeletePages: (Set<String>) -> Unit = {},
+    onGroupPages: (Set<String>, String) -> Unit = { _, _ -> },
+    onMovePagesToGroup: (Set<String>, String) -> Unit = { _, _ -> },
+    onDetachPages: (Set<String>) -> Unit = {},
     onCancelProcessing: () -> Unit,
 ) {
     // 0 = Trang chủ, 2 = Thư viện (Tab 1 mở Đọc web, Tab 3 mở Cài đặt)
@@ -216,9 +224,12 @@ internal fun HomeContent(
     val context = LocalContext.current
 
     val historyBatches = remember(state.pages, state.groups) { libraryGroups(state.pages, state.groups) }
-    val selection = remember { LibrarySelectionState() }
+    val loosePages = remember(state.pages) { looseLibraryPages(state.pages) }
+    val groupSelection = remember { LibrarySelectionState() }
+    val pageSelection = remember { LibrarySelectionState() }
     val drag = remember { LibraryDragState() }
-    val itemBounds = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+    val groupBounds = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+    val pageBounds = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
 
     val accents = LocalAccents.current
     Scaffold(
@@ -311,14 +322,30 @@ internal fun HomeContent(
                                 )
                             }
 
-                            if (historyBatches.isEmpty()) {
+                            if (historyBatches.isEmpty() && loosePages.isEmpty()) {
                                 item(key = "emptyHome") {
                                     EmptyLibrary(
                                         onPickImages = onPickImages,
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
-                            } else {
+                            }
+                            if (loosePages.isNotEmpty()) {
+                                items(loosePages.chunked(2), key = { row -> "home-loose-" + row.joinToString("-") { it.id } }) { rowPages ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().animateItem(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        rowPages.forEach { page ->
+                                            Box(Modifier.weight(1f)) {
+                                                PageCard(page = page, onOpen = { onOpenPage(page.id) }, onDelete = { onDeletePages(setOf(page.id)) })
+                                            }
+                                        }
+                                        repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                            }
+                            if (historyBatches.isNotEmpty()) {
                                 items(historyBatches, key = { it.groupId }) { batch ->
                                     LibraryGroupCard(
                                         group = batch,
@@ -332,15 +359,22 @@ internal fun HomeContent(
                         } else {
                             librarySection(
                                 groups = historyBatches,
-                                selection = selection,
+                                loosePages = loosePages,
+                                groupSelection = groupSelection,
+                                pageSelection = pageSelection,
                                 drag = drag,
-                                bounds = itemBounds,
+                                groupBounds = groupBounds,
+                                pageBounds = pageBounds,
                                 onOpenGroup = onOpenGroup,
+                                onOpenPage = onOpenPage,
                                 onDeleteGroup = onDeleteGroup,
                                 onDeleteGroups = onDeleteGroups,
                                 onRenameGroup = onRenameGroup,
                                 onMergeGroups = onMergeGroups,
                                 onAddImagesToGroup = onAddImagesToGroup,
+                                onDeletePages = onDeletePages,
+                                onGroupPages = onGroupPages,
+                                onMovePagesToGroup = onMovePagesToGroup,
                                 onPickImages = onPickImages,
                             )
                         }

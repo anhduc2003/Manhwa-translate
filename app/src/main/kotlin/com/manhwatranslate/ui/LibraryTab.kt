@@ -3,6 +3,7 @@ package com.manhwatranslate.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -13,14 +14,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Merge
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,7 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,9 +51,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -82,9 +86,11 @@ internal data class LibraryGroup(
     val isCompleted: Boolean,
 )
 
+/** Applies to named groups only; a lone page is a loose image, not a group of one. */
 internal fun libraryGroups(pages: List<SavedPage>, groups: List<PageGroup>): List<LibraryGroup> {
     val titles = groups.associate { it.id to it.title }
     return pages
+        .filter { it.groupId.isNotBlank() }
         .groupBy { it.groupId }
         .map { (groupId, groupPages) ->
             val sorted = groupPages.sortedBy { it.pageIndex }
@@ -105,7 +111,10 @@ internal fun libraryGroups(pages: List<SavedPage>, groups: List<PageGroup>): Lis
         .sortedByDescending { it.latestTimestamp }
 }
 
-/** Which groups are picked in the library, and whether the picking has started. */
+internal fun looseLibraryPages(pages: List<SavedPage>): List<SavedPage> =
+    pages.filter { it.groupId.isBlank() }.sortedByDescending { it.createdAt }
+
+/** Which rows are picked in the library, and whether the picking has started. */
 internal class LibrarySelectionState {
     var active by mutableStateOf(false)
     var ids by mutableStateOf<Set<String>>(emptySet())
@@ -132,112 +141,214 @@ internal class LibrarySelectionState {
 }
 
 /**
- * A card being dragged across the library. A group card that lands on another group is merged
- * into it, which is the gesture-side answer to "I translated this image alone and now it is stuck
- * in a group of one".
+ * A card being dragged across the library. A loose image dropped on a group joins it; a group
+ * dropped on another group is merged into it.
  */
 internal class LibraryDragState {
-    var sourceId by mutableStateOf<String?>(null)
-    var targetId by mutableStateOf<String?>(null)
+    var sourcePageId by mutableStateOf<String?>(null)
+    var sourceGroupId by mutableStateOf<String?>(null)
+    var targetGroupId by mutableStateOf<String?>(null)
     var start by mutableStateOf(Offset.Zero)
     var current by mutableStateOf(Offset.Zero)
 
     val delta: Offset get() = current - start
+    val active: Boolean get() = sourcePageId != null || sourceGroupId != null
 
-    fun begin(id: String, bounds: Rect?, local: Offset) {
-        sourceId = id
-        targetId = null
+    fun begin(pageId: String?, groupId: String?, bounds: Rect?, local: Offset) {
+        sourcePageId = pageId
+        sourceGroupId = groupId
+        targetGroupId = null
         start = (bounds?.topLeft ?: Offset.Zero) + local
         current = start
     }
 
-    fun move(by: Offset, bounds: Map<String, Rect>) {
+    fun move(by: Offset, groupBounds: Map<String, Rect>) {
         current += by
-        targetId = bounds.entries.firstOrNull { (id, rect) ->
-            id != sourceId && rect.contains(current)
+        targetGroupId = groupBounds.entries.firstOrNull { (id, rect) ->
+            id != sourceGroupId && rect.contains(current)
         }?.key
     }
 
-    fun takeDrop(): Pair<String, String>? {
-        val source = sourceId ?: return null
-        val target = targetId ?: return null
-        return source to target
-    }
-
     fun reset() {
-        sourceId = null
-        targetId = null
+        sourcePageId = null
+        sourceGroupId = null
+        targetGroupId = null
         start = Offset.Zero
         current = Offset.Zero
     }
 }
 
 /**
- * The library tab: every group once, with select-all, delete, rename, merge and drag-to-merge.
+ * The library tab. Loose images — what a single-image translation produces — stand on their own
+ * and can be pulled into a group; groups can be renamed, merged, dragged into each other, or
+ * deleted in bulk with select-all.
  */
 internal fun LazyListScope.librarySection(
     groups: List<LibraryGroup>,
-    selection: LibrarySelectionState,
+    loosePages: List<SavedPage>,
+    groupSelection: LibrarySelectionState,
+    pageSelection: LibrarySelectionState,
     drag: LibraryDragState,
-    bounds: MutableMap<String, Rect>,
+    groupBounds: MutableMap<String, Rect>,
+    pageBounds: MutableMap<String, Rect>,
     onOpenGroup: (String) -> Unit,
+    onOpenPage: (String) -> Unit,
     onDeleteGroup: (String) -> Unit,
     onDeleteGroups: (Set<String>) -> Unit,
     onRenameGroup: (String, String) -> Unit,
     onMergeGroups: (String, String) -> Unit,
     onAddImagesToGroup: (String) -> Unit,
+    onDeletePages: (Set<String>) -> Unit,
+    onGroupPages: (Set<String>, String) -> Unit,
+    onMovePagesToGroup: (Set<String>, String) -> Unit,
+    onDetachPages: (Set<String>) -> Unit = {},
     onPickImages: () -> Unit,
 ) {
+    if (loosePages.isNotEmpty()) {
+        item(key = "looseTitle") {
+            SectionTitle(text = "Ảnh lẻ", trailing = "${loosePages.size} ảnh")
+        }
+        item(key = "looseActions") {
+            LoosePagesActionBar(
+                pages = loosePages,
+                selection = pageSelection,
+                groups = groups,
+                onDeletePages = {
+                    onDeletePages(pageSelection.ids)
+                    pageSelection.clear()
+                },
+                onGroupPages = { title ->
+                    onGroupPages(pageSelection.ids, title)
+                    pageSelection.clear()
+                },
+                onMovePagesToGroup = { groupId ->
+                    onMovePagesToGroup(pageSelection.ids, groupId)
+                    pageSelection.clear()
+                },
+            )
+        }
+        items(loosePages.chunked(2), key = { row -> "loose-" + row.joinToString("-") { it.id } }) { rowPages ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                rowPages.forEach { page ->
+                    val dragging = drag.sourcePageId == page.id
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .onGloballyPositioned { pageBounds[page.id] = it.boundsInWindow() }
+                            .dragAfterLongPress(
+                                key = page.id,
+                                onStart = { local -> drag.begin(page.id, null, pageBounds[page.id], local) },
+                                onDrag = { delta -> drag.move(delta, groupBounds) },
+                                onEnd = {
+                                    drag.targetGroupId?.let { target -> onMovePagesToGroup(setOf(page.id), target) }
+                                    drag.reset()
+                                },
+                                onCancel = { drag.reset() },
+                            )
+                            .offset {
+                                if (dragging) IntOffset(drag.delta.x.roundToInt(), drag.delta.y.roundToInt())
+                                else IntOffset.Zero
+                            }
+                            .zIndex(if (dragging) 2f else 0f),
+                    ) {
+                        PageCard(
+                            page = page,
+                            onOpen = {
+                                if (pageSelection.active) pageSelection.toggle(page.id) else onOpenPage(page.id)
+                            },
+                            onDelete = { onDeletePages(setOf(page.id)) },
+                            onLongPress = {
+                                pageSelection.start(page.id)
+                                drag.reset()
+                            },
+                        )
+                        if (pageSelection.active) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (page.id in pageSelection.ids) MaterialTheme.colorScheme.primary
+                                        else Color.Black.copy(alpha = 0.45f),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (page.id in pageSelection.ids) {
+                                    Icon(
+                                        Icons.Outlined.Done,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+
     item(key = "libraryTitle") {
         SectionTitle(
-            text = if (selection.active) "Đã chọn ${selection.ids.size} nhóm" else "Tất cả nhóm đã dịch",
+            text = if (groupSelection.active) "Đã chọn ${groupSelection.ids.size} nhóm" else "Nhóm đã dịch",
             trailing = if (groups.isEmpty()) null else "${groups.size} nhóm",
         )
     }
     if (groups.isEmpty()) {
-        item(key = "emptyLibrary") { EmptyLibrary(onPickImages = onPickImages) }
+        item(key = "emptyLibrary") {
+            LooseHint(onPickImages = onPickImages, looseCount = loosePages.size)
+        }
         return
     }
     item(key = "libraryActions") {
-        LibraryActionBar(
+        GroupActionBar(
             groups = groups,
-            selection = selection,
-            onMergeGroups = onMergeGroups,
+            selection = groupSelection,
             onDeleteSelected = {
-                onDeleteGroups(selection.ids)
-                selection.clear()
+                onDeleteGroups(groupSelection.ids)
+                groupSelection.clear()
             },
             onRenameGroup = onRenameGroup,
+            onMergeGroups = onMergeGroups,
         )
     }
     items(groups, key = { "library-${it.groupId}" }) { group ->
-        val dragging = drag.sourceId == group.groupId
-        val targeted = drag.targetId == group.groupId
+        val dragging = drag.sourceGroupId == group.groupId
+        val targeted = drag.targetGroupId == group.groupId
         LibraryGroupCard(
             group = group,
-            selected = group.groupId in selection.ids,
-            selectionMode = selection.active,
+            selected = group.groupId in groupSelection.ids,
+            selectionMode = groupSelection.active,
             highlightDrop = targeted,
             onOpen = {
-                if (selection.active) selection.toggle(group.groupId) else onOpenGroup(group.groupId)
+                if (groupSelection.active) groupSelection.toggle(group.groupId) else onOpenGroup(group.groupId)
             },
-            onLongPress = { selection.start(group.groupId) },
+            onLongPress = { groupSelection.start(group.groupId) },
             onDelete = { onDeleteGroup(group.groupId) },
             onAddImages = { onAddImagesToGroup(group.groupId) },
             modifier = Modifier
-                .onGloballyPositioned { bounds[group.groupId] = it.boundsInWindow() }
-                .pointerInputDrag(
+                .onGloballyPositioned { groupBounds[group.groupId] = it.boundsInWindow() }
+                .dragAfterLongPress(
                     key = group.groupId,
-                    onDragStart = { local ->
-                        drag.begin(group.groupId, bounds[group.groupId], local)
-                        selection.clear()
+                    onStart = { local ->
+                        drag.begin(null, group.groupId, groupBounds[group.groupId], local)
+                        groupSelection.clear()
                     },
-                    onDrag = { delta -> drag.move(delta, bounds) },
-                    onDragEnd = {
-                        drag.takeDrop()?.let { (source, target) -> onMergeGroups(source, target) }
+                    onDrag = { delta -> drag.move(delta, groupBounds) },
+                    onEnd = {
+                        val source = drag.sourceGroupId
+                        val target = drag.targetGroupId
+                        if (source != null && target != null) onMergeGroups(source, target)
                         drag.reset()
                     },
-                    onDragCancel = { drag.reset() },
+                    onCancel = { drag.reset() },
                 )
                 .offset {
                     if (dragging) IntOffset(drag.delta.x.roundToInt(), drag.delta.y.roundToInt()) else IntOffset.Zero
@@ -248,35 +359,205 @@ internal fun LazyListScope.librarySection(
     }
 }
 
-private fun Modifier.pointerInputDrag(
+private fun Modifier.dragAfterLongPress(
     key: String,
-    onDragStart: (Offset) -> Unit,
+    onStart: (Offset) -> Unit,
     onDrag: (Offset) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    onEnd: () -> Unit,
+    onCancel: () -> Unit,
 ): Modifier = this.then(
     Modifier.pointerInput(key) {
         detectDragGesturesAfterLongPress(
-            onDragStart = onDragStart,
+            onDragStart = onStart,
             onDrag = { change, delta ->
                 change.consume()
                 onDrag(delta)
             },
-            onDragEnd = onDragEnd,
-            onDragCancel = onDragCancel,
+            onDragEnd = onEnd,
+            onDragCancel = onCancel,
         )
     },
 )
 
 @Composable
-private fun LibraryActionBar(
+private fun LooseHint(onPickImages: () -> Unit, looseCount: Int) {
+    GroupCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = if (looseCount == 0) "Chưa có ảnh nào" else "Ảnh lẻ đang đứng riêng",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Dịch một ảnh thì ảnh đó nằm riêng ở mục Ảnh lẻ. Dịch từ hai ảnh trở lên sẽ tạo nhóm. " +
+                    "Có thể kéo ảnh lẻ thả lên một nhóm để đưa vào nhóm đó.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onPickImages) { Text("Chọn ảnh") }
+        }
+    }
+}
+
+/** Actions for the loose images: select all, make a group, move into a group, delete. */
+@Composable
+private fun LoosePagesActionBar(
+    pages: List<SavedPage>,
+    selection: LibrarySelectionState,
+    groups: List<LibraryGroup>,
+    onDeletePages: () -> Unit,
+    onGroupPages: (String) -> Unit,
+    onMovePagesToGroup: (String) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    var grouping by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    val defaultTitle = remember(selection.ids) {
+        pages.firstOrNull { it.id in selection.ids }?.title?.substringBeforeLast('.')?.ifBlank { null }
+            ?: "Nhóm mới"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (selection.active) "Đã chọn ${selection.ids.size} ảnh" else "${pages.size} ảnh lẻ",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selection.active) {
+                    TextButton(onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (selection.ids.size == pages.size) selection.clear() else selection.selectAll(pages.map { it.id })
+                    }) {
+                        Text(if (selection.ids.size == pages.size) "Bỏ chọn" else "Chọn tất cả")
+                    }
+                } else {
+                    TextButton(onClick = { selection.active = true }) { Text("Chọn") }
+                }
+            }
+            if (selection.active) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { grouping = true }, enabled = selection.ids.isNotEmpty()) {
+                        Icon(Icons.Outlined.PlaylistAdd, contentDescription = "Tạo nhóm từ ảnh đã chọn")
+                    }
+                    IconButton(
+                        onClick = { moving = true },
+                        enabled = selection.ids.isNotEmpty() && groups.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Outlined.Merge, contentDescription = "Đưa vào nhóm có sẵn")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { confirmingDelete = true }, enabled = selection.ids.isNotEmpty()) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Xoá ảnh đã chọn",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    IconButton(onClick = { selection.clear() }) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Thoát chọn")
+                    }
+                }
+            }
+        }
+    }
+
+    if (grouping) {
+        var title by remember(defaultTitle) { mutableStateOf(defaultTitle) }
+        AlertDialog(
+            onDismissRequest = { grouping = false },
+            title = { Text("Tạo nhóm từ ${selection.ids.size} ảnh") },
+            text = {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(60) },
+                    singleLine = true,
+                    label = { Text("Tên nhóm") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onGroupPages(title)
+                    grouping = false
+                }) { Text("Tạo nhóm") }
+            },
+            dismissButton = { TextButton(onClick = { grouping = false }) { Text("Huỷ") } },
+        )
+    }
+
+    if (moving) {
+        AlertDialog(
+            onDismissRequest = { moving = false },
+            title = { Text("Đưa ${selection.ids.size} ảnh vào nhóm") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    groups.forEach { target ->
+                        Text(
+                            text = "${target.title} · ${target.totalPages} ảnh",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onMovePagesToGroup(target.groupId)
+                                    moving = false
+                                }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { moving = false }) { Text("Huỷ") } },
+        )
+    }
+
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text("Xoá ${selection.ids.size} ảnh?") },
+            text = { Text("Ảnh đã dịch và dữ liệu nhận diện sẽ bị xoá khỏi máy.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeletePages()
+                    confirmingDelete = false
+                }) { Text("Xoá") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text("Huỷ") } },
+        )
+    }
+}
+
+/** Actions for the groups: select all, rename, merge, delete. */
+@Composable
+private fun GroupActionBar(
     groups: List<LibraryGroup>,
     selection: LibrarySelectionState,
-    onMergeGroups: (String, String) -> Unit,
     onDeleteSelected: () -> Unit,
     onRenameGroup: (String, String) -> Unit,
+    onMergeGroups: (String, String) -> Unit,
 ) {
     var renaming by remember { mutableStateOf<LibraryGroup?>(null) }
+    var confirmingDelete by remember { mutableStateOf(false) }
     val selected = groups.filter { it.groupId in selection.ids }
     val haptics = LocalHapticFeedback.current
 
@@ -324,7 +605,7 @@ private fun LibraryActionBar(
                         Icon(Icons.Outlined.Merge, contentDescription = "Gộp các nhóm đã chọn")
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = onDeleteSelected) {
+                    IconButton(onClick = { confirmingDelete = true }, enabled = selected.isNotEmpty()) {
                         Icon(
                             Icons.Outlined.DeleteOutline,
                             contentDescription = "Xoá nhóm đã chọn",
@@ -359,6 +640,21 @@ private fun LibraryActionBar(
                 }) { Text("Lưu") }
             },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text("Huỷ") } },
+        )
+    }
+
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text("Xoá ${selection.ids.size} nhóm?") },
+            text = { Text("Toàn bộ ảnh trong các nhóm này sẽ bị xoá khỏi máy.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteSelected()
+                    confirmingDelete = false
+                }) { Text("Xoá") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text("Huỷ") } },
         )
     }
 }

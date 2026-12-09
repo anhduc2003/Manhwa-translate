@@ -164,6 +164,14 @@ fun GroupScreen(
                         }) {
                             Text(if (selected.size == pages.size) "Bỏ chọn" else "Chọn tất cả")
                         }
+                        TextButton(
+                            onClick = {
+                                viewModel.detachPages(selected)
+                                selecting = false
+                                selected = emptySet()
+                            },
+                            enabled = selected.isNotEmpty(),
+                        ) { Text("Tách ra") }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { if (otherGroups.isNotEmpty()) moving = true }, enabled = selected.isNotEmpty()) {
                             Icon(Icons.Outlined.DriveFileMove, contentDescription = "Chuyển sang nhóm khác")

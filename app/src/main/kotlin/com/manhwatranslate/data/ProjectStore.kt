@@ -97,10 +97,9 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                     val existingIds = _pages.value.mapTo(HashSet()) { it.id }
                     _pages.value = _pages.value + loaded.filterNot { it.id in existingIds }
                 }
-                // Groups a previous version never stored are named after their first page, so the
-                // library keeps working with a library written before groups existed.
                 _groups.value = reconcileGroupRecords(loadGroups(), _pages.value)
                 persistGroups(_groups.value)
+                loosenSingleImageGroups(loadGroups())
             }
             indexReady.complete(Unit)
         }
@@ -160,8 +159,9 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
             val updated = listOf(page) + _pages.value.filterNot { it.id == id }
             persistIndex(updated)
             _pages.value = updated
+            // A single translated image is a loose page, not a group of one.
             val group = _groups.value.firstOrNull { it.id == groupId }
-            if (group == null) {
+            if (group == null && groupId.isNotBlank()) {
                 _groups.value = _groups.value + PageGroup(
                     id = groupId,
                     title = defaultGroupTitle(updated.filter { it.groupId == groupId }),
@@ -200,6 +200,29 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         }
 
     // ---- Groups ----
+
+    /**
+     * A single translated image used to become a group of one. Those groups turn back into loose
+     * images on the first start after the upgrade, so the library matches what a single image now
+     * produces; a group the user renamed is left alone.
+     */
+    private fun loosenSingleImageGroups(stored: List<PageGroup>) {
+        val loosen = groupsToLoosen(stored, _pages.value)
+        if (loosen.isEmpty()) return
+        val loosened = _pages.value.filter { it.groupId in loosen }.map { it.id }.toSet()
+        val normalized = normalizePageOrder(
+            _pages.value.map { page ->
+                if (page.id in loosened) page.copy(groupId = "", pageIndex = 0, pageCount = 1) else page
+            },
+        )
+        for (page in normalized) {
+            if (page.id in loosened) writeRecord(page)
+        }
+        persistIndex(normalized)
+        _pages.value = normalized
+        _groups.value = _groups.value.filterNot { it.id in loosen }
+        persistGroups(_groups.value)
+    }
 
     private fun commit(newPages: List<SavedPage>, newGroups: List<PageGroup>) {
         val before = _pages.value.associateBy { it.id }
@@ -249,6 +272,22 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 createdAt = existingGroup?.createdAt ?: System.currentTimeMillis(),
             )
             commit(normalized, groups.filter { group -> normalized.any { it.groupId == group.id } })
+        }
+    }
+
+    /** Takes pages out of their group; they become the loose images the library shows on their own. */
+    suspend fun detachPages(pageIds: Collection<String>) = withContext(Dispatchers.IO) {
+        if (pageIds.isEmpty()) return@withContext
+        awaitIndexLoaded()
+        val ids = pageIds.toSet()
+        storeMutex.withLock {
+            val current = _pages.value
+            if (current.none { it.id in ids }) return@withLock
+            val detached = current.map { page ->
+                if (page.id in ids) page.copy(groupId = "", pageIndex = 0, pageCount = 1) else page
+            }
+            val normalized = normalizePageOrder(detached)
+            commit(normalized, _groups.value.filter { group -> normalized.any { it.groupId == group.id } })
         }
     }
 
