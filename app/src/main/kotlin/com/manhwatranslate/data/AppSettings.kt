@@ -7,6 +7,7 @@ import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
@@ -21,6 +22,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class AppSettings(
     val sourceScript: SourceScript = SourceScript.AUTO,
+    /**
+     * The language printed on the page. Auto reads it from the script and, for a Latin page, from
+     * the words themselves — a Spanish or Indonesian manhwa used to be announced as English.
+     */
+    val sourceLanguage: SourceLanguage = SourceLanguage.AUTO,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val provider: TranslationProviderType = TranslationProviderType.FREE_AUTO,
     val openAiBaseUrl: String = "https://api.openai.com/v1",
@@ -93,6 +99,7 @@ data class AppSettings(
      */
     fun translationVariant(): String = buildString {
         append(provider.name).append('|').append(target.name).append('|')
+        append(sourceLanguage.name).append('|').append(sourceScript.name).append('|')
         append(openAiBaseUrl).append('|').append(openAiModel).append('|').append(geminiModel).append('|')
         append(deeplPro).append('|').append(libreTranslateUrl).append('|')
         append(toTranslationTuning())

@@ -113,6 +113,7 @@ import com.manhwatranslate.core.layout.LetteringCoverage
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationProviderType
@@ -319,7 +320,11 @@ internal fun SettingsContent(
                 item {
                     BentoLanguageSelector(
                         palette = palette,
-                        sourceLabel = settings.sourceScript.shortLabel,
+                        sourceLabel = if (settings.sourceLanguage != SourceLanguage.AUTO) {
+                            settings.sourceLanguage.shortLabel
+                        } else {
+                            settings.sourceScript.shortLabel
+                        },
                         targetLabel = settings.target.label,
                         onSourceClick = { activeSheet = SettingsSheet.SOURCE_LANG },
                         onTargetClick = { activeSheet = SettingsSheet.TARGET_LANG },
@@ -457,11 +462,18 @@ internal fun SettingsContent(
             when (sheet) {
                 SettingsSheet.SOURCE_LANG -> SelectionListSheet(
                     palette = palette,
-                    title = "Chữ trên ảnh",
-                    options = SourceScript.entries.map { it to it.label },
-                    selected = settings.sourceScript,
-                    onSelect = { script ->
-                        onUpdate { it.copy(sourceScript = script) }
+                    title = "Ngôn ngữ trên ảnh",
+                    options = SourceLanguage.entries.map { language ->
+                        val note = when (language) {
+                            SourceLanguage.AUTO -> "đọc chữ trên ảnh rồi tự chọn, kể cả Tây Ban Nha / Indonesia"
+                            else -> "dịch thẳng sang ${settings.target.label}"
+                        }
+                        language to "${language.label} — $note"
+                    },
+                    selected = settings.sourceLanguage,
+                    onSelect = { language ->
+                        // The script the OCR looks for follows the pick, so both stay in step.
+                        onUpdate { it.copy(sourceLanguage = language, sourceScript = language.script) }
                         activeSheet = null
                     },
                     onClose = { activeSheet = null },

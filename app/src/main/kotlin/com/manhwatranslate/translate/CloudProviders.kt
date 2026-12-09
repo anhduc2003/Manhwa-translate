@@ -1,5 +1,6 @@
 package com.manhwatranslate.translate
 
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -11,7 +12,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** Google Cloud Translation v2, the classic key-in-URL REST API. */
-class GoogleCloudTranslationProvider(private val apiKey: String) : TranslationProvider {
+class GoogleCloudTranslationProvider(
+    private val apiKey: String,
+    private val source: SourceLanguage = SourceLanguage.AUTO,
+) : TranslationProvider {
 
     override val id: String = "google_cloud"
     override val displayName: String = "Google Cloud Translation"
@@ -26,7 +30,8 @@ class GoogleCloudTranslationProvider(private val apiKey: String) : TranslationPr
         val payload = buildJsonObject {
             put("q", buildJsonArray { texts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             put("target", target.code.substringBefore("-"))
-            if (!sourceLanguage.isAuto) put("source", sourceLanguage.bcp47)
+            val code = sourceCode(sourceLanguage)
+            if (code != null) put("source", code)
             put("format", "text")
         }
         val body = HttpJson.post(
@@ -47,6 +52,16 @@ class GoogleCloudTranslationProvider(private val apiKey: String) : TranslationPr
         return values
     }
 
+    /** The explicit language wins; a script-only hint still names the family; auto lets Google guess. */
+    private fun sourceCode(script: SourceScript): String? = when {
+        source != SourceLanguage.AUTO -> source.bcp47
+        script == SourceScript.LATIN -> "en"
+        script == SourceScript.KOREAN -> "ko"
+        script == SourceScript.JAPANESE -> "ja"
+        script == SourceScript.CHINESE -> "zh"
+        else -> null
+    }
+
     private fun unescape(value: String): String = value
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
@@ -59,6 +74,7 @@ class GoogleCloudTranslationProvider(private val apiKey: String) : TranslationPr
 class DeepLTranslationProvider(
     private val apiKey: String,
     private val pro: Boolean,
+    private val source: SourceLanguage = SourceLanguage.AUTO,
 ) : TranslationProvider {
 
     override val id: String = "deepl"
@@ -76,7 +92,7 @@ class DeepLTranslationProvider(
         val payload = buildJsonObject {
             put("text", buildJsonArray { texts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             put("target_lang", deeplCode(target))
-            if (!sourceLanguage.isAuto) put("source_lang", deeplCode(sourceLanguage))
+            sourceCode(sourceLanguage)?.let { put("source_lang", it) }
             put("preserve_formatting", true)
         }
         val body = HttpJson.post(
@@ -101,11 +117,16 @@ class DeepLTranslationProvider(
             else -> language.code.uppercase()
         }
 
-    private fun deeplCode(script: SourceScript): String = when (script) {
-        SourceScript.KOREAN -> "KO"
-        SourceScript.JAPANESE -> "JA"
-        SourceScript.CHINESE -> "ZH"
-        SourceScript.LATIN -> "EN"
-        SourceScript.AUTO -> "EN"
+    /**
+     * DeepL detects the source itself, so an auto page is left to it; a Spanish or Indonesian
+     * page used to be announced as English, which is exactly what made those pages read wrong.
+     */
+    private fun sourceCode(script: SourceScript): String? = when {
+        source != SourceLanguage.AUTO -> source.bcp47.substringBefore('-').uppercase()
+        script == SourceScript.LATIN -> "EN"
+        script == SourceScript.KOREAN -> "KO"
+        script == SourceScript.JAPANESE -> "JA"
+        script == SourceScript.CHINESE -> "ZH"
+        else -> null
     }
 }

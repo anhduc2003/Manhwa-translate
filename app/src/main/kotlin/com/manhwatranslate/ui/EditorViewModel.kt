@@ -2777,6 +2777,7 @@ class EditorViewModel(
                         model = _state.value.aiModel,
                         tuning = tuned,
                         requireKey = preset.requiresApiKey,
+                        source = settings.sourceLanguage,
                     )
                 } else {
                     container.providerFor(settings.copy(customTranslationPrompt = tuned.customPrompt))

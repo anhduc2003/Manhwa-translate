@@ -1,5 +1,6 @@
 package com.manhwatranslate.translate
 
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.translate.FallbackTranslationProvider
@@ -18,7 +19,9 @@ import kotlinx.serialization.json.put
  * good Korean/Japanese/Chinese → Vietnamese, and it takes a whole page of bubbles in one request
  * by repeating the `q` parameter. Two hosts are tried so a block on one does not lose the source.
  */
-class GoogleFreeTranslationProvider : TranslationProvider {
+class GoogleFreeTranslationProvider(
+    private val source: SourceLanguage = SourceLanguage.AUTO,
+) : TranslationProvider {
 
     override val id: String = "google_free"
     override val displayName: String = "Google Dịch (miễn phí)"
@@ -30,7 +33,7 @@ class GoogleFreeTranslationProvider : TranslationProvider {
         target: TranslationLanguage,
     ): List<String> {
         if (texts.isEmpty()) return texts
-        val source = FreeCodes.source(sourceLanguage, texts)
+        val source = FreeCodes.source(sourceLanguage, texts, source)
         val targetCode = FreeCodes.target(target)
         var lastError: TranslationFailure? = null
         for (host in HOSTS) {
@@ -89,7 +92,9 @@ class GoogleFreeTranslationProvider : TranslationProvider {
  * MyMemory, a free translation memory. No key and no account, but a 500-byte query limit and a
  * daily word allowance, so each line goes as its own request and long lines are split.
  */
-class MyMemoryTranslationProvider : TranslationProvider {
+class MyMemoryTranslationProvider(
+    private val source: SourceLanguage = SourceLanguage.AUTO,
+) : TranslationProvider {
 
     override val id: String = "mymemory"
     override val displayName: String = "MyMemory (miễn phí)"
@@ -101,7 +106,7 @@ class MyMemoryTranslationProvider : TranslationProvider {
         target: TranslationLanguage,
     ): List<String> {
         if (texts.isEmpty()) return texts
-        val source = FreeCodes.source(sourceLanguage, texts)
+        val source = FreeCodes.source(sourceLanguage, texts, source)
         val langpair = "$source|${FreeCodes.target(target)}"
         return texts.map { text -> translateOne(text, langpair) }
     }
@@ -137,7 +142,10 @@ class MyMemoryTranslationProvider : TranslationProvider {
 }
 
 /** A LibreTranslate server the user runs themselves: free, no quota, no third party. */
-class LibreTranslateProvider(private val baseUrl: String) : TranslationProvider {
+class LibreTranslateProvider(
+    private val baseUrl: String,
+    private val source: SourceLanguage = SourceLanguage.AUTO,
+) : TranslationProvider {
 
     override val id: String = "libretranslate"
     override val displayName: String = "LibreTranslate"
@@ -154,7 +162,7 @@ class LibreTranslateProvider(private val baseUrl: String) : TranslationProvider 
         }
         val payload = buildJsonObject {
             put("q", buildJsonArray { texts.forEach { add(JsonPrimitive(it)) } })
-            put("source", libreCode(FreeCodes.source(sourceLanguage, texts)))
+            put("source", libreCode(FreeCodes.source(sourceLanguage, texts, source)))
             put("target", libreCode(FreeCodes.target(target)))
             put("format", "text")
         }
@@ -180,10 +188,13 @@ class LibreTranslateProvider(private val baseUrl: String) : TranslationProvider 
 object FreeProviders {
 
     /** Every source, for the settings screen's own check. */
-    fun all(libreTranslateUrl: String): List<TranslationProvider> = buildList {
-        add(GoogleFreeTranslationProvider())
-        add(MyMemoryTranslationProvider())
-        if (libreTranslateUrl.isNotBlank()) add(LibreTranslateProvider(libreTranslateUrl))
+    fun all(
+        libreTranslateUrl: String,
+        source: SourceLanguage = SourceLanguage.AUTO,
+    ): List<TranslationProvider> = buildList {
+        add(GoogleFreeTranslationProvider(source))
+        add(MyMemoryTranslationProvider(source))
+        if (libreTranslateUrl.isNotBlank()) add(LibreTranslateProvider(libreTranslateUrl, source))
     }
 
     /**
@@ -192,10 +203,10 @@ object FreeProviders {
      */
     private val chains = HashMap<String, TranslationProvider>()
 
-    fun chain(libreTranslateUrl: String): TranslationProvider {
-        val key = libreTranslateUrl.trim()
+    fun chain(libreTranslateUrl: String, source: SourceLanguage = SourceLanguage.AUTO): TranslationProvider {
+        val key = libreTranslateUrl.trim() + "|" + source.name
         return synchronized(chains) {
-            chains.getOrPut(key) { FallbackTranslationProvider(all(key)) }
+            chains.getOrPut(key) { FallbackTranslationProvider(all(libreTranslateUrl, source)) }
         }
     }
 }
@@ -209,22 +220,19 @@ internal object FreeCodes {
         else -> language.code
     }
 
-    fun source(script: SourceScript, texts: List<String>): String = when (script) {
-        SourceScript.KOREAN -> "ko"
-        SourceScript.JAPANESE -> "ja"
-        SourceScript.CHINESE -> "zh-CN"
-        SourceScript.LATIN -> "en"
-        SourceScript.AUTO -> sniff(texts)
-    }
-
-    /** Automatic mode reads the script off the page: a Latin page sent as Korean comes back garbled. */
-    private fun sniff(texts: List<String>): String {
-        val sample = texts.joinToString(" ")
-        return when {
-            sample.any { it in '\uAC00'..'\uD7A3' || it in '\u1100'..'\u11FF' } -> "ko"
-            sample.any { it in '\u3040'..'\u30FF' } -> "ja"
-            sample.any { it in '\u4E00'..'\u9FFF' } -> "zh-CN"
-            else -> "en"
+    /**
+     * The language the endpoint is told the page is in. The explicit setting wins; otherwise the
+     * script and the words decide, so a Spanish or Indonesian page is no longer sent as English.
+     */
+    fun source(
+        script: SourceScript,
+        texts: List<String>,
+        language: SourceLanguage = SourceLanguage.AUTO,
+    ): String {
+        val resolved = if (language != SourceLanguage.AUTO) language else SourceLanguage.forPage(script, texts)
+        return when (resolved) {
+            SourceLanguage.CHINESE_TRADITIONAL -> "zh-TW"
+            else -> resolved.bcp47.ifBlank { "auto" }
         }
     }
 }

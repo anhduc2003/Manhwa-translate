@@ -1,5 +1,6 @@
 package com.manhwatranslate.translate
 
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
@@ -22,6 +23,7 @@ class OpenAiTranslationProvider(
     private val model: String,
     private val tuning: TranslationTuning = TranslationTuning(),
     private val requireKey: Boolean = true,
+    private val source: SourceLanguage = SourceLanguage.AUTO,
 ) : ContextualTranslationProvider {
 
     override val id: String = "openai"
@@ -45,7 +47,7 @@ class OpenAiTranslationProvider(
             throw TranslationException("Chưa nhập API key cho $baseUrl")
         }
         val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
-        val payload = chatPayload(model, texts, target, context, tuning)
+        val payload = chatPayload(model, texts, target, context, tuning, sourceLanguage, source)
         val headers = if (cleanKey.isNotBlank()) mapOf("Authorization" to "Bearer $cleanKey") else emptyMap()
         val response = HttpJson.post(
             url = endpoint,
@@ -85,14 +87,17 @@ internal fun chatPayload(
     target: TranslationLanguage,
     context: TranslationContext,
     tuning: TranslationTuning,
+    script: SourceScript = SourceScript.AUTO,
+    source: SourceLanguage = SourceLanguage.AUTO,
 ): JsonObject = buildJsonObject {
+    val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
     put("model", model)
     put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
     put("messages", buildJsonArray {
         add(
             buildJsonObject {
                 put("role", "system")
-                put("content", LlmPrompt.system(target, tuning))
+                put("content", LlmPrompt.system(target, tuning, source = script, language = language))
             },
         )
         add(
@@ -109,6 +114,7 @@ class GeminiTranslationProvider(
     private val apiKey: String,
     private val model: String,
     private val tuning: TranslationTuning = TranslationTuning(),
+    private val source: SourceLanguage = SourceLanguage.AUTO,
 ) : ContextualTranslationProvider {
 
     override val id: String = "gemini"
@@ -124,7 +130,7 @@ class GeminiTranslationProvider(
         if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
-        val payload = geminiPayload(texts, target, context, tuning)
+        val payload = geminiPayload(texts, target, context, tuning, sourceLanguage, source)
         val response = HttpJson.post(endpoint, payload.toString())
         val content = response["candidates"]
             ?.jsonArray
@@ -166,8 +172,12 @@ internal fun geminiPayload(
     target: TranslationLanguage,
     context: TranslationContext,
     tuning: TranslationTuning,
+    script: SourceScript = SourceScript.AUTO,
+    source: SourceLanguage = SourceLanguage.AUTO,
 ): JsonObject = buildJsonObject {
-    val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
+    val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
+    val prompt = LlmPrompt.system(target, tuning, source = script, language = language) +
+        "\n\n" + LlmPrompt.user(texts, context)
     put("contents", buildJsonArray {
         add(
             buildJsonObject {

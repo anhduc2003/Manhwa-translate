@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
@@ -174,6 +175,28 @@ class LlmPromptHelpersTest {
 
         val auto = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning(), compact = true)
         assertFalse(auto.contains("Ngôn ngữ nguồn:"))
+    }
+
+    @Test
+    fun `a Spanish page is told the Spanish register rules`() {
+        val prompt = LlmPrompt.system(
+            target = TranslationLanguage.VIETNAMESE,
+            language = SourceLanguage.SPANISH,
+        )
+        assertTrue(prompt.contains("tiếng Tây Ban Nha"), prompt)
+        assertTrue(prompt.contains("usted"), prompt)
+        assertTrue(prompt.contains("tú"), prompt)
+    }
+
+    @Test
+    fun `an Indonesian page is told how its politeness works`() {
+        val prompt = LlmPrompt.system(
+            target = TranslationLanguage.VIETNAMESE,
+            language = SourceLanguage.INDONESIAN,
+        )
+        assertTrue(prompt.contains("tiếng Indonesia"), prompt)
+        assertTrue(prompt.contains("aku/kamu"), prompt)
+        assertTrue(prompt.contains("saya/Anda"), prompt)
     }
 
     @Test

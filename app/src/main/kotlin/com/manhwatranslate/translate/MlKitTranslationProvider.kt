@@ -5,6 +5,7 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -16,7 +17,9 @@ import kotlinx.coroutines.sync.withLock
  * Google's on-device model. Free and offline once the ~30 MB language pack is downloaded,
  * which makes it the default so the app works without any API key.
  */
-class MlKitTranslationProvider : TranslationProvider {
+class MlKitTranslationProvider(
+    private val source: SourceLanguage = SourceLanguage.AUTO,
+) : TranslationProvider {
 
     override val id: String = "mlkit"
     override val displayName: String = "ML Kit (trên máy)"
@@ -72,26 +75,26 @@ class MlKitTranslationProvider : TranslationProvider {
         }
 
     /**
-     * Auto mode has no idea what the page is written in, and treating every page as Korean
-     * garbles English lettering. The text itself says which model to use.
+     * Auto mode reads the page itself — script first, then the Latin words — so a Spanish or
+     * Indonesian page opens the right ML Kit pack instead of the English one.
      */
     private fun sniffSource(texts: List<String>, script: SourceScript): String {
-        if (script != SourceScript.AUTO) return mlkitSourceCode(script)
-        val sample = texts.joinToString(" ")
-        return when {
-            sample.any { it in '\uAC00'..'\uD7A3' || it in '\u1100'..'\u11FF' } -> TranslateLanguage.KOREAN
-            sample.any { it in '\u3040'..'\u30FF' } -> TranslateLanguage.JAPANESE
-            sample.any { it in '\u4E00'..'\u9FFF' } -> TranslateLanguage.CHINESE
-            else -> TranslateLanguage.ENGLISH
-        }
+        val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
+        return language.mlkitSourceCode()
     }
 
-    private fun mlkitSourceCode(script: SourceScript): String = when (script) {
-        SourceScript.KOREAN -> TranslateLanguage.KOREAN
-        SourceScript.JAPANESE -> TranslateLanguage.JAPANESE
-        SourceScript.CHINESE -> TranslateLanguage.CHINESE
-        SourceScript.LATIN -> TranslateLanguage.ENGLISH
-        SourceScript.AUTO -> TranslateLanguage.KOREAN
+    /** A picked language goes straight to ML Kit; Spanish and Indonesian are supported there. */
+    private fun SourceLanguage.mlkitSourceCode(): String = when (this) {
+        SourceLanguage.ENGLISH -> TranslateLanguage.ENGLISH
+        SourceLanguage.SPANISH -> TranslateLanguage.SPANISH
+        SourceLanguage.INDONESIAN -> TranslateLanguage.INDONESIAN
+        SourceLanguage.PORTUGUESE -> TranslateLanguage.PORTUGUESE
+        SourceLanguage.FRENCH -> TranslateLanguage.FRENCH
+        SourceLanguage.KOREAN -> TranslateLanguage.KOREAN
+        SourceLanguage.CHINESE_SIMPLIFIED, SourceLanguage.CHINESE_TRADITIONAL -> TranslateLanguage.CHINESE
+        SourceLanguage.JAPANESE -> TranslateLanguage.JAPANESE
+        SourceLanguage.THAI -> TranslateLanguage.THAI
+        SourceLanguage.AUTO -> TranslateLanguage.ENGLISH
     }
 
     fun close() {

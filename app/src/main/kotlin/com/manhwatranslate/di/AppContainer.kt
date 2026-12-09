@@ -128,7 +128,8 @@ class AppContainer(context: Context) {
             token = settings.paddleOcrToken,
         )
     }
-    val onDeviceTranslator = MlKitTranslationProvider()
+    /** One ML Kit client per page language: the downloaded pack is reused per language. */
+    private val mlKitTranslators = java.util.concurrent.ConcurrentHashMap<com.manhwatranslate.core.model.SourceLanguage, MlKitTranslationProvider>()
 
     val aiAssistantService = com.manhwatranslate.ai.AiAssistantService()
 
@@ -186,17 +187,27 @@ class AppContainer(context: Context) {
         // The prompt-carrying backends localize their own output. The plain machine-translation
         // APIs (Google Cloud, DeepL) and the keyless sources have no prompt, so their output is
         // localized here.
-        TranslationProviderType.FREE_AUTO -> localized(FreeProviders.chain(settings.libreTranslateUrl), settings)
-        TranslationProviderType.ON_DEVICE -> localized(onDeviceTranslator, settings)
-        TranslationProviderType.GOOGLE_FREE -> localized(GoogleFreeTranslationProvider(), settings)
-        TranslationProviderType.MYMEMORY -> localized(MyMemoryTranslationProvider(), settings)
-        TranslationProviderType.LIBRE_TRANSLATE -> localized(LibreTranslateProvider(settings.libreTranslateUrl), settings)
+        TranslationProviderType.FREE_AUTO -> localized(
+            FreeProviders.chain(settings.libreTranslateUrl, settings.sourceLanguage),
+            settings,
+        )
+        TranslationProviderType.ON_DEVICE -> localized(mlKitFor(settings), settings)
+        TranslationProviderType.GOOGLE_FREE -> localized(GoogleFreeTranslationProvider(settings.sourceLanguage), settings)
+        TranslationProviderType.MYMEMORY -> localized(MyMemoryTranslationProvider(settings.sourceLanguage), settings)
+        TranslationProviderType.LIBRE_TRANSLATE -> localized(
+            LibreTranslateProvider(settings.libreTranslateUrl, settings.sourceLanguage),
+            settings,
+        )
         TranslationProviderType.GOOGLE_CLOUD -> localized(
-            GoogleCloudTranslationProvider(requireKey(settings.provider)),
+            GoogleCloudTranslationProvider(requireKey(settings.provider), settings.sourceLanguage),
             settings,
         )
         TranslationProviderType.DEEPL -> localized(
-            DeepLTranslationProvider(apiKey = requireKey(settings.provider), pro = settings.deeplPro),
+            DeepLTranslationProvider(
+                apiKey = requireKey(settings.provider),
+                pro = settings.deeplPro,
+                source = settings.sourceLanguage,
+            ),
             settings,
         )
         TranslationProviderType.OPENAI_COMPATIBLE -> OpenAiTranslationProvider(
@@ -204,11 +215,13 @@ class AppContainer(context: Context) {
             apiKey = requireKey(settings.provider),
             model = settings.openAiModel,
             tuning = settings.toTranslationTuning(),
+            source = settings.sourceLanguage,
         )
         TranslationProviderType.GEMINI -> GeminiTranslationProvider(
             apiKey = requireKey(settings.provider),
             model = settings.geminiModel,
             tuning = settings.toTranslationTuning(),
+            source = settings.sourceLanguage,
         )
     }
 
@@ -226,12 +239,21 @@ class AppContainer(context: Context) {
      */
     fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
-        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(onDeviceTranslator, settings))
+        settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(mlKitFor(settings), settings))
         else -> listOf(
-            localized(FreeProviders.chain(settings.libreTranslateUrl), settings),
-            localized(onDeviceTranslator, settings),
+            localized(FreeProviders.chain(settings.libreTranslateUrl, settings.sourceLanguage), settings),
+            localized(mlKitFor(settings), settings),
         )
     }
+
+    /**
+     * The on-device model is built per settings because the language on the page changes which
+     * ML Kit model it opens; the instance keeps its downloaded language packs either way.
+     */
+    private fun mlKitFor(settings: AppSettings): TranslationProvider =
+        mlKitTranslators.getOrPut(settings.sourceLanguage) {
+            MlKitTranslationProvider(settings.sourceLanguage)
+        }
 
     private fun requireKey(provider: TranslationProviderType): String =
         secretsStore.apiKey(provider)

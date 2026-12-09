@@ -15,6 +15,80 @@ enum class SourceScript(val bcp47: String, val label: String, val shortLabel: St
     val isAuto: Boolean get() = this == AUTO
 }
 
+/**
+ * The language actually printed on the page. A Latin page used to be assumed English, so a Spanish
+ * or Indonesian manhwa was sent to Google as English and to the model as "read the English
+ * translation of a manhwa" — the reason those sources came back worse than English.
+ */
+@Serializable
+enum class SourceLanguage(
+    val bcp47: String,
+    val label: String,
+    val shortLabel: String,
+    val promptName: String,
+    val script: SourceScript,
+) {
+    AUTO("", "Tự động nhận diện", "Tự động", "", SourceScript.AUTO),
+    ENGLISH("en", "Tiếng Anh", "Anh", "tiếng Anh", SourceScript.LATIN),
+    SPANISH("es", "Tiếng Tây Ban Nha", "T.Ban Nha", "tiếng Tây Ban Nha", SourceScript.LATIN),
+    INDONESIAN("id", "Tiếng Indonesia", "Indonesia", "tiếng Indonesia", SourceScript.LATIN),
+    PORTUGUESE("pt", "Tiếng Bồ Đào Nha", "B.Đào Nha", "tiếng Bồ Đào Nha", SourceScript.LATIN),
+    FRENCH("fr", "Tiếng Pháp", "Pháp", "tiếng Pháp", SourceScript.LATIN),
+    KOREAN("ko", "Tiếng Hàn", "Hàn", "tiếng Hàn", SourceScript.KOREAN),
+    CHINESE_SIMPLIFIED("zh-CN", "Tiếng Trung (giản thể)", "Trung giản thể", "tiếng Trung giản thể", SourceScript.CHINESE),
+    CHINESE_TRADITIONAL("zh-TW", "Tiếng Trung (phồn thể)", "Trung phồn thể", "tiếng Trung phồn thể", SourceScript.CHINESE),
+    JAPANESE("ja", "Tiếng Nhật", "Nhật", "tiếng Nhật", SourceScript.JAPANESE),
+    THAI("th", "Tiếng Thái", "Thái", "tiếng Thái", SourceScript.AUTO),
+    ;
+
+    val isAuto: Boolean get() = this == AUTO
+
+    /** Distinctive words that usually appear on a page of this language. */
+    private val hints: List<String> get() = when (this) {
+        SPANISH -> listOf(" el ", " la ", " los ", " las ", " que ", " de ", "¿", "¡", "ñ", "ción", " del ")
+        INDONESIAN -> listOf(" yang ", " dan ", " tidak ", " aku ", " kamu ", " dengan ", " untuk ", " ini ", " itu ")
+        PORTUGUESE -> listOf(" não ", " você ", " uma ", " para ", " com ", " isso ", "ção", "ã", "õ")
+        FRENCH -> listOf(" les ", " des ", " une ", " est ", " pas ", " que ", " avec ", " pour ", "é ", "ç")
+        else -> emptyList()
+    }
+
+    companion object {
+        /**
+         * Guesses the Latin language from the words on the page. Wrong guesses cost quality, so
+         * only clear evidence counts and everything else stays English, the most common source.
+         */
+        /** The language a batch is really in: the picked one, else read off the script and words. */
+        fun forPage(script: SourceScript, texts: List<String>): SourceLanguage = when (script) {
+            SourceScript.KOREAN -> KOREAN
+            SourceScript.CHINESE -> CHINESE_SIMPLIFIED
+            SourceScript.JAPANESE -> JAPANESE
+            SourceScript.LATIN -> sniffLatin(texts)
+            SourceScript.AUTO -> detect(texts)
+        }
+
+        /** Auto mode: the script first, then the Latin words. */
+        fun detect(texts: List<String>): SourceLanguage {
+            val sample = texts.joinToString(" ")
+            return when {
+                sample.any { it in '\uAC00'..'\uD7A3' || it in '\u1100'..'\u11FF' } -> KOREAN
+                sample.any { it in '\u3040'..'\u30FF' } -> JAPANESE
+                sample.any { it in '\u4E00'..'\u9FFF' } -> CHINESE_SIMPLIFIED
+                else -> sniffLatin(texts)
+            }
+        }
+
+        fun sniffLatin(texts: List<String>): SourceLanguage {
+            val sample = " " + texts.joinToString(" ") { it.lowercase() } + " "
+            if (sample.isBlank()) return ENGLISH
+            val scores = listOf(SPANISH, INDONESIAN, PORTUGUESE, FRENCH).map { language ->
+                language to language.hints.count { sample.contains(it) }
+            }
+            val best = scores.maxByOrNull { it.second }
+            return if (best != null && best.second >= 2) best.first else ENGLISH
+        }
+    }
+}
+
 /** Languages the app can translate into (and, for cloud providers, from). */
 @Serializable
 enum class TranslationLanguage(

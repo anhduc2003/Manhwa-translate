@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.translate
 
 import com.manhwatranslate.core.model.ComicTranslationStyle
+import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
@@ -17,6 +18,7 @@ object LlmPrompt {
         tuning: TranslationTuning = TranslationTuning(),
         compact: Boolean = false,
         source: SourceScript = SourceScript.AUTO,
+        language: SourceLanguage = SourceLanguage.AUTO,
     ): String {
         val vietnamese = target == TranslationLanguage.VIETNAMESE
         val styleRule = if (!vietnamese) {
@@ -55,7 +57,13 @@ object LlmPrompt {
 
         // A Korean page needs the Korean rules; an English scanlation read off a Latin page
         // needs to be told so, or the model keeps looking for particles that are not there.
-        val sourceRule = when (source) {
+        // An explicitly picked language wins: a Spanish or Indonesian page told it is English
+        // gets an English-shaped translation, which is what made those sources read worse.
+        val sourceRule = if (language != SourceLanguage.AUTO) {
+            "\nNgôn ngữ nguồn: ${language.promptName}. Dịch thẳng từ ${language.promptName} sang " +
+                "${target.label}, không qua tiếng Anh; giữ nguyên tên riêng và từ xưng hô gốc." +
+                registerNote(language)
+        } else when (source) {
             SourceScript.LATIN -> "\nNgôn ngữ nguồn: tiếng Anh (Latinh). Dịch sát nghĩa sang ${target.label}, giữ tên riêng."
             SourceScript.CHINESE -> "\nNgôn ngữ nguồn: tiếng Trung. Dịch sát nghĩa sang ${target.label}."
             SourceScript.JAPANESE -> "\nNgôn ngữ nguồn: tiếng Nhật. Dịch sát nghĩa sang ${target.label}."
@@ -80,7 +88,9 @@ object LlmPrompt {
 
         // Told it is translating Korean, a model reading an English scanlation keeps looking for
         // Korean particles; naming the real source keeps it on the words in front of it.
-        val role = if (source == SourceScript.LATIN) {
+        val role = if (language != SourceLanguage.AUTO && language != SourceLanguage.ENGLISH) {
+            "Bạn là biên tập viên Việt hóa truyện tranh, đọc bản ${language.promptName} của một trang manhwa/webtoon."
+        } else if (source == SourceScript.LATIN) {
             "Bạn là biên tập viên Việt hóa truyện tranh, đọc bản tiếng Anh của một trang manhwa/webtoon."
         } else {
             "Bạn là dịch giả truyện tranh Hàn Quốc/Nhật Bản sang tiếng Việt."
@@ -133,6 +143,30 @@ object LlmPrompt {
             - Giữ nguyên [[n]] ở đầu mỗi dòng, đủ số dòng, đúng thứ tự như đầu vào.
             - Chỉ xuất ra các dòng đã dịch, không thêm lời dẫn.$uncensoredRule$customSection$glossarySection
         """.trimIndent()
+    }
+
+    /**
+     * How a source language marks politeness, which Vietnamese has to carry with pronouns. A
+     * Spanish "tú" and an Indonesian "kamu" mean different things under the same translation.
+     */
+    private fun registerNote(language: SourceLanguage): String = when (language) {
+        SourceLanguage.SPANISH ->
+            "\n  * Tiếng Tây Ban Nha: tú/vos là thân mật, usted là lễ phép — chọn đại từ Việt theo đó. " +
+                "\"tío/tía\" thường là cách gọi thân mật, không phải chú ruột; giữ ¡…! và ¿…? thành câu cảm thán/câu hỏi."
+        SourceLanguage.INDONESIAN ->
+            "\n  * Tiếng Indonesia: aku/kamu thân mật, saya/Anda lễ phép; thì và thể nằm ở trợ từ " +
+                "(sudah, sedang, akan, belum) chứ không chia động từ. 'kakak' là anh/chị, 'adik' là em."
+        SourceLanguage.PORTUGUESE ->
+            "\n  * Tiếng Bồ Đào Nha: você thân mật, o senhor/a senhora lễ phép; phân biệt 'ser' và 'estar' khi chọn sắc thái."
+        SourceLanguage.FRENCH ->
+            "\n  * Tiếng Pháp: tu thân mật, vous lễ phép (hoặc số nhiều); chọn đại từ Việt theo đó."
+        SourceLanguage.KOREAN ->
+            "\n  * Tiếng Hàn: giữ đúng kính ngữ -요/-습니다 và cách gọi 형/오빠/누나/언니 thành anh/chị phù hợp giới tính người nói."
+        SourceLanguage.CHINESE_SIMPLIFIED, SourceLanguage.CHINESE_TRADITIONAL ->
+            "\n  * Tiếng Trung: 你 thân mật, 您 lễ phép; 哥/姐/弟/妹 là vai vế anh/chị/em, giữ đúng người nói."
+        SourceLanguage.JAPANESE ->
+            "\n  * Tiếng Nhật: kính ngữ さん/様/先輩 quyết định vai vế; chọn đại từ Việt theo đó."
+        SourceLanguage.ENGLISH, SourceLanguage.THAI, SourceLanguage.AUTO -> ""
     }
 
     /**
