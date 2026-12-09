@@ -835,8 +835,6 @@ private fun ProcessingDialog(state: ProcessingState, onCancel: () -> Unit) {
 private fun TranslationProviderType.shortLabel(): String = when (this) {
     TranslationProviderType.FREE_AUTO -> "Miễn phí"
     TranslationProviderType.ON_DEVICE -> "ML Kit"
-    TranslationProviderType.ONNX_NMT -> "AI ONNX"
-    TranslationProviderType.LOCAL_LLM -> "LLM máy"
     TranslationProviderType.GOOGLE_FREE -> "Google Dịch"
     TranslationProviderType.MYMEMORY -> "MyMemory"
     TranslationProviderType.LIBRE_TRANSLATE -> "LibreTranslate"

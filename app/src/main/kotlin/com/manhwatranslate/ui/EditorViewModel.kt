@@ -41,7 +41,6 @@ import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.DownloadProgress
-import com.manhwatranslate.translate.ModelDownloadState
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -147,15 +146,9 @@ data class EditorUiState(
     val aiHybridInstant: Boolean = true,
     val aiDeepThinking: Boolean = true,
     val aiAutoExecute: Boolean = true,
-    val aiLlmGpuLayers: Int = 99,
-    val aiLlmThreads: Int = 0,
-    val aiLocalModelPath: String = "",
-    val aiLocalModelName: String = "",
     val aiHardwareSummary: String = "",
     val aiLiveModels: List<String> = emptyList(),
     val aiFetchingModels: Boolean = false,
-    val aiDownloadingModel: Boolean = false,
-    val aiDownloadProgress: DownloadProgress = DownloadProgress(),
     val aiChatMessages: List<AiChatMessageUi> = emptyList(),
     val aiInputText: String = "",
 ) {
@@ -220,48 +213,8 @@ class EditorViewModel(
                     aiHybridInstant = latest.aiAssistantHybridInstant,
                     aiDeepThinking = latest.aiAssistantDeepThinking,
                     aiAutoExecute = latest.aiAssistantAutoExecute,
-                    aiLlmGpuLayers = latest.llmGpuLayers,
-                    aiLlmThreads = latest.llmThreads,
-                    aiLocalModelPath = latest.localLlmModelPath,
-                    aiLocalModelName = latest.localLlmModelName,
                     aiHardwareSummary = container.hardwareProfileSummary(),
                 )
-            }
-        }
-        viewModelScope.launch {
-            container.modelDownloadManager.state.collect { dl ->
-                when (dl) {
-                    is ModelDownloadState.Running -> _state.value = _state.value.copy(
-                        aiDownloadingModel = true,
-                        aiDownloadProgress = dl.progress,
-                    )
-                    is ModelDownloadState.Finished -> {
-                        _state.value = _state.value.copy(
-                            aiDownloadingModel = false,
-                            aiDownloadProgress = DownloadProgress(fraction = 1f, bytes = dl.model.bytes, total = dl.model.bytes),
-                            aiLocalModelPath = dl.model.path,
-                            aiLocalModelName = dl.model.name,
-                            aiPreset = AiProviderPreset.LOCAL_GGUF,
-                            message = "Đã tải model Offline: ${dl.model.name}",
-                        )
-                        container.settingsRepository.update {
-                            it.copy(
-                                aiAssistantPresetId = AiProviderPreset.LOCAL_GGUF.id,
-                                localLlmModelPath = dl.model.path,
-                                localLlmModelName = dl.model.name,
-                            )
-                        }
-                        container.modelDownloadManager.consume()
-                    }
-                    is ModelDownloadState.Failed -> {
-                        _state.value = _state.value.copy(
-                            aiDownloadingModel = false,
-                            message = dl.message,
-                        )
-                        container.modelDownloadManager.consume()
-                    }
-                    else -> _state.value = _state.value.copy(aiDownloadingModel = false)
-                }
             }
         }
     }
@@ -2398,10 +2351,7 @@ class EditorViewModel(
 
     fun selectAiPreset(preset: AiProviderPreset) {
         val savedKey = container.secretsStore.apiKeyForPreset(preset.id, preset.legacyTranslationType)
-        val defaultModel = when (preset) {
-            AiProviderPreset.LOCAL_GGUF -> _state.value.aiLocalModelName.ifBlank { "local-gguf" }
-            else -> preset.defaultModel
-        }
+        val defaultModel = preset.defaultModel
         _state.value = _state.value.copy(
             aiPreset = preset,
             aiBaseUrl = preset.defaultBaseUrl,
@@ -2480,15 +2430,6 @@ class EditorViewModel(
         }
     }
 
-    fun setAiOfflineHardware(threads: Int? = null, gpuLayers: Int? = null) {
-        val nextT = threads ?: _state.value.aiLlmThreads
-        val nextGpu = gpuLayers ?: _state.value.aiLlmGpuLayers
-        _state.value = _state.value.copy(aiLlmThreads = nextT, aiLlmGpuLayers = nextGpu)
-        viewModelScope.launch {
-            container.settingsRepository.update { it.copy(llmThreads = nextT, llmGpuLayers = nextGpu) }
-        }
-    }
-
     fun fetchAiLiveModels() {
         val cur = _state.value
         if (cur.aiFetchingModels) return
@@ -2534,13 +2475,6 @@ class EditorViewModel(
             }.onFailure { err ->
                 _state.value = _state.value.copy(aiBusy = false, aiBusyStatus = "", message = err.message ?: "Kiểm tra thất bại")
             }
-        }
-    }
-
-    fun downloadOfflineGgufForAi(url: String) {
-        viewModelScope.launch {
-            container.settingsRepository.update { it.copy(localLlmModelUrl = url) }
-            container.modelDownloadManager.start(url)
         }
     }
 

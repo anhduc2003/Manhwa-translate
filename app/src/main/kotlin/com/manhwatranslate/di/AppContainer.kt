@@ -24,13 +24,8 @@ import com.manhwatranslate.translate.GoogleCloudTranslationProvider
 import com.manhwatranslate.translate.GoogleFreeTranslationProvider
 import com.manhwatranslate.translate.LibreTranslateProvider
 import com.manhwatranslate.translate.LocalizedTranslationProvider
-import com.manhwatranslate.translate.LocalLlmTranslationProvider
 import com.manhwatranslate.translate.MlKitTranslationProvider
-import com.manhwatranslate.translate.ModelDownloader
-import com.manhwatranslate.translate.ModelDownloadManager
 import com.manhwatranslate.translate.MyMemoryTranslationProvider
-import com.manhwatranslate.translate.OnnxNmtModelStore
-import com.manhwatranslate.translate.OnnxNmtTranslationProvider
 import com.manhwatranslate.translate.OpenAiTranslationProvider
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.pipeline.TileRecognizer
@@ -50,30 +45,11 @@ class AppContainer(context: Context) {
 
     private val appContext = context.applicationContext
 
-    /** App-wide scope so a model download keeps going if the user leaves the settings screen. */
+    /** App-wide scope for work that outlives one screen (fonts, colour, warm-ups). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
-    val modelDownloader = ModelDownloader(appContext, ModelDownloader.client())
 
     val settingsRepository = SettingsRepository(appContext)
 
-    /** One download for the whole app, so leaving the settings screen does not lose it. */
-    val modelDownloadManager = ModelDownloadManager(
-        scope = appScope,
-        download = { url, onProgress -> modelDownloader.download(url, onProgress) },
-        persist = { model ->
-            // Downloading a GGUF is a request to translate with it: leaving the backend on an
-            // online provider made a finished download look like nothing happened at all.
-            settingsRepository.update {
-                it.copy(
-                    localLlmModelPath = model.path,
-                    localLlmModelName = model.name,
-                    provider = TranslationProviderType.LOCAL_LLM,
-                )
-            }
-        },
-        discard = { url -> modelDownloader.discardPartial(url) },
-    )
     val secretsStore = SecretsStore(appContext)
     val imageStore = ImageStore(appContext)
     val projectStore = ProjectStore(appContext, imageStore)
@@ -98,7 +74,6 @@ class AppContainer(context: Context) {
      */
     @Volatile
     private var colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null
-    val onnxNmtModelStore = OnnxNmtModelStore(appContext)
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
 
@@ -154,48 +129,12 @@ class AppContainer(context: Context) {
         )
     }
     val onDeviceTranslator = MlKitTranslationProvider()
-    private val localLlmLock = Any()
-    private var cachedLocalLlm: LocalLlmTranslationProvider? = null
-    private val onnxNmtLock = Any()
-    private var cachedOnnxNmt: OnnxNmtTranslationProvider? = null
 
-    private fun localLlmFor(modelPath: String): LocalLlmTranslationProvider = synchronized(localLlmLock) {
-        val existing = cachedLocalLlm
-        if (existing != null && existing.modelPath == modelPath) return existing
-        existing?.close()
-        return LocalLlmTranslationProvider(
-            modelPath = modelPath,
-            context = appContext,
-            tuningProvider = { latestSettings.toTranslationTuning() },
-            accelerationModeProvider = { latestSettings.accelerationMode },
-            gpuLayersProvider = { latestSettings.llmGpuLayers },
-        ).also { cachedLocalLlm = it }
-    }
-
-    val aiAssistantService = com.manhwatranslate.ai.AiAssistantService(
-        localLlmResolver = { localLlmFor(latestSettings.localLlmModelPath) },
-    )
+    val aiAssistantService = com.manhwatranslate.ai.AiAssistantService()
 
     fun hardwareProfileSummary(): String =
         com.manhwatranslate.ai.DeviceHardwareProfiler.profile(appContext).summary()
 
-    private fun onnxNmtFor(packId: String): OnnxNmtTranslationProvider = synchronized(onnxNmtLock) {
-        val existing = cachedOnnxNmt
-        if (existing != null && existing.packId == packId) return existing
-        existing?.close()
-        return OnnxNmtTranslationProvider(
-            packId = packId,
-            modelStore = onnxNmtModelStore,
-            accelerator = onnxAccelerator,
-            tuningProvider = { latestSettings.toTranslationTuning() },
-        ).also { cachedOnnxNmt = it }
-    }
-
-    /**
-     * Which glyphs each lettering face can draw, read from the bundled assets once per face. The
-     * eight faces the renderer chooses between are compiled into `:core`; this covers the font
-     * library and a face the reader imported, so a translation never draws a blank box.
-     */
     val faceCoverage = com.manhwatranslate.core.layout.FaceCoverage.of { path ->
         runCatching { appContext.assets.open(path).use { it.readBytes() } }.getOrNull()
     }
@@ -240,23 +179,11 @@ class AppContainer(context: Context) {
     }
 
     fun providerFor(settings: AppSettings): TranslationProvider = when (settings.provider) {
-        // The NMT and LLM backends already take the tuning (comic style, custom prompt, glossary,
-        // uncensored) and localize their own output. The plain machine-translation APIs (Google
-        // Cloud, DeepL) and the keyless sources have no prompt, so their output is localized here.
+        // The prompt-carrying backends localize their own output. The plain machine-translation
+        // APIs (Google Cloud, DeepL) and the keyless sources have no prompt, so their output is
+        // localized here.
         TranslationProviderType.FREE_AUTO -> localized(FreeProviders.chain(settings.libreTranslateUrl), settings)
         TranslationProviderType.ON_DEVICE -> localized(onDeviceTranslator, settings)
-        TranslationProviderType.ONNX_NMT -> {
-            val base = onnxNmtFor(settings.onnxNmtPackId)
-            if (settings.hybridNmtLlmEdit && settings.localLlmModelPath.isNotBlank()) {
-                com.manhwatranslate.translate.HybridNmtLlmProvider(
-                    onnxNmt = base,
-                    localLlm = localLlmFor(settings.localLlmModelPath),
-                )
-            } else {
-                base
-            }
-        }
-        TranslationProviderType.LOCAL_LLM -> localLlmFor(settings.localLlmModelPath)
         TranslationProviderType.GOOGLE_FREE -> localized(GoogleFreeTranslationProvider(), settings)
         TranslationProviderType.MYMEMORY -> localized(MyMemoryTranslationProvider(), settings)
         TranslationProviderType.LIBRE_TRANSLATE -> localized(LibreTranslateProvider(settings.libreTranslateUrl), settings)
@@ -295,8 +222,6 @@ class AppContainer(context: Context) {
      */
     private fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
-        settings.provider == TranslationProviderType.ONNX_NMT -> emptyList()
-        settings.provider == TranslationProviderType.LOCAL_LLM -> emptyList()
         settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(onDeviceTranslator, settings))
         else -> listOf(
             localized(FreeProviders.chain(settings.libreTranslateUrl), settings),

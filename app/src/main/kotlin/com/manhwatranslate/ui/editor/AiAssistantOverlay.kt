@@ -80,7 +80,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.manhwatranslate.ai.AiProviderPreset
-import com.manhwatranslate.ai.CuratedOfflineModels
 import com.manhwatranslate.ui.AiChatMessageUi
 import com.manhwatranslate.ui.EditorUiState
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
@@ -104,10 +103,8 @@ fun AiAssistantBottomSheet(
     onSetHybridInstant: (Boolean) -> Unit,
     onSetDeepThinking: (Boolean) -> Unit,
     onSetAutoExecute: (Boolean) -> Unit,
-    onSetOfflineHardware: (threads: Int?, gpuLayers: Int?) -> Unit,
     onFetchLiveModels: () -> Unit,
     onTestConnection: () -> Unit,
-    onDownloadOfflineModel: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeTab by remember { mutableIntStateOf(0) }
@@ -207,10 +204,8 @@ fun AiAssistantBottomSheet(
                         onUpdateConfig = onUpdateConfig,
                         onSaveApiKey = onSaveApiKey,
                         onSetHybridInstant = onSetHybridInstant,
-                        onSetOfflineHardware = onSetOfflineHardware,
                         onFetchLiveModels = onFetchLiveModels,
                         onTestConnection = onTestConnection,
-                        onDownloadOfflineModel = onDownloadOfflineModel,
                     )
                 }
             }
@@ -540,10 +535,8 @@ private fun AiModelConfigTabContent(
     onUpdateConfig: (baseUrl: String?, model: String?, apiKey: String?) -> Unit,
     onSaveApiKey: () -> Unit,
     onSetHybridInstant: (Boolean) -> Unit,
-    onSetOfflineHardware: (threads: Int?, gpuLayers: Int?) -> Unit,
     onFetchLiveModels: () -> Unit,
     onTestConnection: () -> Unit,
-    onDownloadOfflineModel: (String) -> Unit,
 ) {
     var keyVisible by remember { mutableStateOf(false) }
 
@@ -709,7 +702,7 @@ private fun AiModelConfigTabContent(
                 }
             }
         } else {
-            // OFFLINE HARDWARE & MODEL CONTROLS
+            // Offline 0ms runs the rule engine on the phone: no model file, no threads to tune.
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -722,7 +715,7 @@ private fun AiModelConfigTabContent(
                     Column(Modifier.weight(1f)) {
                         Text("Tăng tốc Hybrid NLU (<5ms)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Lệnh rõ ràng chạy tức thì trên CPU; câu hỏi phức tạp đẩy sang GGUF.",
+                            "Lệnh rõ ràng chạy tức thì trên CPU bằng bộ phân tích tiếng Việt, không cần tải model.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -730,95 +723,13 @@ private fun AiModelConfigTabContent(
                     Switch(checked = state.aiHybridInstant, onCheckedChange = onSetHybridInstant)
                 }
             }
-
-            Text("Tối ưu CPU P-Cores & GPU Offload", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0 to "Tự động P-Cores", 2 to "2T", 4 to "4T", 6 to "6T").forEach { (t, lbl) ->
-                    FilterChip(
-                        selected = state.aiLlmThreads == t,
-                        onClick = { onSetOfflineHardware(t, null) },
-                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(
-                    selected = state.aiLlmGpuLayers > 0,
-                    onClick = { onSetOfflineHardware(null, 99) },
-                    label = { Text("GPU + FlashAttn + Q8 KV", style = MaterialTheme.typography.labelSmall) },
-                )
-                FilterChip(
-                    selected = state.aiLlmGpuLayers == 0,
-                    onClick = { onSetOfflineHardware(null, 0) },
-                    label = { Text("Chỉ CPU SIMD (0 GPU)", style = MaterialTheme.typography.labelSmall) },
-                )
-            }
-
-            if (state.aiLocalModelPath.isNotBlank()) {
-                Text(
-                    "Model GGUF hiện tại: ${state.aiLocalModelName.ifBlank { state.aiLocalModelPath.substringAfterLast('/') }}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                Text(
-                    "Chưa có file .gguf trên máy — tải ngay model nhẹ bên dưới để chạy 100% không cần mạng/server:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            if (state.aiDownloadingModel) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "Đang tải mô hình AI Offline (${(state.aiDownloadProgress.fraction * 100).toInt()}%)...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    LinearProgressIndicator(
-                        progress = { state.aiDownloadProgress.fraction.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            CuratedOfflineModels.presets.forEach { opt ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(opt.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            Text("${opt.speedBadge} • ${opt.subtitle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        OutlinedButton(
-                            onClick = { onDownloadOfflineModel(opt.url) },
-                            enabled = !state.aiDownloadingModel,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = CircleShape,
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tải", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
-
             OutlinedButton(
                 onClick = onTestConnection,
                 enabled = !state.aiBusy,
                 modifier = Modifier.fillMaxWidth(),
                 shape = CircleShape,
             ) {
-                Text("Kiểm tra hiệu năng AI Offline ngay")
+                Text("Kiểm tra bộ máy offline")
             }
         }
         Spacer(Modifier.height(12.dp))

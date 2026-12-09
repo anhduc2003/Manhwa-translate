@@ -102,20 +102,6 @@ enum class TranslationProviderType(
         hint = "Miễn phí, chạy offline sau khi tải gói ngôn ngữ (~30 MB). Chất lượng khá, phù hợp đọc nhanh.",
         runsOnDevice = true,
     ),
-    ONNX_NMT(
-        label = "AI Dịch ONNX (NLLB / OPUS)",
-        requiresApiKey = false,
-        hint = "Model AI dịch thuật mã nguồn mở (NLLB-200 600M / OPUS-MT) chạy trực tiếp trên máy bằng CPU/GPU, " +
-            "hỗ trợ Tiếng Việt, không cần server, API hay prompt.",
-        runsOnDevice = true,
-    ),
-    LOCAL_LLM(
-        label = "LLM Truyện Tranh (GGUF)",
-        requiresApiKey = false,
-        hint = "Chạy mô hình AI mã nguồn mở chuyên Tiếng Việt (Sailor2 1B, SeaLLMs 1.5B, Qwen2.5) trực tiếp trên máy, " +
-            "đọc cả trang để giữ xưng hô, kiểm tra và dịch lại câu lỗi — không cần mạng hay API.",
-        runsOnDevice = true,
-    ),
     GOOGLE_FREE(
         label = "Google Dịch (miễn phí)",
         requiresApiKey = false,
@@ -261,8 +247,6 @@ data class TranslationTuning(
     val uncensored: Boolean = false,
     val customPrompt: String = "",
     val glossaryRules: String = "",
-    val hybridNmtLlmEdit: Boolean = false,
     val llmTemperature: Float = 0.22f,
-    val llmThreads: Int = 0,
 )
 

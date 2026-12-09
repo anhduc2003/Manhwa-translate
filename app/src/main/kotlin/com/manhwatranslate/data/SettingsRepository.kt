@@ -18,6 +18,9 @@ class SettingsRepository(private val context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        // A backend that no longer exists (the on-device LLM and ONNX NMT were removed) has to
+        // fall back to its default instead of failing the whole settings blob and losing the rest.
+        coerceInputValues = true
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { preferences ->

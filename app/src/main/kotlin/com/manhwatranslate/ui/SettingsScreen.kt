@@ -191,14 +191,12 @@ private enum class SettingsSheet {
     TARGET_LANG,
     PROVIDER,
     OCR,
-    LLM_URL,
     API_KEY,
     LIBRE_SERVER,
     TYPOGRAPHY,
     FONT_LIBRARY,
     TRANSLATION_TUNING,
     ADVANCED,
-    OFFLINE_DIAGNOSTICS,
     ABOUT,
 }
 
@@ -207,7 +205,6 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onPickFont: () -> Unit,
-    onPickLlmModel: () -> Unit,
     onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -234,22 +231,6 @@ fun SettingsScreen(
         onTestOcr = { viewModel.testOcrServer() },
         onTestFree = { viewModel.testFreeSources() },
         onPickFont = onPickFont,
-        onPickLlmModel = onPickLlmModel,
-        downloadingModel = state.downloadingModel,
-        partialModelBytes = state.partialModelBytes,
-        modelUrlProblem = state.modelUrlProblem,
-        downloadProgress = state.downloadProgress,
-        onDownloadLlmModel = { url -> viewModel.downloadLlmModel(url) },
-        onTestLocalLlm = { viewModel.testLocalLlm() },
-        diagnosticsReport = state.offlineDiagnostics,
-        diagnosticsRunning = state.diagnosticsRunning,
-        onRunDiagnostics = { viewModel.runOfflineDiagnostics() },
-        installedOnnxNmtPacks = state.installedOnnxNmtPacks,
-        downloadingOnnxNmtPackId = state.downloadingOnnxNmtPackId,
-        onnxNmtDownloadStage = state.onnxNmtDownloadStage,
-        onnxNmtDownloadProgress = state.onnxNmtDownloadProgress,
-        onDownloadOnnxNmtPack = { packId -> viewModel.downloadOnnxNmtPack(packId) },
-        onTestOnnxNmt = { viewModel.testOnnxNmt() },
         installedOnnxPacks = state.installedOnnxPacks,
         downloadingOnnxPackId = state.downloadingOnnxPackId,
         onnxDownloadStage = state.onnxDownloadStage,
@@ -276,22 +257,6 @@ internal fun SettingsContent(
     onTestOcr: () -> Unit,
     onTestFree: () -> Unit,
     onPickFont: () -> Unit,
-    onPickLlmModel: () -> Unit,
-    downloadingModel: Boolean,
-    partialModelBytes: Long,
-    modelUrlProblem: String?,
-    downloadProgress: DownloadProgress,
-    onDownloadLlmModel: (String) -> Unit,
-    onTestLocalLlm: () -> Unit = {},
-    diagnosticsReport: String = "",
-    diagnosticsRunning: Boolean = false,
-    onRunDiagnostics: () -> Unit = {},
-    installedOnnxNmtPacks: Set<String> = emptySet(),
-    downloadingOnnxNmtPackId: String? = null,
-    onnxNmtDownloadStage: String = "",
-    onnxNmtDownloadProgress: DownloadProgress = DownloadProgress(),
-    onDownloadOnnxNmtPack: (String) -> Unit = {},
-    onTestOnnxNmt: () -> Unit = {},
     installedOnnxPacks: Set<String>,
     downloadingOnnxPackId: String?,
     onnxDownloadStage: String,
@@ -366,28 +331,6 @@ internal fun SettingsContent(
                         palette = palette,
                         settings = settings,
                         hasApiKey = settings.provider in configuredKeys,
-                        downloadingModel = downloadingModel,
-                        partialModelBytes = partialModelBytes,
-                        modelUrlProblem = modelUrlProblem,
-                        downloadProgress = downloadProgress,
-                        onDownloadLlm = {
-                            if (settings.localLlmModelUrl.isBlank()) {
-                                activeSheet = SettingsSheet.LLM_URL
-                            } else {
-                                onDownloadLlmModel(settings.localLlmModelUrl)
-                            }
-                        },
-                        onEditLlmUrl = { activeSheet = SettingsSheet.LLM_URL },
-                        onPickLlmModel = onPickLlmModel,
-                        onTestLocalLlm = onTestLocalLlm,
-                        onOpenDiagnostics = { activeSheet = SettingsSheet.OFFLINE_DIAGNOSTICS },
-                        installedOnnxNmtPacks = installedOnnxNmtPacks,
-                        downloadingOnnxNmtPackId = downloadingOnnxNmtPackId,
-                        onnxNmtDownloadStage = onnxNmtDownloadStage,
-                        onnxNmtDownloadProgress = onnxNmtDownloadProgress,
-                        onSelectOnnxNmtPack = { packId -> onUpdate { it.copy(onnxNmtPackId = packId) } },
-                        onDownloadOnnxNmtPack = onDownloadOnnxNmtPack,
-                        onTestOnnxNmt = onTestOnnxNmt,
                         onConfigureApiKey = { activeSheet = SettingsSheet.API_KEY },
                         onTestApiKey = {
                             val key = apiKeyFor(settings.provider)
@@ -427,9 +370,6 @@ internal fun SettingsContent(
                                     append(" · ")
                                     append(settings.comicStyle.shortLabel)
                                     if (settings.uncensoredTranslation) append(" · Uncensored")
-                                    if (settings.hybridNmtLlmEdit && settings.provider == TranslationProviderType.ONNX_NMT) {
-                                        append(" · +LLM")
-                                    }
                                 },
                                 boxedIcon = true,
                                 onClick = { activeSheet = SettingsSheet.TRANSLATION_TUNING },
@@ -562,28 +502,6 @@ internal fun SettingsContent(
                     onPickOnnxFile = onPickOnnxFile,
                     onClearCustomOnnx = onClearCustomOnnx,
                     onTestOcr = onTestOcr,
-                    onClose = { activeSheet = null },
-                )
-
-                SettingsSheet.OFFLINE_DIAGNOSTICS -> OfflineDiagnosticsSheet(
-                    palette = palette,
-                    report = diagnosticsReport,
-                    running = diagnosticsRunning,
-                    onRun = onRunDiagnostics,
-                    onClose = { activeSheet = null },
-                )
-
-                SettingsSheet.LLM_URL -> LlmUrlSheet(
-                    palette = palette,
-                    currentUrl = settings.localLlmModelUrl,
-                    downloading = downloadingModel,
-                    partialBytes = partialModelBytes,
-                    onSaveUrl = { url -> onUpdate { it.copy(localLlmModelUrl = url) } },
-                    onSaveAndDownload = { url ->
-                        onUpdate { it.copy(localLlmModelUrl = url) }
-                        activeSheet = null
-                        onDownloadLlmModel(url)
-                    },
                     onClose = { activeSheet = null },
                 )
 
@@ -823,22 +741,6 @@ private fun ActiveProviderHeroCard(
     palette: SettingsPalette,
     settings: AppSettings,
     hasApiKey: Boolean,
-    downloadingModel: Boolean,
-    partialModelBytes: Long,
-    modelUrlProblem: String?,
-    downloadProgress: DownloadProgress,
-    onDownloadLlm: () -> Unit,
-    onEditLlmUrl: () -> Unit,
-    onPickLlmModel: () -> Unit,
-    onTestLocalLlm: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-    installedOnnxNmtPacks: Set<String>,
-    downloadingOnnxNmtPackId: String?,
-    onnxNmtDownloadStage: String,
-    onnxNmtDownloadProgress: DownloadProgress,
-    onSelectOnnxNmtPack: (String) -> Unit,
-    onDownloadOnnxNmtPack: (String) -> Unit,
-    onTestOnnxNmt: () -> Unit,
     onConfigureApiKey: () -> Unit,
     onTestApiKey: () -> Unit,
     onTestFreeSources: () -> Unit,
@@ -866,256 +768,6 @@ private fun ActiveProviderHeroCard(
                 .padding(18.dp),
         ) {
             when {
-                settings.provider == TranslationProviderType.LOCAL_LLM -> {
-                    val modelFileLabel = settings.localLlmModelName.ifBlank {
-                        settings.localLlmModelUrl
-                            .substringAfterLast('/')
-                            .substringBefore('?')
-                            .ifBlank { "Chưa chọn file .gguf" }
-                    }
-                    val rightMetric = when {
-                        downloadingModel && downloadProgress.total > 0 ->
-                            "${formatMegabytes(downloadProgress.bytes)} / ${formatMegabytes(downloadProgress.total)}"
-                        downloadingModel -> formatMegabytes(downloadProgress.bytes)
-                        partialModelBytes > 0 -> "dở ${formatMegabytes(partialModelBytes)}"
-                        settings.localLlmModelPath.isNotBlank() -> "Sẵn sàng"
-                        else -> "Chưa có"
-                    }
-                    // Only a running transfer or a finished model has a real fraction behind it;
-                    // a half-downloaded file alone does not, so the bar stays at zero for it
-                    // instead of showing a made-up number.
-                    val barProgress = when {
-                        downloadingModel && downloadProgress.total > 0 ->
-                            downloadProgress.fraction.coerceIn(0f, 1f)
-                        settings.localLlmModelPath.isNotBlank() && !downloadingModel -> 1f
-                        else -> 0f
-                    }
-
-                    HeroCardHeader(
-                        palette = palette,
-                        icon = Icons.Outlined.Memory,
-                        title = "LLM trên máy (GGUF)",
-                        badgeText = if (settings.localLlmModelPath.isNotBlank()) "Đang chọn" else "Cần tải",
-                        badgePositive = settings.localLlmModelPath.isNotBlank(),
-                    )
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onEditLlmUrl)
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = modelFileLabel,
-                            color = Color.White.copy(alpha = 0.80f),
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = rightMetric,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-
-                    if (modelUrlProblem != null && !downloadingModel) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = modelUrlProblem,
-                            color = Color(0xFFFCA5A5),
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    LinearProgressIndicator(
-                        progress = { barProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        color = Color(0xFFC084FC),
-                        trackColor = Color.White.copy(alpha = 0.14f),
-                        strokeCap = StrokeCap.Round,
-                    )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        HeroPrimaryButton(
-                            palette = palette,
-                            text = when {
-                                downloadingModel -> "Đang tải…"
-                                partialModelBytes > 0 -> "Tải tiếp"
-                                settings.localLlmModelUrl.isBlank() -> "Nhập link tải"
-                                modelUrlProblem != null -> "Link chưa đúng"
-                                else -> "Tải mô hình"
-                            },
-                            enabled = !downloadingModel,
-                            onClick = onDownloadLlm,
-                            modifier = Modifier.weight(1f),
-                        )
-                        HeroGlassButton(
-                            palette = palette,
-                            text = if (settings.localLlmModelPath.isBlank()) "Chọn file" else "Đổi mô hình",
-                            onClick = onPickLlmModel,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (settings.localLlmModelPath.isNotBlank() && !downloadingModel) {
-                        Spacer(Modifier.height(10.dp))
-                        HeroGlassButton(
-                            palette = palette,
-                            text = "Kiểm tra nạp & dịch thử",
-                            onClick = onTestLocalLlm,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        HeroGlassButton(
-                            palette = palette,
-                            text = "Chẩn đoán AI trên máy",
-                            onClick = onOpenDiagnostics,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    HeroGlassButton(
-                        palette = palette,
-                        text = "Tốc độ · Prompt lệnh · Uncensored",
-                        onClick = onOpenTuning,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                settings.provider == TranslationProviderType.ONNX_NMT -> {
-                    val activePack = com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS
-                        .firstOrNull { it.id == settings.onnxNmtPackId }
-                        ?: com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS.first()
-                    val isInstalled = activePack.id in installedOnnxNmtPacks
-                    val isDownloadingThis = downloadingOnnxNmtPackId == activePack.id
-                    HeroCardHeader(
-                        palette = palette,
-                        icon = Icons.Outlined.AutoAwesome,
-                        title = "AI Dịch ONNX (Mã nguồn mở)",
-                        badgeText = if (isInstalled) "Sẵn sàng" else "Cần tải",
-                        badgePositive = isInstalled,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    com.manhwatranslate.translate.OnnxNmtModelStore.PRESETS.forEach { pack ->
-                        val selectedPack = pack.id == activePack.id
-                        val packReady = pack.id in installedOnnxNmtPacks
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selectedPack) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
-                                )
-                                .border(
-                                    1.dp,
-                                    if (selectedPack) Color(0xFFC084FC) else Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .clickable { onSelectOnnxNmtPack(pack.id) }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = pack.label,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selectedPack) FontWeight.Bold else FontWeight.Medium,
-                                )
-                                Text(
-                                    text = pack.hint,
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                )
-                            }
-                            if (packReady) {
-                                Text(
-                                    text = "✓ Đã tải",
-                                    color = Color(0xFF4ADE80),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-
-                    if (downloadingOnnxNmtPackId != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = onnxNmtDownloadStage,
-                            color = Color(0xFFE9D5FF),
-                            fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { onnxNmtDownloadProgress.fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(CircleShape),
-                            color = Color(0xFFC084FC),
-                            trackColor = Color.White.copy(alpha = 0.14f),
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        HeroPrimaryButton(
-                            palette = palette,
-                            text = when {
-                                isDownloadingThis -> "Đang tải…"
-                                isInstalled -> "Tải lại gói"
-                                else -> "Tải (~${activePack.approxSizeMb} MB)"
-                            },
-                            enabled = downloadingOnnxNmtPackId == null,
-                            onClick = { onDownloadOnnxNmtPack(activePack.id) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        HeroGlassButton(
-                            palette = palette,
-                            text = if (isInstalled) "Dịch thử" else "Đổi bộ dịch",
-                            onClick = if (isInstalled) onTestOnnxNmt else onChangeProvider,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    HeroGlassButton(
-                        palette = palette,
-                        text = buildString {
-                            append("Tuỳ chỉnh: ")
-                            append(settings.translationSpeed.shortLabel)
-                            append(" · ")
-                            append(settings.comicStyle.shortLabel)
-                            if (settings.uncensoredTranslation) append(" · Uncensored")
-                        },
-                        onClick = onOpenTuning,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
                 settings.provider.requiresApiKey -> {
                     HeroCardHeader(
                         palette = palette,
@@ -1612,8 +1264,6 @@ private fun ProviderPickerSheet(
     onClose: () -> Unit,
 ) {
     val onDeviceProviders = listOf(
-        TranslationProviderType.ONNX_NMT,
-        TranslationProviderType.LOCAL_LLM,
         TranslationProviderType.ON_DEVICE,
     )
     val freeOnlineProviders = listOf(
@@ -2019,177 +1669,6 @@ private fun OcrPickerSheet(
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OfflineDiagnosticsSheet(
-    palette: SettingsPalette,
-    report: String,
-    running: Boolean,
-    onRun: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        SheetHeader(palette, "Chẩn đoán AI trên máy", onClose)
-        Text(
-            text = "Kiểm tra máy này có chạy được model đang chọn hay không: RAM so với file, header GGUF, thời gian nạp và lỗi thật nếu có. Bấm chạy rồi gửi tôi nội dung bên dưới nếu vẫn không dịch được.",
-            color = palette.textSecondary,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-        )
-        HeroPrimaryButton(
-            palette = palette,
-            text = if (running) "Đang chạy…" else "Chạy kiểm tra",
-            enabled = !running,
-            onClick = onRun,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (report.isNotBlank()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.cardBg)
-                    .border(1.dp, palette.cardBorder, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = report,
-                    color = palette.textPrimary,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-            HeroGlassButton(
-                palette = palette,
-                text = "Sao chép kết quả",
-                onClick = {
-                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(
-                        android.content.ClipData.newPlainText("Chẩn đoán AI", report),
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LlmUrlSheet(
-    palette: SettingsPalette,
-    currentUrl: String,
-    downloading: Boolean,
-    partialBytes: Long,
-    onSaveUrl: (String) -> Unit,
-    onSaveAndDownload: (String) -> Unit,
-    onClose: () -> Unit,
-) {
-    var url by remember(currentUrl) { mutableStateOf(currentUrl) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        SheetHeader(palette, "Tải mô hình GGUF", onClose)
-        Text(
-            text = "Chọn theo máy: 1.5B–3B (1–2 GB) nhanh trên mọi điện thoại; 7B (4,7 GB) chuẩn hơn, cần RAM ≥ 12 GB; Gemma 3 12B (7,3 GB) hoặc Qwen 14B (9 GB) cho câu thoại tự nhiên nhất, cần RAM ≥ 16 GB và chậm hơn 2–4 lần.\n\nTrang tiếng Anh: dùng Gemma 3 12B (tự nhiên) hoặc Qwen 14B (sát nghĩa). Model 1.5B–3B để lại chữ tiếng Anh giữa câu, còn 7B thỉnh thoảng lẫn tiếng Trung.",
-            color = palette.textSecondary,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-        )
-        (com.manhwatranslate.ai.CuratedOfflineModels.presets.map {
-            Triple(it.title, "${it.speedBadge} • ${it.subtitle}", it.url)
-        } + listOf(
-            Triple(
-                "Gemma 2 2B Instruct (Q4_K_M · ~1.63 GB)",
-                "Google (Open Weights): văn phong dịch hội thoại tự nhiên.",
-                "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
-            ),
-            Triple(
-                "Qwen 2.5 3B Uncensored · Abliterated (Q4_K_M · ~1.84 GB)",
-                "Không kiểm duyệt (abliterated): dịch thẳng lời thô, hành động gắt & 18+ không né.",
-                "https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf",
-            ),
-        )).forEach { (title, subtitle, presetUrl) ->
-            val shape = RoundedCornerShape(14.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(if (url == presetUrl) palette.accentPurple.copy(alpha = 0.14f) else palette.cardBg)
-                    .border(
-                        1.dp,
-                        if (url == presetUrl) palette.accentPurple.copy(alpha = 0.6f) else palette.cardBorder,
-                        shape,
-                    )
-                    .clickable(enabled = !downloading) { url = presetUrl }
-                    .padding(12.dp),
-            ) {
-                Text(title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = palette.textSecondary, fontSize = 11.5.sp)
-            }
-        }
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("URL mô hình") },
-            placeholder = { Text("https://huggingface.co/.../model.Q4_K_M.gguf") },
-            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-            singleLine = true,
-            enabled = !downloading,
-            shape = RoundedCornerShape(14.dp),
-        )
-        if (!downloading && partialBytes > 0) {
-            Text(
-                text = "Đã tải ${formatMegabytes(partialBytes)} từ lần trước — bấm Tải tiếp để nối tiếp.",
-                color = palette.accentPurple,
-                fontSize = 12.5.sp,
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    onSaveUrl(url.trim())
-                    onClose()
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = CircleShape,
-            ) {
-                Text("Chỉ lưu link")
-            }
-            Button(
-                onClick = { onSaveAndDownload(url.trim()) },
-                enabled = !downloading && url.isNotBlank(),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = CircleShape,
-            ) {
-                Text(if (partialBytes > 0) "Tải tiếp" else "Tải ngay", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -2800,21 +2279,6 @@ private fun TranslationTuningSheet(
                 checked = settings.uncensoredTranslation,
                 onCheckedChange = { v -> onUpdate { it.copy(uncensoredTranslation = v) } },
             )
-            CardHairlineDivider(palette)
-            val hasGguf = settings.localLlmModelPath.isNotBlank()
-            SheetToggleRow(
-                palette = palette,
-                title = "Biên tập NLLB-200 bằng LLM trên máy",
-                subtitle = if (hasGguf) {
-                    "NLLB-200 dịch chuẩn Hàn/Nhật/Trung/Anh rồi ${settings.localLlmModelName.ifBlank { "GGUF" }} viết lại theo Prompt & Uncensored."
-                } else {
-                    "Chưa có model GGUF trên máy — tải Qwen 2.5 / Sailor2 trong mục LLM để bật chế độ kết hợp."
-                },
-                checked = settings.hybridNmtLlmEdit && hasGguf,
-                onCheckedChange = { v ->
-                    if (hasGguf) onUpdate { it.copy(hybridNmtLlmEdit = v) }
-                },
-            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2901,21 +2365,6 @@ private fun TranslationTuningSheet(
                 label = String.format(Locale.US, "%.2f", settings.llmTemperature),
                 onChange = { v -> onUpdate { it.copy(llmTemperature = v) } },
             )
-            CardHairlineDivider(palette)
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Số luồng CPU cho LLM GGUF", color = palette.textPrimary, fontSize = 14.5.sp)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val threadOpts = listOf(0 to "Tự động", 2 to "2", 4 to "4", 6 to "6")
-                    threadOpts.forEachIndexed { index, (threads, label) ->
-                        SegmentedButton(
-                            selected = settings.llmThreads == threads,
-                            onClick = { onUpdate { it.copy(llmThreads = threads) } },
-                            shape = SegmentedButtonDefaults.itemShape(index, threadOpts.size),
-                            label = { Text(label, maxLines = 1) },
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -3130,7 +2579,7 @@ private fun AboutSheet(
                     lineHeight = 19.sp,
                 )
                 Text(
-                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, Paddle ONNX, Paddle Server, NMT nội bộ, LLM Offline (Qwen / GGUF với chế độ suy luận kiểm chứng) cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...).\n" +
+                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, Paddle ONNX, Paddle Server cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...) và nguồn dịch miễn phí (Google Dịch, MyMemory, LibreTranslate).\n" +
                         "• Xử lý ảnh & chữ sạch sẽ: Tự động khử nghiêng chữ, phân tách bóng thoại / SFX, xóa chữ nền mượt và tự động co giãn bố cục văn bản hợp lý.\n" +
                         "• 150 công cụ Studio & 50 công cụ Dịch Web tự động (6 Skill đồng bộ): Bộ máy đọc web tự động hóa hoàn toàn từ quét DOM, cứu ảnh lazy/SPA, chặn quảng cáo đến bảo toàn bộ nhớ cuộn dài và hợp lực ngữ cảnh AI.",
                     color = palette.textSecondary,
@@ -3158,8 +2607,6 @@ private fun formatMegabytes(bytes: Long): String =
 private fun TranslationProviderType.shortLabel(): String = when (this) {
     TranslationProviderType.FREE_AUTO -> "Miễn phí"
     TranslationProviderType.ON_DEVICE -> "ML Kit"
-    TranslationProviderType.ONNX_NMT -> "AI ONNX"
-    TranslationProviderType.LOCAL_LLM -> "LLM máy"
     TranslationProviderType.GOOGLE_FREE -> "Google Dịch"
     TranslationProviderType.MYMEMORY -> "MyMemory"
     TranslationProviderType.LIBRE_TRANSLATE -> "LibreTranslate"

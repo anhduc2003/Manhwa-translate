@@ -632,10 +632,8 @@ internal fun EditorContent(
             onSetHybridInstant = { viewModel.setAiHybridInstant(it) },
             onSetDeepThinking = { viewModel.setAiDeepThinking(it) },
             onSetAutoExecute = { viewModel.setAiAutoExecute(it) },
-            onSetOfflineHardware = { t, g -> viewModel.setAiOfflineHardware(t, g) },
             onFetchLiveModels = { viewModel.fetchAiLiveModels() },
             onTestConnection = { viewModel.testAiConnection() },
-            onDownloadOfflineModel = { viewModel.downloadOfflineGgufForAi(it) },
         )
     }
 

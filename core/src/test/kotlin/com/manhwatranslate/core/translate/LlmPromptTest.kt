@@ -59,16 +59,6 @@ class LlmPromptTest {
     }
 
     @Test
-    fun `hybrid rewriting uses the compact prompt for the small local context`() {
-        val prompt = LlmPrompt.hybridPolishSystem(
-            TranslationLanguage.VIETNAMESE,
-            TranslationTuning(),
-        )
-        assertFalse(prompt.contains("TRƯỚC KHI DỊCH"))
-        assertTrue(prompt.contains("tôi–cậu"))
-    }
-
-    @Test
     fun `an English page is not introduced as a Korean one`() {
         val latin = LlmPrompt.system(
             TranslationLanguage.VIETNAMESE,

@@ -10,7 +10,7 @@ import com.manhwatranslate.core.translate.TranslationProvider
  * Wraps any translation backend so the user's AI-dịch tuning (comic style, glossary, uncensored
  * sharpness) is applied to the result regardless of which backend produced it.
  *
- * NMT/LLM backends that already localize internally (ONNX NMT, local GGUF) are left unwrapped in
+ * Backends that already localize their own output are left unwrapped in
  * [AppContainer]; this wrapper is for the plain machine-translation APIs (Google Cloud, DeepL,
  * free sources, ML Kit) that have no notion of a prompt or a style, so their output is localized
  * here instead.

@@ -7,7 +7,6 @@ import com.manhwatranslate.core.edit.AiPageSnapshot
 import com.manhwatranslate.core.edit.OfflineRuleAiPlanner
 import com.manhwatranslate.core.edit.PostVerificationResult
 import com.manhwatranslate.translate.HttpJson
-import com.manhwatranslate.translate.LocalLlmTranslationProvider
 import com.manhwatranslate.translate.TranslationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,9 +30,7 @@ private data class RawLlmOutput(
     val externalReasoning: String = "",
 )
 
-class AiAssistantService(
-    private val localLlmResolver: () -> LocalLlmTranslationProvider,
-) {
+class AiAssistantService {
 
     private companion object {
         /** What Kilo Free is retried on when the routed model is slow or unavailable. */
@@ -71,16 +68,6 @@ class AiAssistantService(
                 )
             }
             if (preset == AiProviderPreset.LOCAL_INSTANT) {
-                val localLlm = localLlmResolver()
-                if (localLlm.isModelAvailable()) {
-                    val ggufAnswer = runLocalGguf(localLlm, snapshot, recentHistory, userCommand, deepThinking = deepThinking)
-                    return AiAssistantResponse(
-                        plan = ggufAnswer,
-                        latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
-                        backendBadge = localLlm.activeBackendSummary.ifBlank { "GGUF CPU/GPU" },
-                        modelUsed = localLlm.modelPath.substringAfterLast('/'),
-                    )
-                }
                 val auditFallback = OfflineRuleAiPlanner.plan("kiểm tra trang", snapshot, deepThinking = true)
                 return AiAssistantResponse(
                     plan = AiAssistantPlan(
@@ -98,16 +85,6 @@ class AiAssistantService(
             }
         }
 
-        if (preset == AiProviderPreset.LOCAL_GGUF) {
-            val localLlm = localLlmResolver()
-            val plan = runLocalGguf(localLlm, snapshot, recentHistory, userCommand, deepThinking = deepThinking)
-            return AiAssistantResponse(
-                plan = plan,
-                latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
-                backendBadge = localLlm.activeBackendSummary.ifBlank { "GGUF CPU/GPU" },
-                modelUsed = localLlm.modelPath.substringAfterLast('/').ifBlank { "GGUF Offline" },
-            )
-        }
 
         val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = false, deepThinking = deepThinking)
         val userPrompt = AiAssistantPromptBuilder.userPrompt(snapshot, recentHistory, userCommand, includeDiagnostics = true)
@@ -159,7 +136,7 @@ class AiAssistantService(
         verification: PostVerificationResult,
         afterSnapshot: AiPageSnapshot,
     ): AiAssistantPlan? {
-        if (preset == AiProviderPreset.LOCAL_INSTANT || preset == AiProviderPreset.LOCAL_GGUF) {
+        if (preset == AiProviderPreset.LOCAL_INSTANT) {
             return null
         }
         val rawBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
@@ -266,82 +243,6 @@ class AiAssistantService(
         )
     }
 
-    private suspend fun runLocalGguf(
-        localLlm: LocalLlmTranslationProvider,
-        snapshot: AiPageSnapshot,
-        recentHistory: List<Pair<String, String>>,
-        userCommand: String,
-        deepThinking: Boolean,
-    ): AiAssistantPlan {
-        if (!localLlm.isModelAvailable()) {
-            throw TranslationException(
-                "Chưa có mô hình Offline GGUF trên máy. Vào tab Model · API · Offline → chọn tải DeepSeek-R1 1.5B (Thinking), Sailor2 1B hoặc Gemma 3 1B, hoặc chuyển sang Offline 0ms!",
-            )
-        }
-        if (AiAssistantPlanParser.looksLikeConversationalQuery(userCommand)) {
-            val sysChat = if (deepThinking) {
-                "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Hãy suy nghĩ ngắn trong <think>...</think> rồi trả lời chi tiết, tự nhiên và hữu ích bằng tiếng Việt."
-            } else {
-                "Bạn là Trợ lý AI biên tập truyện tranh Manhwa. Trả lời tự nhiên và ngắn gọn bằng tiếng Việt (tối đa 2 câu)."
-            }
-            val usrChat = "Trang ${snapshot.pageWidth}x${snapshot.pageHeight}px có ${snapshot.regions.size} khung chữ. " +
-                "Người dùng hỏi: ${userCommand.trim()}"
-            val rawChat = localLlm.chatComplete(
-                systemPrompt = sysChat,
-                userPrompt = usrChat,
-                maxPredict = if (deepThinking) 240 else 96,
-                temperature = 0.35f,
-                expectJson = false,
-                allowThink = deepThinking,
-                timeoutMs = if (deepThinking) 45_000L else 25_000L,
-            )
-            val thinkMatches = Regex("""(?is)<think>(.*?)</think>""").findAll(rawChat)
-                .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n")
-            val cleanChat = AiAssistantPlanParser.extractReplyFallback(rawChat)
-                ?: rawChat.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
-            return AiAssistantPlan(
-                reply = cleanChat.ifBlank { "Xin chào! Tôi đã sẵn sàng nhận lệnh chỉnh sửa cho ${snapshot.regions.size} khung trên trang." },
-                actions = emptyList(),
-                thinking = thinkMatches,
-                sourceLabel = "GGUF Offline",
-            )
-        }
-        val systemPrompt = AiAssistantPromptBuilder.systemPrompt(compact = true, deepThinking = deepThinking)
-        val userPrompt = AiAssistantPromptBuilder.userPrompt(
-            snapshot = snapshot,
-            recentHistory = recentHistory,
-            userCommand = userCommand,
-            maxRegionsInPrompt = 8,
-            compact = true,
-            includeDiagnostics = deepThinking,
-        )
-        val raw = localLlm.chatComplete(
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            maxPredict = if (deepThinking) 420 else 220,
-            temperature = 0.18f,
-            expectJson = true,
-            allowThink = deepThinking,
-            timeoutMs = if (deepThinking) 55_000L else 35_000L,
-        )
-        val parsed = AiAssistantPlanParser.parse(raw, snapshot)
-        if (parsed != null) return parsed.copy(sourceLabel = "GGUF Offline")
-        val fallbackReply = AiAssistantPlanParser.extractReplyFallback(raw)
-        val fallbackThink = Regex("""(?is)<think>(.*?)</think>""").findAll(raw)
-            .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n")
-        return AiAssistantPlan(
-            reply = fallbackReply ?: "Model offline chưa tạo xong lệnh chi tiết. Hãy thử diễn đạt cụ thể hơn (vd: \"Cỡ chữ 26 màu đen căn giữa\" hoặc \"Kiểm tra và tự sửa hết lỗi\").",
-            actions = emptyList(),
-            thinking = fallbackThink,
-            sourceLabel = "GGUF Offline",
-        )
-    }
-
-    /**
-     * The same request as [callOpenAiCompatible], asked to stream, with the plan's reply shown as it
-     * forms. [onDelta] receives the reply text parsed out of the half-written JSON, so what appears
-     * in the chat is the answer rather than braces and field names.
-     */
     private fun headersFor(preset: AiProviderPreset, baseUrl: String, cleanKey: String): Map<String, String> =
         buildMap {
             if (cleanKey.isNotBlank()) put("Authorization", "Bearer $cleanKey")
@@ -552,19 +453,6 @@ class AiAssistantService(
         val started = System.currentTimeMillis()
         if (preset == AiProviderPreset.LOCAL_INSTANT) {
             return "Offline NLU sẵn sàng (<1ms) • ${DeviceHardwareProfiler.profile().summary()}"
-        }
-        if (preset == AiProviderPreset.LOCAL_GGUF) {
-            val llm = localLlmResolver()
-            val out = llm.chatComplete(
-                systemPrompt = "Reply OK only.",
-                userPrompt = "OK?",
-                maxPredict = 32,
-                temperature = 0f,
-                expectJson = false,
-                timeoutMs = 20_000L,
-            )
-            val ms = System.currentTimeMillis() - started
-            return "GGUF OK (${ms}ms) • ${llm.activeBackendSummary}: ${out.trim().take(24)}"
         }
         val effectiveBase = baseUrl.trim().ifBlank { preset.defaultBaseUrl }
         val effectiveModel = model.trim().ifBlank { preset.defaultModel }

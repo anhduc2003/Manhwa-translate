@@ -207,9 +207,6 @@ private fun AppRoot(
                 val fontPicker = androidx.activity.compose.rememberLauncherForActivityResult(
                     contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
                 ) { uri -> uri?.let(settingsViewModel::importFont) }
-                val modelPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-                    contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-                ) { uri -> uri?.let(settingsViewModel::importLlmModel) }
                 var pendingOnnxKind by remember {
                     mutableStateOf<com.manhwatranslate.vision.OnnxOcrModelStore.FileKind?>(null)
                 }
@@ -228,11 +225,6 @@ private fun AppRoot(
                     onPickFont = {
                         fontPicker.launch(
                             arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream"),
-                        )
-                    },
-                    onPickLlmModel = {
-                        modelPicker.launch(
-                            arrayOf("application/octet-stream", "application/x-gguf", "*/*"),
                         )
                     },
                     onPickOnnxFile = { kind ->
