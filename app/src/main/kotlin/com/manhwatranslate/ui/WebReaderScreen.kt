@@ -1614,7 +1614,7 @@ private fun KeepScreenOn(enabled: Boolean) {
     }
 }
 
-private fun pageBackground(dark: Boolean): Int = if (dark) 0xFF0D0A0D.toInt() else 0xFFFAF6F3.toInt()
+private fun pageBackground(dark: Boolean): Int = if (dark) 0xFF090611.toInt() else 0xFFFAF6F3.toInt()
 
 private fun injectReaderScripts(
     view: WebView,

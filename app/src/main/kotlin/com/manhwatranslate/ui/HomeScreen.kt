@@ -273,14 +273,14 @@ internal fun HomeContent(
                 HeroStyleConfig(
                     cornerRadius = 28.dp,
                     gradientColors = listOf(accents.heroStart, accents.heroMiddle, accents.heroEnd),
-                    borderColors = listOf(accents.glowStart, accents.glowEnd, accents.heroEnd.copy(alpha = 0.7f)),
+                    borderColors = listOf(accents.glowStart, accents.glowEnd, accents.heroEnd.copy(alpha = 0.88f)),
                     titleColor = accents.onHero,
                     subtitleColor = accents.onHeroMuted,
                     primaryBtnBg = accents.heroButton,
                     primaryBtnContent = accents.onHeroButton,
-                    artAlpha = 0.42f,
+                    artAlpha = 0.48f,
                     monochromeArt = true,
-                    artWidthFraction = 0.65f,
+                    artWidthFraction = 0.68f,
                 )
             }
 

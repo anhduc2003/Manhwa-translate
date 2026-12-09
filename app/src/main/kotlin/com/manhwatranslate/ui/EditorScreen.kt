@@ -1021,7 +1021,7 @@ private fun InteractiveCanvasViewport(
                 if (showGrid) {
                     val gridStep = max(60f, bitmap.width / 8f)
                     val gridStroke = max(1f, 1.2f / scale)
-                    val gridColor = Color(0x5538BDF8)
+                    val gridColor = Color(0x55B66CFF)
                     var gx = gridStep
                     while (gx < bitmap.width) {
                         drawLine(gridColor, Offset(gx, 0f), Offset(gx, bitmap.height.toFloat()), strokeWidth = gridStroke)
@@ -1033,7 +1033,7 @@ private fun InteractiveCanvasViewport(
                         gy += gridStep
                     }
                     drawLine(
-                        color = Color(0x88F43F5E),
+                        color = Color(0x88F04CB8),
                         start = Offset(bitmap.width / 2f, 0f),
                         end = Offset(bitmap.width / 2f, bitmap.height.toFloat()),
                         strokeWidth = gridStroke * 1.5f,
@@ -1057,11 +1057,11 @@ private fun InteractiveCanvasViewport(
                             else -> region.box
                         }
                         val color = when {
-                            region.id == pendingMergeSourceId -> Color(0xFFEC4899)
+                            region.id == pendingMergeSourceId -> Color(0xFFF04CB8)
                             selected -> accents.selection
                             isHidden -> Color(0x8894A3B8)
-                            isLocked -> Color(0xFFF59E0B)
-                            else -> Color(0xFF38BDF8)
+                            isLocked -> Color(0xFFE5B04B)
+                            else -> Color(0xFFB66CFF)
                         }
                         val rectSize = Size(displayBox.width.toFloat(), displayBox.height.toFloat())
                         val topLeft = Offset(displayBox.left.toFloat(), displayBox.top.toFloat())
@@ -1155,10 +1155,10 @@ private fun InteractiveCanvasViewport(
                     }
                     val previewColor = when (activeTool) {
                         EditorTool.BRUSH_PAINT -> Color(brushColorArgb).copy(alpha = 0.7f)
-                        EditorTool.SMART_INPAINT_BRUSH -> Color(0x88EC4899)
+                        EditorTool.SMART_INPAINT_BRUSH -> Color(0x88F04CB8)
                         EditorTool.RESTORE_ORIGINAL_BRUSH -> Color(0x8822C55E)
-                        EditorTool.PIXELATE_BRUSH -> Color(0x88F59E0B)
-                        else -> Color(0x8838BDF8)
+                        EditorTool.PIXELATE_BRUSH -> Color(0x88D9A441)
+                        else -> Color(0x88B66CFF)
                     }
                     drawPath(
                         path = path,
@@ -1179,9 +1179,9 @@ private fun InteractiveCanvasViewport(
                     val cy = cloneAnchor.y
                     val r = max(12f, 14f / scale)
                     val w = max(1.5f, 2f / scale)
-                    drawCircle(Color(0xFFF43F5E), radius = r, center = Offset(cx, cy), style = Stroke(width = w))
-                    drawLine(Color(0xFFF43F5E), Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
-                    drawLine(Color(0xFFF43F5E), Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
+                    drawCircle(Color(0xFFF04CB8), radius = r, center = Offset(cx, cy), style = Stroke(width = w))
+                    drawLine(Color(0xFFF04CB8), Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
+                    drawLine(Color(0xFFF04CB8), Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
                 }
             }
         }

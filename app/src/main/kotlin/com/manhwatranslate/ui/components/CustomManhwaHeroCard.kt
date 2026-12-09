@@ -59,21 +59,21 @@ import coil.compose.AsyncImage
 data class HeroStyleConfig(
     val cornerRadius: Dp = 28.dp,
     val gradientColors: List<Color> = listOf(
-        Color(0xFF331D60), // Tím đậm góc trái
-        Color(0xFF8B2464), // Hồng tím ở giữa
-        Color(0xFFE87070), // Hồng cam san hô góc phải
+        Color(0xFF351078), // Tím neon đậm
+        Color(0xFF8A19B5), // Tím magenta
+        Color(0xFFE52D9B), // Hồng neon
     ),
     val borderColors: List<Color> = listOf(
-        Color(0x998C5CE6),
-        Color(0x88E04F8E),
-        Color(0xCCFF9B85),
+        Color(0xCCB66CFF),
+        Color(0xCCDE45E8),
+        Color(0xCCFF75CB),
     ),
-    val titleColor: Color = Color(0xFFFFF5F8),
-    val subtitleColor: Color = Color(0xDDFCEAF2),
-    val primaryBtnBg: Color = Color(0xFFFBE9EE),
-    val primaryBtnContent: Color = Color(0xFF471A2B),
-    val secondaryBtnBg: Color = Color(0x5273284D),
-    val secondaryBtnBorder: Color = Color(0x80FFFFFF),
+    val titleColor: Color = Color(0xFFFFFFFF),
+    val subtitleColor: Color = Color(0xFFF6E9FF),
+    val primaryBtnBg: Color = Color(0xFFF2DFFF),
+    val primaryBtnContent: Color = Color(0xFF32105B),
+    val secondaryBtnBg: Color = Color(0x663B1768),
+    val secondaryBtnBorder: Color = Color(0x99E8C9FF),
     val secondaryBtnContent: Color = Color(0xFFFFFFFF),
     /** Độ rõ của ảnh truyện nền bên phải (0f = ẩn, 0.35f..0.55f = đẹp nhất). */
     val artAlpha: Float = 0.42f,
@@ -164,8 +164,8 @@ fun CustomManhwaHeroCard(
                     .background(
                         Brush.horizontalGradient(
                             0.0f to Color.Transparent,
-                            0.50f to Color(0x28A62E6B),
-                            1.0f to Color(0x52FF7E75),
+                            0.50f to Color(0x287A22B8),
+                            1.0f to Color(0x52F04CB8),
                         ),
                     ),
             )
@@ -179,7 +179,7 @@ fun CustomManhwaHeroCard(
                 .matchParentSize()
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0x45FFA38F), Color.Transparent),
+                        colors = listOf(Color(0x55E879D4), Color.Transparent),
                         center = Offset(900f, 80f),
                         radius = 520f,
                     ),

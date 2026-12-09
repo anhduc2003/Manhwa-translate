@@ -1,6 +1,5 @@
 package com.manhwatranslate.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -86,30 +85,30 @@ private val LightAccents = AccentColors(
 )
 
 private val DarkAccents = AccentColors(
-    heroStart = Color(0xFF311E56),
-    heroMiddle = Color(0xFF6B2358),
-    heroEnd = Color(0xFFA3395B),
+    heroStart = Color(0xFF321078),
+    heroMiddle = Color(0xFF7917A8),
+    heroEnd = Color(0xFFDB278C),
     onHero = Color(0xFFFFFFFF),
     onHeroMuted = Color(0xDDFCEEF4),
-    heroButton = Color(0xFFF7E4EA),
-    onHeroButton = Color(0xFF3B1325),
+    heroButton = Color(0xFFF4DFFF),
+    onHeroButton = Color(0xFF32105B),
     selection = Color(0xFFF0C68B),
     imageScrim = Color(0x26000000),
-    glowStart = Color(0x789C5CFF),
-    glowEnd = Color(0x59FF5E9C),
-    accentStart = Color(0xFF8C4DF8),
-    accentEnd = Color(0xFFA855F7),
-    accentPink = Color(0xFFEC4899),
+    glowStart = Color(0x99A855F7),
+    glowEnd = Color(0x88F04CB8),
+    accentStart = Color(0xFF8B35F5),
+    accentEnd = Color(0xFFD946EF),
+    accentPink = Color(0xFFF04CB8),
     statusSuccessBg = Color(0xFF143528),
     statusSuccessText = Color(0xFF4ADE80),
     statusWarningBg = Color(0xFF3D2714),
     statusWarningText = Color(0xFFFBBF24),
-    navBarBg = Color(0xFA130E18),
-    navIndicator = Color(0xFF3E2D52),
-    sheetBg = Color(0xFF14101A),
-    hairline = Color(0x16FFFFFF),
-    iconTileBg = Color(0xFF251E30),
-    iconTint = Color(0xFFECE4F5),
+    navBarBg = Color(0xF90A0712),
+    navIndicator = Color(0xFF392052),
+    sheetBg = Color(0xFF120C1C),
+    hairline = Color(0x20D9B8FF),
+    iconTileBg = Color(0xFF241532),
+    iconTint = Color(0xFFF1E5FF),
 )
 
 val LocalAccents = staticCompositionLocalOf { DarkAccents }
@@ -150,11 +149,11 @@ private val LightColors = lightColorScheme(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFA86BFF),
+    primary = Color(0xFFB66CFF),
     onPrimary = Color(0xFF1E083D),
     primaryContainer = Color(0xFF442473),
     onPrimaryContainer = Color(0xFFF0E2FF),
-    secondary = Color(0xFFFF6B9E),
+    secondary = Color(0xFFF04CB8),
     onSecondary = Color(0xFF470B24),
     secondaryContainer = Color(0xFF251E30),
     onSecondaryContainer = Color(0xFFE9D5FF),
@@ -162,18 +161,18 @@ private val DarkColors = darkColorScheme(
     onTertiary = Color(0xFF3F2B00),
     tertiaryContainer = Color(0xFF5B4000),
     onTertiaryContainer = Color(0xFFFFE3B8),
-    background = Color(0xFF0D0A11),
+    background = Color(0xFF090611),
     onBackground = Color(0xFFF6F1F8),
-    surface = Color(0xFF17121E),
+    surface = Color(0xFF140D1E),
     onSurface = Color(0xFFF6F1F8),
-    surfaceVariant = Color(0xFF251E30),
+    surfaceVariant = Color(0xFF241631),
     onSurfaceVariant = Color(0xFFA396AE),
-    surfaceContainerLowest = Color(0xFF09070B),
-    surfaceContainerLow = Color(0xFF14101A),
-    surfaceContainer = Color(0xFF1D1624),
-    surfaceContainerHigh = Color(0xFF261D2F),
-    surfaceContainerHighest = Color(0xFF32273D),
-    outline = Color(0xFF8C7D99),
+    surfaceContainerLowest = Color(0xFF07040D),
+    surfaceContainerLow = Color(0xFF100A19),
+    surfaceContainer = Color(0xFF191025),
+    surfaceContainerHigh = Color(0xFF241632),
+    surfaceContainerHighest = Color(0xFF30203F),
+    outline = Color(0xFF9D82B8),
     outlineVariant = Color(0x22FFFFFF),
     error = Color(0xFFFF6B81),
     onError = Color(0xFF4B0714),
@@ -278,7 +277,7 @@ private val AppTypography = Typography(
 
 @Composable
 fun ManhwaTranslateTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(
