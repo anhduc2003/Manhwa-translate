@@ -266,6 +266,154 @@ class TranslationServiceTest {
         assertTrue(progress.isNotEmpty())
         assertEquals(1f, progress.last(), 0.001f)
     }
+
+    private class PartialProvider(private val answersPerCall: Int) : TranslationProvider {
+        val calls = ArrayList<List<String>>()
+        override val id = "partial"
+        override val displayName = "Partial"
+        override val recommendedBatchSize = 8
+
+        override suspend fun translate(
+            texts: List<String>,
+            sourceLanguage: SourceScript,
+            target: TranslationLanguage,
+        ): List<String> {
+            calls += texts
+            return texts.take(answersPerCall).map { "vi:$it" }
+        }
+    }
+
+    @Test
+    fun `a dropped line is retried as a smaller batch instead of the free fallback`() = runBlocking {
+        val provider = PartialProvider(answersPerCall = 2)
+        val backup = FakeProvider()
+        val service = TranslationService(provider, backups = listOf(backup), maxRetries = 0)
+        val regions = listOf(region(0, "a"), region(1, "b"), region(2, "c"), region(3, "d"))
+        val result = service.translate(regions, SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        val translated = result.translations.associateBy { it.regionId }
+        assertEquals(listOf("vi:a", "vi:b", "vi:c", "vi:d"), (0..3).map { translated.getValue(it).translatedText })
+        assertEquals(listOf(4), provider.calls.map { it.size }.take(1))
+        assertTrue(provider.calls.drop(1).all { it.size == 2 })
+        assertTrue(backup.batches.isEmpty())
+    }
+
+    @Test
+    fun `a dead backend is not split into a storm of requests`() = runBlocking {
+        val dead = object : TranslationProvider {
+            var calls = 0
+            override val id = "dead"
+            override val displayName = "Dead"
+            override val recommendedBatchSize = 8
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> {
+                calls++
+                throw IllegalStateException("offline")
+            }
+        }
+        val backup = FakeProvider()
+        val service = TranslationService(dead, backups = listOf(backup), maxRetries = 0)
+        val result = service.translate(
+            listOf(region(0, "a"), region(1, "b"), region(2, "c")),
+            SourceScript.KOREAN,
+            TranslationLanguage.VIETNAMESE,
+        )
+        assertEquals(1, dead.calls)
+        assertEquals(listOf("a", "b", "c"), backup.batches.single())
+        assertTrue(result.warnings.isNotEmpty())
+    }
+
+    @Test
+    fun `only the half a model dropped is marked failed`() = runBlocking {
+        val primary = object : TranslationProvider {
+            override val id = "picky"
+            override val displayName = "Picky"
+            override val recommendedBatchSize = 8
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> = texts.filterNot { it == "poison" }.map { "vi:$it" }
+        }
+        val deadBackup = object : TranslationProvider {
+            override val id = "dead"
+            override val displayName = "Dead"
+            override val recommendedBatchSize = 8
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> = throw IllegalStateException("offline")
+        }
+        val service = TranslationService(primary, backups = listOf(deadBackup), maxRetries = 0)
+        val result = service.translate(
+            listOf(region(0, "good"), region(1, "poison")),
+            SourceScript.KOREAN,
+            TranslationLanguage.VIETNAMESE,
+        )
+        val translated = result.translations.associateBy { it.regionId }
+        assertEquals("vi:good", translated.getValue(0).translatedText)
+        assertEquals(TranslationStatus.DONE, translated.getValue(0).status)
+        assertEquals(TranslationStatus.FAILED, translated.getValue(1).status)
+    }
+
+    @Test
+    fun `a line remembered from the last page is not requested again`() = runBlocking {
+        val provider = FakeProvider()
+        val memory = TranslationMemory()
+        val service = TranslationService(provider, maxRetries = 0, memory = memory, memoryVariant = "v1")
+        service.translate(listOf(region(0, "Hello")), SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        val second = service.translate(
+            listOf(region(0, "Hello"), region(1, "Fresh line")),
+            SourceScript.KOREAN,
+            TranslationLanguage.VIETNAMESE,
+        )
+        val translated = second.translations.associateBy { it.regionId }
+        assertEquals("vi:Hello", translated.getValue(0).translatedText)
+        assertEquals("vi:Fresh line", translated.getValue(1).translatedText)
+        assertEquals(listOf("Hello", "Fresh line"), provider.batches.flatten())
+        assertEquals(1, memory.stats().saved)
+    }
+
+    @Test
+    fun `a whole page served from the memory makes no provider call`() = runBlocking {
+        val provider = FakeProvider()
+        val memory = TranslationMemory()
+        val service = TranslationService(provider, maxRetries = 0, memory = memory, memoryVariant = "v1")
+        val regions = listOf(region(0, "Again"), region(1, "Once more"))
+        service.translate(regions, SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        val callsAfterFirst = provider.batches.size
+        val progress = ArrayList<Float>()
+        val second = service.translate(regions, SourceScript.KOREAN, TranslationLanguage.VIETNAMESE) {
+            progress += it
+        }
+        assertEquals(callsAfterFirst, provider.batches.size)
+        assertEquals("vi:Again", second.translations.first { it.regionId == 0 }.translatedText)
+        assertEquals(listOf(1f), progress)
+    }
+
+    @Test
+    fun `a changed prompt or backend misses the remembered line`() = runBlocking {
+        val provider = FakeProvider()
+        val memory = TranslationMemory()
+        val first = TranslationService(provider, maxRetries = 0, memory = memory, memoryVariant = "v1")
+        first.translate(listOf(region(0, "Hello")), SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        val other = TranslationService(provider, maxRetries = 0, memory = memory, memoryVariant = "v2")
+        other.translate(listOf(region(0, "Hello")), SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        assertEquals(listOf("Hello", "Hello"), provider.batches.flatten())
+    }
+
+    @Test
+    fun `a failed line is remembered only by the backend that answered it`() = runBlocking {
+        val provider = FakeProvider(failOn = "boom")
+        val memory = TranslationMemory()
+        val service = TranslationService(provider, maxRetries = 0, memory = memory, memoryVariant = "v1")
+        val result = service.translate(listOf(region(0, "boom")), SourceScript.KOREAN, TranslationLanguage.VIETNAMESE)
+        assertEquals(TranslationStatus.FAILED, result.translations.single().status)
+        assertEquals(0, memory.size())
+    }
 }
 
 class BatchFormatterTest {

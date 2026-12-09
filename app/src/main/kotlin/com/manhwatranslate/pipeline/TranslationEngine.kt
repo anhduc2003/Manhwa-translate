@@ -16,6 +16,7 @@ import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.TranslationContext
+import com.manhwatranslate.core.translate.TranslationMemory
 import com.manhwatranslate.core.translate.TranslationProvider
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.core.translate.mergeTranslations
@@ -53,6 +54,12 @@ class TranslationEngine(
      * every graph the APK no longer carries has a bundled stand-in that answers this page.
      */
     private val prepareModels: (AppSettings) -> Unit = {},
+    /**
+     * Lines already translated this session, shared by every page and every re-translation. A
+     * webtoon repeats its shouts and effects, so the second page of a chapter asks the backend for
+     * far less than the first.
+     */
+    private val memory: TranslationMemory? = null,
 ) {
 
     private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
@@ -60,6 +67,9 @@ class TranslationEngine(
         translationService = TranslationService(
             providerResolver(settings),
             backups = backupsResolver(settings),
+            memory = memory,
+            memoryVariant = settings.translationVariant(),
+            maxParallelBatches = settings.provider.parallelBatches,
         ),
         measurer = measurer,
         compositor = compositor,
@@ -123,6 +133,8 @@ class TranslationEngine(
         val service = TranslationService(
             providerResolver(settings),
             backups = backupsResolver(settings),
+            memory = memory,
+            memoryVariant = settings.translationVariant(),
         )
         val options = settings.toPipelineOptions()
         val batch = service.translate(

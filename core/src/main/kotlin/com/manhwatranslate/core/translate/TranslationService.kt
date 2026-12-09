@@ -39,6 +39,15 @@ class TranslationService(
      * behaviour; a higher value overlaps the per-batch network waits.
      */
     private val maxParallelBatches: Int = 4,
+    /**
+     * Lines this session already translated, shared across pages. Null disables the memory.
+     */
+    private val memory: TranslationMemory? = null,
+    /**
+     * Settings fingerprint stored beside each remembered line, so a changed backend or prompt
+     * misses the old answers instead of reusing them.
+     */
+    private val memoryVariant: String = "",
 ) {
 
     suspend fun translate(
@@ -80,39 +89,55 @@ class TranslationService(
             sourceLines = workable.map { it.text.trim() }.filter { it.isNotEmpty() },
         )
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
-        val totalBatches = groups.values.sumOf { group ->
-            (group.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct().size + batchSize - 1) / batchSize
-        }.coerceAtLeast(1)
-        var completedBatches = 0
-
         val resultMap = HashMap<Pair<SourceScript, String>, String>()
         val failedTexts = HashSet<String>()
+        // A repeated line is free the second time: the memory answers it without a round trip.
+        val requests = LinkedHashMap<SourceScript, List<String>>()
+        groups.forEach { (groupScript, group) ->
+            val missing = ArrayList<String>()
+            group.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct().forEach { text ->
+                val remembered = memory?.get(memoryVariant, groupScript.name, text)
+                if (remembered != null) {
+                    resultMap[groupScript to text] = remembered
+                } else {
+                    missing += text
+                }
+            }
+            requests[groupScript] = missing
+        }
+        val batches = requests.flatMap { (groupScript, texts) ->
+            texts.chunked(batchSize).map { groupScript to it }
+        }
+        val totalBatches = batches.size
+        if (totalBatches == 0) onProgress(1f)
+        var completedBatches = 0
+
         // A cloud API answers each batch with its own round trip, so running the batches in
         // parallel overlaps those waits instead of stacking them. The gate keeps a self-hosted or
         // free endpoint from being hammered: at most [maxParallelBatches] calls are in flight.
         val gate = Semaphore(maxParallelBatches)
         val results = coroutineScope {
-            groups.flatMap { (groupScript, group) ->
-                val pending = group.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct()
-                pending.chunked(batchSize).map { batch ->
-                    async {
-                        gate.withPermit {
-                            val attempt = translateBatchWithRetry(batch, groupScript, target, pageContext)
-                            Triple(groupScript, batch, attempt)
-                        }
+            batches.map { (groupScript, batch) ->
+                async {
+                    gate.withPermit {
+                        val attempt = translateBatchWithRetry(batch, groupScript, target, pageContext)
+                        Triple(groupScript, batch, attempt)
                     }
                 }
             }.awaitAll()
         }
         results.forEach { (groupScript, batch, attempt) ->
             warnings += attempt.warnings
-            if (!attempt.succeeded) failedTexts += batch
+            failedTexts += attempt.failedLines
             batch.forEachIndexed { offset, source ->
-                resultMap[groupScript to source] =
-                    attempt.texts.getOrNull(offset)?.takeIf { it.isNotBlank() } ?: source
+                val translated = attempt.texts.getOrNull(offset)?.takeIf { it.isNotBlank() } ?: source
+                resultMap[groupScript to source] = translated
+                if (attempt.succeeded && translated.isNotBlank()) {
+                    memory?.put(memoryVariant, groupScript.name, source, translated)
+                }
             }
             completedBatches++
-            onProgress(completedBatches.toFloat() / totalBatches.toFloat())
+            if (totalBatches > 0) onProgress(completedBatches.toFloat() / totalBatches.toFloat())
         }
 
         val translations = workable.map { region ->
@@ -135,8 +160,18 @@ class TranslationService(
 
     private data class BatchAttempt(
         val texts: List<String>,
-        val succeeded: Boolean,
+        /** The lines of this batch that no source could translate. */
+        val failedLines: List<String> = emptyList(),
         val warnings: List<String> = emptyList(),
+    ) {
+        val succeeded: Boolean get() = failedLines.isEmpty()
+    }
+
+    private data class DirectAttempt(
+        val texts: List<String>? = null,
+        val reason: String = "",
+        /** True when the backend answered but could not account for every line of the batch. */
+        val splittable: Boolean = false,
     )
 
     private suspend fun translateBatchWithRetry(
@@ -144,10 +179,35 @@ class TranslationService(
         script: SourceScript,
         target: TranslationLanguage,
         context: TranslationContext,
+        splitsLeft: Int = if (batch.size >= 8) 2 else 1,
     ): BatchAttempt {
-        val warnings = ArrayList<String>()
+        val direct = tryDirect(batch, script, target, context)
+        direct.texts?.let { return BatchAttempt(it) }
+        // A model that answers nine of ten lines is not down: it is being asked too much at once.
+        // Halving the batch keeps that half on the backend the user picked instead of sending it
+        // to the free fallback, which is how half a page ended up natural and half wooden.
+        if (direct.splittable && splitsLeft > 0 && batch.size > 1) {
+            val mid = batch.size / 2
+            val left = translateBatchWithRetry(batch.subList(0, mid), script, target, context, splitsLeft - 1)
+            val right = translateBatchWithRetry(batch.subList(mid, batch.size), script, target, context, splitsLeft - 1)
+            return BatchAttempt(
+                texts = left.texts + right.texts,
+                failedLines = left.failedLines + right.failedLines,
+                warnings = left.warnings + right.warnings,
+            )
+        }
+        return tryFallbacks(batch, script, target, context, direct.reason)
+    }
+
+    private suspend fun tryDirect(
+        batch: List<String>,
+        script: SourceScript,
+        target: TranslationLanguage,
+        context: TranslationContext,
+    ): DirectAttempt {
         var attempt = 0
         var lastError: Throwable? = null
+        var splittable = false
         while (attempt <= maxRetries) {
             try {
                 val result = if (provider is ContextualTranslationProvider) {
@@ -156,8 +216,9 @@ class TranslationService(
                     provider.translate(batch, script, target)
                 }
                 if (result.size == batch.size && !isEchoResult(batch, result)) {
-                    return BatchAttempt(result, true)
+                    return DirectAttempt(texts = result)
                 }
+                splittable = true
                 lastError = if (result.size != batch.size) {
                     IllegalStateException("Provider ${provider.id} trả về ${result.size}/${batch.size} dòng")
                 } else {
@@ -173,8 +234,20 @@ class TranslationService(
                 kotlinx.coroutines.delay(retryDelayMillis(attempt))
             }
         }
+        return DirectAttempt(
+            reason = lastError?.message ?: "lỗi không xác định",
+            splittable = splittable,
+        )
+    }
 
-        val reason = lastError?.message ?: "lỗi không xác định"
+    private suspend fun tryFallbacks(
+        batch: List<String>,
+        script: SourceScript,
+        target: TranslationLanguage,
+        context: TranslationContext,
+        reason: String,
+    ): BatchAttempt {
+        val warnings = ArrayList<String>()
         val rejected = ArrayList<String>()
         for (fallback in backups) {
             if (fallback === provider) continue
@@ -192,13 +265,13 @@ class TranslationService(
             if (recovered.size == batch.size && !isEchoResult(batch, recovered)) {
                 warnings += "${provider.displayName} không dịch được ($reason), " +
                     "đã chuyển sang ${fallback.displayName}"
-                return BatchAttempt(recovered, true, warnings)
+                return BatchAttempt(recovered, warnings = warnings)
             }
             rejected += "${fallback.displayName}: trả về ${recovered.size}/${batch.size} dòng"
         }
         val suffix = if (rejected.isEmpty()) "" else " (${rejected.joinToString("; ")})"
         warnings += "Dịch thất bại (${provider.displayName}): $reason$suffix"
-        return BatchAttempt(batch, false, warnings)
+        return BatchAttempt(batch, failedLines = batch, warnings = warnings)
     }
 
     /** 600 ms, then 1 200 — gives rate-limited endpoints time to recover between retries. */

@@ -36,6 +36,7 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.pipeline.TranslationPipeline
+import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
 import com.manhwatranslate.data.SavedPage
@@ -825,16 +826,25 @@ class EditorViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch ${targets.size} khung")
             try {
-                val provider = container.providerFor(settings)
-                val results = provider.translate(
-                    texts = targets.map { it.text },
-                    sourceLanguage = settings.sourceScript,
-                    target = settings.target,
+                // The service batches, retries and remembers: one huge request loses lines and
+                // shifts every answer by one when the backend returns fewer texts than asked.
+                val service = TranslationService(
+                    container.providerFor(settings),
+                    backups = container.backupsFor(settings),
+                    memory = container.translationMemory,
+                    memoryVariant = settings.translationVariant(),
+                    maxParallelBatches = settings.provider.parallelBatches,
                 )
+                val results = service.translate(
+                    regions = targets,
+                    script = settings.sourceScript,
+                    target = settings.target,
+                    minLetterCount = 0,
+                ).asMap()
                 var updatedTranslations = page.translations
-                targets.forEachIndexed { idx, region ->
-                    val ans = results.getOrNull(idx).orEmpty()
-                    if (ans.isNotBlank()) {
+                targets.forEach { region ->
+                    val ans = results[region.id]?.translatedText.orEmpty()
+                    if (ans.isNotBlank() && !ans.trim().equals(region.text.trim(), ignoreCase = true)) {
                         val prevNote = updatedTranslations.firstOrNull { it.regionId == region.id }?.note
                         updatedTranslations = updatedTranslations.filterNot { it.regionId == region.id } +
                             RegionTranslation(region.id, region.text, ans, TranslationStatus.EDITED, note = prevNote)

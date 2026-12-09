@@ -139,6 +139,9 @@ class AppContainer(context: Context) {
         runCatching { appContext.assets.open(path).use { it.readBytes() } }.getOrNull()
     }
 
+    /** Survives pages, screens and provider rebuilds for the life of the process. */
+    val translationMemory = com.manhwatranslate.core.translate.TranslationMemory()
+
     val engine = TranslationEngine(
         faceCoverage = faceCoverage,
         recognizerResolver = { settings -> recognizerFor(settings) },
@@ -151,6 +154,7 @@ class AppContainer(context: Context) {
         colorizeModel = { colorizeModel },
         providerResolver = { settings -> providerFor(settings) },
         backupsResolver = { settings -> backupsFor(settings) },
+        memory = translationMemory,
     )
 
     /** One fetch per graph per run, so a queue of pages does not queue a download each. */
@@ -220,7 +224,7 @@ class AppContainer(context: Context) {
      * answers, offline included. Automatic mode already runs the free sources, so only the
      * on-device model is left behind it.
      */
-    private fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
+    fun backupsFor(settings: AppSettings): List<TranslationProvider> = when {
         settings.provider == TranslationProviderType.ON_DEVICE -> emptyList()
         settings.provider == TranslationProviderType.FREE_AUTO -> listOf(localized(onDeviceTranslator, settings))
         else -> listOf(

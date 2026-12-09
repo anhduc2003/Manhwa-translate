@@ -86,6 +86,18 @@ data class AppSettings(
         glossaryRules = translationGlossary,
         llmTemperature = llmTemperature,
     )
+
+    /**
+     * Fingerprint of everything that can change a line's wording. The translation memory stores it
+     * with each remembered line, so switching backend, model or prompt misses the old answers.
+     */
+    fun translationVariant(): String = buildString {
+        append(provider.name).append('|').append(target.name).append('|')
+        append(openAiBaseUrl).append('|').append(openAiModel).append('|').append(geminiModel).append('|')
+        append(deeplPro).append('|').append(libreTranslateUrl).append('|')
+        append(toTranslationTuning())
+    }
+
     fun toRenderStyle(): RenderStyle = RenderStyle(
         fontMode = fontMode,
         fontWeightOverride = fontWeight,

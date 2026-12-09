@@ -144,6 +144,18 @@ enum class TranslationProviderType(
     /** True for the sources that ship with the app and never ask the user for a key. */
     val isBuiltInFree: Boolean get() = this in BUILT_IN_FREE
 
+    /**
+     * How many batches may be in flight at once. A keyed cloud API is happy to answer several at a
+     * time, which is most of the speed-up on a long page; the public endpoints count requests per
+     * second and answer the surplus with a block, so they are given a narrower gate.
+     */
+    val parallelBatches: Int
+        get() = when (this) {
+            MYMEMORY -> 1
+            GOOGLE_FREE, FREE_AUTO, LIBRE_TRANSLATE -> 2
+            else -> 4
+        }
+
     companion object {
         private val BUILT_IN_FREE = setOf(FREE_AUTO, GOOGLE_FREE, MYMEMORY, LIBRE_TRANSLATE)
     }
