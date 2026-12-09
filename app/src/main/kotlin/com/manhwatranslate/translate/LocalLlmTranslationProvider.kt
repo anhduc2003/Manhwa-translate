@@ -58,7 +58,9 @@ class LocalLlmTranslationProvider(
 
     override val id: String = "local-llm"
     override val displayName: String = "LLM trên máy (GGUF CPU/GPU)"
-    override val recommendedBatchSize: Int = 3
+    // Six lines per generation: the prompt is what costs on a phone CPU, so the measured
+    // page of six lines goes in one call instead of two.
+    override val recommendedBatchSize: Int = 6
 
     private data class LoadedKey(
         val threads: Int,

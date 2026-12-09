@@ -198,6 +198,7 @@ private enum class SettingsSheet {
     FONT_LIBRARY,
     TRANSLATION_TUNING,
     ADVANCED,
+    OFFLINE_DIAGNOSTICS,
     ABOUT,
 }
 
@@ -240,6 +241,9 @@ fun SettingsScreen(
         downloadProgress = state.downloadProgress,
         onDownloadLlmModel = { url -> viewModel.downloadLlmModel(url) },
         onTestLocalLlm = { viewModel.testLocalLlm() },
+        diagnosticsReport = state.offlineDiagnostics,
+        diagnosticsRunning = state.diagnosticsRunning,
+        onRunDiagnostics = { viewModel.runOfflineDiagnostics() },
         installedOnnxNmtPacks = state.installedOnnxNmtPacks,
         downloadingOnnxNmtPackId = state.downloadingOnnxNmtPackId,
         onnxNmtDownloadStage = state.onnxNmtDownloadStage,
@@ -279,6 +283,9 @@ internal fun SettingsContent(
     downloadProgress: DownloadProgress,
     onDownloadLlmModel: (String) -> Unit,
     onTestLocalLlm: () -> Unit = {},
+    diagnosticsReport: String = "",
+    diagnosticsRunning: Boolean = false,
+    onRunDiagnostics: () -> Unit = {},
     installedOnnxNmtPacks: Set<String> = emptySet(),
     downloadingOnnxNmtPackId: String? = null,
     onnxNmtDownloadStage: String = "",
@@ -373,6 +380,7 @@ internal fun SettingsContent(
                         onEditLlmUrl = { activeSheet = SettingsSheet.LLM_URL },
                         onPickLlmModel = onPickLlmModel,
                         onTestLocalLlm = onTestLocalLlm,
+                        onOpenDiagnostics = { activeSheet = SettingsSheet.OFFLINE_DIAGNOSTICS },
                         installedOnnxNmtPacks = installedOnnxNmtPacks,
                         downloadingOnnxNmtPackId = downloadingOnnxNmtPackId,
                         onnxNmtDownloadStage = onnxNmtDownloadStage,
@@ -554,6 +562,14 @@ internal fun SettingsContent(
                     onPickOnnxFile = onPickOnnxFile,
                     onClearCustomOnnx = onClearCustomOnnx,
                     onTestOcr = onTestOcr,
+                    onClose = { activeSheet = null },
+                )
+
+                SettingsSheet.OFFLINE_DIAGNOSTICS -> OfflineDiagnosticsSheet(
+                    palette = palette,
+                    report = diagnosticsReport,
+                    running = diagnosticsRunning,
+                    onRun = onRunDiagnostics,
                     onClose = { activeSheet = null },
                 )
 
@@ -815,6 +831,7 @@ private fun ActiveProviderHeroCard(
     onEditLlmUrl: () -> Unit,
     onPickLlmModel: () -> Unit,
     onTestLocalLlm: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     installedOnnxNmtPacks: Set<String>,
     downloadingOnnxNmtPackId: String?,
     onnxNmtDownloadStage: String,
@@ -964,6 +981,13 @@ private fun ActiveProviderHeroCard(
                             palette = palette,
                             text = "Kiểm tra nạp & dịch thử",
                             onClick = onTestLocalLlm,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        HeroGlassButton(
+                            palette = palette,
+                            text = "Chẩn đoán AI trên máy",
+                            onClick = onOpenDiagnostics,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1996,6 +2020,68 @@ private fun OcrPickerSheet(
                     lineHeight = 16.sp,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun OfflineDiagnosticsSheet(
+    palette: SettingsPalette,
+    report: String,
+    running: Boolean,
+    onRun: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SheetHeader(palette, "Chẩn đoán AI trên máy", onClose)
+        Text(
+            text = "Kiểm tra máy này có chạy được model đang chọn hay không: RAM so với file, header GGUF, thời gian nạp và lỗi thật nếu có. Bấm chạy rồi gửi tôi nội dung bên dưới nếu vẫn không dịch được.",
+            color = palette.textSecondary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+        )
+        HeroPrimaryButton(
+            palette = palette,
+            text = if (running) "Đang chạy…" else "Chạy kiểm tra",
+            enabled = !running,
+            onClick = onRun,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (report.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardBg)
+                    .border(1.dp, palette.cardBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = report,
+                    color = palette.textPrimary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+            HeroGlassButton(
+                palette = palette,
+                text = "Sao chép kết quả",
+                onClick = {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("Chẩn đoán AI", report),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

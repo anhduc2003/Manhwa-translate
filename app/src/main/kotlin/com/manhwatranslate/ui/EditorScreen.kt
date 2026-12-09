@@ -90,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +118,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.edit.EditorTool
@@ -564,7 +566,18 @@ internal fun EditorContent(
                             color = MaterialTheme.colorScheme.inverseOnSurface,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(state.busyLabel, style = MaterialTheme.typography.bodySmall)
+                        var busySeconds by remember { mutableIntStateOf(0) }
+                        LaunchedEffect(state.busyLabel) {
+                            busySeconds = 0
+                            while (true) {
+                                delay(1000)
+                                busySeconds++
+                            }
+                        }
+                        Text(
+                            text = if (busySeconds >= 3) "${state.busyLabel} · ${busySeconds}s" else state.busyLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
