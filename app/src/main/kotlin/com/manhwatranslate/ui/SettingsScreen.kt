@@ -1739,9 +1739,6 @@ private fun ApiKeySheet(
         if (settings.provider == TranslationProviderType.OPENAI_COMPATIBLE) {
             val apiPresets = listOf(
                 Triple("Kilo Free", "https://api.kilo.ai/api/gateway", "kilo-auto/free"),
-                // The gateway serves DeepSeek V4.1 Flash by its vendor id; free keyless routing is
-                // kilo-auto/free, and the exact model needs a Kilo account key.
-                Triple("Kilo DeepSeek V4.1", "https://api.kilo.ai/api/gateway", "deepseek/deepseek-v4.1-flash-1017"),
                 Triple("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free"),
                 Triple("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
                 Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),

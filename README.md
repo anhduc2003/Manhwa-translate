@@ -37,7 +37,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | --- | --- |
 | **Nhận diện thông minh** | Tự chọn mô hình phù hợp, bắt cả chữ nhỏ trên ảnh nén. |
 | **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng. |
-| **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI, gateway Kilo (có `kilo-auto/free` không cần key và `deepseek/deepseek-v4.1-flash-1017`). |
+| **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
 | **Ngôn ngữ nguồn** | Anh, Tây Ban Nha, Indonesia, Bồ Đào Nha, Pháp, Hàn, Trung giản/phồn thể, Nhật, Thái → tiếng Việt. Chọn đúng ngôn ngữ trên ảnh thì prompt, mã ngôn ngữ gửi API và gói ML Kit đều theo ngôn ngữ đó; chế độ Tự động đọc chữ trên ảnh rồi tự nhận (kể cả Tây Ban Nha/Indonesia nhờ từ khoá). |
 | **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
 | **Thư viện** | Dịch một ảnh thì ảnh đó đứng riêng ở mục Ảnh lẻ; dịch từ hai ảnh trở lên mới thành nhóm có tên. Kéo ảnh lẻ thả lên nhóm để đưa vào nhóm, kéo nhóm lên nhóm để gộp, chọn tất cả để xoá, đổi tên và thêm ảnh vào nhóm có sẵn. |
