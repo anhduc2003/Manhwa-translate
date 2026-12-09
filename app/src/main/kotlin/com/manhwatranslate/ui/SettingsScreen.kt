@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -77,11 +78,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -126,6 +129,7 @@ import com.manhwatranslate.ui.components.ResponsiveContentFrame
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import java.util.Locale
+import com.manhwatranslate.translate.ModelCatalog
 
 // --- Bảng màu tinh chỉnh cho màn hình Cài đặt tối giản ---
 private data class SettingsPalette(
@@ -1774,24 +1778,26 @@ private fun ApiKeySheet(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
             )
-            OutlinedTextField(
+            ModelFinder(
+                palette = palette,
                 value = settings.openAiModel,
+                apiKey = key,
+                baseUrl = settings.openAiBaseUrl,
+                gemini = false,
                 onValueChange = { value -> onUpdate { it.copy(openAiModel = value) } },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Model") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                onPick = { value -> onUpdate { it.copy(openAiModel = value) } },
             )
         }
 
         if (settings.provider == TranslationProviderType.GEMINI) {
-            OutlinedTextField(
+            ModelFinder(
+                palette = palette,
                 value = settings.geminiModel,
+                apiKey = key,
+                baseUrl = null,
+                gemini = true,
                 onValueChange = { value -> onUpdate { it.copy(geminiModel = value) } },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Model") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                onPick = { value -> onUpdate { it.copy(geminiModel = value) } },
             )
         }
 
@@ -1848,6 +1854,126 @@ private fun ApiKeySheet(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text("Xoá API key đã lưu", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+/**
+ * The Model field plus "Dò model": an endpoint that speaks the OpenAI protocol lists what it
+ * serves, so the id does not have to be remembered by heart. Gemini's list needs the key in the
+ * query instead, and only the entries that can answer a prompt are offered.
+ */
+@Composable
+private fun ModelFinder(
+    palette: SettingsPalette,
+    value: String,
+    apiKey: String,
+    baseUrl: String?,
+    gemini: Boolean,
+    onValueChange: (String) -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
+    var options by remember(gemini, baseUrl) { mutableStateOf<List<String>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var autoTried by remember(gemini, baseUrl) { mutableStateOf(false) }
+
+    val discover: () -> Unit = {
+        scope.launch {
+            probing = true
+            error = null
+            runCatching {
+                if (gemini) ModelCatalog.geminiModels(apiKey) else ModelCatalog.openAiModels(baseUrl.orEmpty(), apiKey)
+            }.onSuccess { list ->
+                options = list
+                if (list.size == 1) onPick(list.first())
+            }.onFailure { failure ->
+                error = failure.message ?: failure.javaClass.simpleName
+                options = emptyList()
+            }
+            probing = false
+        }
+    }
+
+    // Opening the sheet on a blank model should already offer the list instead of an empty box.
+    LaunchedEffect(gemini, baseUrl, apiKey.isNotBlank(), value.isNotBlank()) {
+        if (value.isBlank() && apiKey.isNotBlank() && !autoTried) {
+            autoTried = true
+            discover()
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Model") },
+                placeholder = { Text(if (gemini) "gemini-2.0-flash" else "deepseek-chat, grok-4…") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+            )
+            OutlinedButton(
+                onClick = { if (!probing) discover() },
+                enabled = !probing,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(if (probing) "Đang dò…" else "Dò model", fontSize = 12.5.sp)
+            }
+        }
+        error?.let { message ->
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        if (options.isNotEmpty()) {
+            MinimalSettingsCard(palette) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    options.forEach { id ->
+                        val selected = id.equals(value, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(id) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = id,
+                                color = if (selected) palette.accentPurple else palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = palette.accentPurple,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
