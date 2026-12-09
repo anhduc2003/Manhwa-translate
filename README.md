@@ -30,11 +30,6 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | <img src="https://img.shields.io/badge/3-D%E1%BB%8Bch-E0A458?style=flat-square" alt="3"/> | Dịch với bộ nguồn miễn phí tích hợp sẵn hoặc provider nâng cao có API key. |
 | <img src="https://img.shields.io/badge/4-V%E1%BA%BD%20l%E1%BA%A1i-5B8A5B?style=flat-square" alt="4"/> | Vẽ bản dịch khớp cỡ chữ, kiểu chữ, màu chữ, viền và bóng đổ đo từ bản gốc. |
 
-<p align="center">
-  <img src="docs/demo-source.png" width="320" alt="Trang gốc" />
-  <img src="docs/demo-translated.png" width="320" alt="Trang đã dịch" />
-</p>
-
 ## Tính năng
 
 | | |
