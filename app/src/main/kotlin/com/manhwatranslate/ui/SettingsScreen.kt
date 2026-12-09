@@ -1778,6 +1778,14 @@ private fun ApiKeySheet(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
             )
+            Text(
+                text = "Model trên máy tính qua magpie: bật Settings → Network and sharing → Share on " +
+                    "local network trong magpie, rồi nhập Base URL http://<IP-máy-tính>:3425/v1, API key là " +
+                    "khoá gateway (dạng magpie-ten), sau đó bấm Dò model để chọn model mcloud/...",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+            )
             ModelFinder(
                 palette = palette,
                 value = settings.openAiModel,

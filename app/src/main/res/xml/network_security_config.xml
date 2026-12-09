@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app talks to servers the user runs themselves: a LibreTranslate or Paddle OCR box on the
+  LAN, Ollama on the phone's own localhost, and magpie's gateway on a computer (port 3425).
+  Android blocks plain HTTP by default from targetSdk 28 on, which made every one of those
+  addresses unreachable. HTTPS stays the default for the public providers, which are hard-coded.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

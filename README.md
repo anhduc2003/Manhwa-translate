@@ -49,6 +49,25 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 Tải APK từ **Releases** — chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.
 APK được ký cả v1 (JAR) lẫn v2, nên bộ cài của Vivo/Funtouch vẫn đọc được chứng chỉ nhà phát triển.
 
+## Dùng model trên máy tính (magpie)
+
+App nói được giao thức OpenAI, nên mọi gateway OpenAI-compatible trong nhà đều dùng được. Ví dụ
+[magpie](https://github.com/yetone/magpie) chạy trên máy tính với plugin
+[magpie-mCloud](https://github.com/baijiu666/magpie-mCloud) (model 移动云盘灵犀) hoặc bất kỳ đăng ký nào
+khác:
+
+1. Trên máy tính: `magpie plugin add github:baijiu666/magpie-mCloud` → thêm provider 移动云盘灵犀 →
+   đăng nhập bằng trình duyệt → chọn model trong magpie.
+2. magpie → Settings → Network and sharing → **Share on local network**, tạo một gateway key
+   (tên key sẽ là tên app trong Usage).
+3. Trên điện thoại: Cài đặt → Đổi bộ dịch → **OpenAI / tương thích**, Base URL
+   `http://<IP-máy-tính>:3425/v1`, API key là khoá gateway (`magpie-…`), bấm **Dò model** rồi chọn
+   `mcloud/…`.
+
+Cùng máy (Ollama, LibreTranslate, Paddle OCR) cũng dùng `http://127.0.0.1:<cổng>/v1`. APK đã bật
+cleartext cho HTTP nội bộ trong `res/xml/network_security_config.xml`, vì từ Android 9 các địa chỉ
+LAN như trên mặc định bị chặn.
+
 ## Chứng chỉ & cập nhật
 
 Mọi APK trên trang Releases (kể cả APK debug của CI) được ký bằng **một khoá cố định** trong
