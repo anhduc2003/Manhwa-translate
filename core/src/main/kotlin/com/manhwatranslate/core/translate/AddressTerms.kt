@@ -45,20 +45,62 @@ object AddressTerms {
         val pattern: Regex,
     )
 
+    /**
+     * A Korean noun or title, followed by a particle or a boundary. Without the trailing check
+     * "형편없어" would read as an older brother and "왕따" as a king: both are ordinary words whose
+     * first syllable happens to be a title.
+     */
     private fun hangul(term: String, meaning: String, suggestion: String): Rule =
-        Rule(term, SourceScript.KOREAN, meaning, suggestion, Regex(Regex.escape(term)))
+        Rule(
+            term = term,
+            script = SourceScript.KOREAN,
+            meaning = meaning,
+            suggestion = suggestion,
+            pattern = Regex("(?<![가-힣])${Regex.escape(term)}(?=$|[$KOREAN_BOUNDARY_AFTER]|$KOREAN_PARTICLE)"),
+        )
 
+    /** A Korean honorific suffix: it follows a name, never a one-syllable ordinary noun (날씨). */
+    private fun hangulSuffix(term: String, meaning: String, suggestion: String): Rule =
+        Rule(
+            term = term,
+            script = SourceScript.KOREAN,
+            meaning = meaning,
+            suggestion = suggestion,
+            pattern = Regex("(?:(?<=[가-힣]{2})|(?<![\\p{L}]))${Regex.escape(term)}(?=$|[$KOREAN_BOUNDARY_AFTER]|$KOREAN_PARTICLE)"),
+        )
+
+    /**
+     * A Japanese suffix honorific. It follows a name written in kanji or katakana, so "たくさん"
+     * (a lot) and "ちゃんと" (properly) are not read as さん and ちゃん.
+     */
     private fun japanese(term: String, meaning: String, suggestion: String): Rule =
         Rule(
             term = term,
             script = SourceScript.JAPANESE,
             meaning = meaning,
             suggestion = suggestion,
-            pattern = Regex(Regex.escape(term)),
+            pattern = Regex("(?<=[\\p{IsHan}\\p{IsKatakana}A-Za-zー])${Regex.escape(term)}(?=$|[$JAPANESE_BOUNDARY_AFTER]|$JAPANESE_PARTICLE)"),
         )
 
-    private fun chinese(term: String, meaning: String, suggestion: String): Rule =
-        Rule(term, SourceScript.CHINESE, meaning, suggestion, Regex(Regex.escape(term)))
+    /** A Japanese word or pronoun on its own, with a particle or a boundary after it (私立 is not 私). */
+    private fun japaneseWord(term: String, meaning: String, suggestion: String): Rule =
+        Rule(
+            term = term,
+            script = SourceScript.JAPANESE,
+            meaning = meaning,
+            suggestion = suggestion,
+            pattern = Regex("(?<![\\p{IsHiragana}])${Regex.escape(term)}(?=$|[$JAPANESE_BOUNDARY_AFTER]|$JAPANESE_PARTICLE)"),
+        )
+
+    /** A Chinese address term. Chinese marks it with its own character, so no particle guard. */
+    private fun chinese(term: String, meaning: String, suggestion: String, guard: String = ""): Rule =
+        Rule(
+            term = term,
+            script = SourceScript.CHINESE,
+            meaning = meaning,
+            suggestion = suggestion,
+            pattern = Regex("$guard${Regex.escape(term)}"),
+        )
 
     private fun latin(term: String, meaning: String, suggestion: String): Rule =
         Rule(
@@ -68,6 +110,16 @@ object AddressTerms {
             suggestion = suggestion,
             pattern = Regex("""(?i)\b${Regex.escape(term)}\b"""),
         )
+
+    /** What may follow a Korean title without making it part of another word. */
+    private const val KOREAN_BOUNDARY_AFTER = "\\s,.!?~…\"'”’)\\]、。"
+    private const val KOREAN_PARTICLE =
+        "(?:이|가|는|은|를|을|의|에|도|만|아|야|랑|와|과|께|한테|부터|까지|처럼|보다|로|서|들|네|한|할)"
+
+    /** Japanese sentence boundaries and the particles a name or pronoun can take. */
+    private const val JAPANESE_BOUNDARY_AFTER = "\\s,.!?、。…「」『』:;~"
+    private const val JAPANESE_PARTICLE =
+        "(?:は|が|を|に|の|へ|で|と|も|や|か|ね|よ|ぞ|ぜ|さ|だ|です|ます|から|まで|より|って|たち|達|ら|だち)"
 
     private val RULES: List<Rule> = listOf(
         // Korean address terms.
@@ -88,33 +140,26 @@ object AddressTerms {
         hangul("전하", "điện hạ", "thần–điện hạ"),
         hangul("당신", "trang trọng hoặc gay gắt", "tôi–ông/anh (hoặc mày khi cãi vã)"),
         hangul("우리", "chúng ta, tập thể", "chúng ta/chúng tôi"),
-        // 씨 is also the first syllable of 씨발; the honorific never continues into a swear.
-        Rule(
-            term = "씨",
-            script = SourceScript.KOREAN,
-            meaning = "hậu tố lịch sự ngang hàng",
-            suggestion = "tôi–cậu/anh/chị",
-            pattern = Regex("""씨(?![발빠팔빨])"""),
-        ),
-        hangul("님", "hậu tố kính trọng", "tôi–ngài/anh/chị"),
+        hangulSuffix("씨", "hậu tố lịch sự ngang hàng", "tôi–cậu/anh/chị"),
+        hangulSuffix("님", "hậu tố kính trọng", "tôi–ngài/anh/chị"),
 
         // Japanese address terms.
         japanese("さん", "hậu tố lịch sự ngang hàng", "tôi–cậu/anh/chị"),
         japanese("くん", "hậu tố gọi nam trẻ hơn hoặc ngang", "tôi–cậu/em"),
         japanese("ちゃん", "hậu tố thân mật, thường nữ hoặc trẻ", "tôi–em/cậu"),
         japanese("さま", "hậu tố kính trọng", "tôi–ngài/tiểu thư"),
-        japanese("先輩", "tiền bối", "tôi–anh/chị (tiền bối)"),
-        japanese("先生", "thầy/cô giáo, bác sĩ", "em–thầy/cô"),
-        japanese("お前", "gọi người khác trịch thượng, thô", "tao–mày"),
-        japanese("君", "gọi người ngang hoặc dưới, hơi trên cơ", "tôi–cậu/em"),
-        japanese("あんた", "thân nhưng suồng sã", "tôi–cậu (hoặc tao–mày)"),
-        japanese("貴様", "xúc phạm nặng", "tao–mày"),
-        japanese("俺", "đại từ nam, tự nhiên", "tôi/tao"),
-        japanese("僕", "đại từ nam, mềm", "tôi/mình"),
-        japanese("私", "đại từ trung tính, lịch sự", "tôi/em"),
-        japanese("あたし", "đại từ nữ, thân", "tôi/mình"),
-        japanese("わし", "đại từ người già", "ta/lão"),
-        japanese("あなた", "gọi vợ/chồng hoặc trung tính", "em–anh (vợ chồng) hoặc tôi–anh/chị"),
+        japaneseWord("先輩", "tiền bối", "tôi–anh/chị (tiền bối)"),
+        japaneseWord("先生", "thầy/cô giáo, bác sĩ", "em–thầy/cô"),
+        japaneseWord("お前", "gọi người khác trịch thượng, thô", "tao–mày"),
+        japaneseWord("君", "gọi người ngang hoặc dưới, hơi trên cơ", "tôi–cậu/em"),
+        japaneseWord("あんた", "thân nhưng suồng sã", "tôi–cậu (hoặc tao–mày)"),
+        japaneseWord("貴様", "xúc phạm nặng", "tao–mày"),
+        japaneseWord("俺", "đại từ nam, tự nhiên", "tôi/tao"),
+        japaneseWord("僕", "đại từ nam, mềm", "tôi/mình"),
+        japaneseWord("私", "đại từ trung tính, lịch sự", "tôi/em"),
+        japaneseWord("あたし", "đại từ nữ, thân", "tôi/mình"),
+        japaneseWord("わし", "đại từ người già", "ta/lão"),
+        japaneseWord("あなた", "gọi vợ/chồng hoặc trung tính", "em–anh (vợ chồng) hoặc tôi–anh/chị"),
 
         // Chinese address terms.
         chinese("您", "kính ngữ, người bề trên hoặc xa lạ", "tôi–ngài/ông/anh"),
@@ -125,7 +170,7 @@ object AddressTerms {
         chinese("师兄", "sư huynh", "sư muội/đệ–sư huynh"),
         chinese("师姐", "sư tỷ", "sư đệ/muội–sư tỷ"),
         chinese("师父", "sư phụ", "đồ nhi–sư phụ"),
-        chinese("大人", "quan lớn, bề trên", "tiểu nhân–đại nhân"),
+        chinese("大人", "quan lớn, bề trên", "tiểu nhân–đại nhân", guard = "(?<![成年])"),
         chinese("陛下", "bệ hạ", "thần–bệ hạ"),
         chinese("公子", "công tử", "tại hạ–công tử"),
         chinese("姑娘", "cô nương", "tại hạ–cô nương"),

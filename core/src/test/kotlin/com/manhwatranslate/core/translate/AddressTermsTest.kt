@@ -54,6 +54,46 @@ class AddressTermsTest {
     }
 
     @Test
+    fun `ordinary Korean words that start like a title are not address terms`() {
+        val signals = AddressTerms.signals(
+            listOf("날씨가 형편없어", "왕따 당했어", "형편없는 놈"),
+            SourceScript.KOREAN,
+        )
+        assertTrue(signals.none { it.term in setOf("형", "왕", "씨") }, signals.toString())
+    }
+
+    @Test
+    fun `a Korean title is still read when a particle follows it`() {
+        val signals = AddressTerms.signals(
+            listOf("형이 왔어", "왕께서 오셨다"),
+            SourceScript.KOREAN,
+        )
+        assertTrue(signals.any { it.term == "형" })
+        assertTrue(signals.any { it.term == "왕" })
+    }
+
+    @Test
+    fun `Japanese honorifics inside ordinary words are not address terms`() {
+        val signals = AddressTerms.signals(
+            listOf("たくさん食べたね", "ちゃんとやってよ"),
+            SourceScript.JAPANESE,
+        )
+        assertTrue(signals.none { it.term == "さん" || it.term == "ちゃん" }, signals.toString())
+    }
+
+    @Test
+    fun `a private matter is not the pronoun watashi`() {
+        val signals = AddressTerms.signals(listOf("私立の学校に行く"), SourceScript.JAPANESE)
+        assertTrue(signals.none { it.term == "私" }, signals.toString())
+    }
+
+    @Test
+    fun `an adult is not a lord`() {
+        val signals = AddressTerms.signals(listOf("成年大人は責任を負う"), SourceScript.CHINESE)
+        assertTrue(signals.none { it.term == "大人" }, signals.toString())
+    }
+
+    @Test
     fun `a page with no address term produces no signal`() {
         assertTrue(AddressTerms.signals(listOf("...", "!!"), SourceScript.KOREAN).isEmpty())
     }

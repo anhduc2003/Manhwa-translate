@@ -370,8 +370,8 @@ class WebImageBridge(
                         // Everything the earlier pages of this chapter already established, so
                         // this strip continues the scene instead of starting it over.
                         val translationContext = chapterThread.context(
+                            stripIndex = image.index,
                             pageUrl = pageUrl,
-                            pageIndex = image.index + 1,
                             pageCount = pending.get(),
                             chapterTitle = chapterTitle,
                         )
@@ -448,7 +448,7 @@ class WebImageBridge(
                         detectNanos.addAndGet(clock.deviceNanos)
                         translateNanos.addAndGet(clock.translateNanos)
                         tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
-                        chapterThread.record(effectiveSettings.sourceScript, translationPairs(result))
+                        chapterThread.record(image.index, effectiveSettings.sourceScript, translationPairs(result))
                         val translated = result.translations.count { it.isRealTranslation() }
                         describe(image, result)
                         noteResolution(image, page, plan)
@@ -605,8 +605,8 @@ class WebImageBridge(
                 // The slice before this one is already recorded, so the seam between two slices
                 // reads like the seam between two rows of the same drawing.
                 val partContext = chapterThread.context(
+                    stripIndex = index,
                     pageUrl = translationContext.pageUrl,
-                    pageIndex = translationContext.pageIndex,
                     pageCount = translationContext.pageCount,
                     chapterTitle = translationContext.chapterTitle,
                 )
@@ -637,7 +637,7 @@ class WebImageBridge(
                 skipped += result.skipped.size
                 unerased += result.unerased.size
                 tryLockChapterScriptFromRegions(rawSettings, result.regions, policy)
-                chapterThread.record(effectiveSettings.sourceScript, translationPairs(result))
+                chapterThread.record(index, effectiveSettings.sourceScript, translationPairs(result))
                 if (result.image.width != plan.sourceWidth || result.image.height != segment.height) {
                     return false
                 }
