@@ -220,6 +220,11 @@ class EditorViewModel(
         }
     }
 
+    /** Re-reads the page from disk after a failed open, without leaving the screen. */
+    fun retryLoad() {
+        load()
+    }
+
     private fun load() {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true)
@@ -230,7 +235,19 @@ class EditorViewModel(
                 return@launch
             }
             val loaded = withContext(Dispatchers.IO) {
-                runCatching { container.projectStore.loadImage(page, PageImage.CLEANED) }
+                // The erased plate can be lost to an interrupted write or a cleanup on disk; the
+                // original page is usually still there, and a page the user can open beats an
+                // error. The plate is rebuilt from the original so the next open is normal again.
+                val cleanedUsable = container.projectStore.hasImage(page, PageImage.CLEANED)
+                runCatching {
+                    if (cleanedUsable) {
+                        container.projectStore.loadImage(page, PageImage.CLEANED)
+                    } else {
+                        container.projectStore.loadImage(page, PageImage.SOURCE).also { source ->
+                            runCatching { container.projectStore.updatePage(page, source) }
+                        }
+                    }
+                }
             }
             loaded.onSuccess { cleanedImage ->
                 cleaned = cleanedImage
@@ -254,7 +271,9 @@ class EditorViewModel(
             }.onFailure { error ->
                 _state.value = _state.value.copy(
                     loading = false,
-                    message = "Không mở được ảnh: ${error.message}",
+                    message = "Không mở được ảnh: tệp ảnh của trang này bị hỏng hoặc đã mất. " +
+                        "Hãy xoá trang trong thư viện rồi dịch lại ảnh gốc." +
+                        (error.message?.takeIf { it.isNotBlank() && it != "Không đọc được ảnh" }?.let { " ($it)" } ?: ""),
                 )
             }
         }

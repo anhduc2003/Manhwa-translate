@@ -38,16 +38,22 @@ class ImageStore(private val context: Context) {
         ) {
             sample *= 2
         }
-        val bitmap = BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        ) ?: throw IOException("Không đọc được ảnh")
-        return decodeBitmapToArgb(bitmap)
+        var attempt = sample
+        while (attempt <= sample * 8) {
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = attempt },
+            )
+            if (bitmap != null) return decodeBitmapToArgb(bitmap)
+            attempt *= 2
+        }
+        throw IOException("Không đọc được ảnh")
     }
 
     fun decodeFile(file: File, maxPixels: Int = DEFAULT_MAX_PIXELS): ArgbImage {
+        if (!file.isFile || file.length() == 0L) throw IOException("Không đọc được ảnh")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         var sample = 1
@@ -56,10 +62,19 @@ class ImageStore(private val context: Context) {
         ) {
             sample *= 2
         }
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath, options)
-            ?: throw IOException("Không đọc được ảnh")
-        return decodeBitmapToArgb(bitmap)
+        // BitmapFactory answers null instead of throwing when the allocation does not fit, so a
+        // tall webtoon page used to fail with "Không đọc được ảnh" on a phone that simply had no
+        // room for it at that size. Halving the sample keeps the page readable instead.
+        var attempt = sample
+        while (attempt <= sample * 8) {
+            val options = BitmapFactory.Options().apply { inSampleSize = attempt }
+            val bitmap = BitmapFactory.decodeFile(file.absolutePath, options)
+            if (bitmap != null) {
+                return decodeBitmapToArgb(bitmap)
+            }
+            attempt *= 2
+        }
+        throw IOException("Không đọc được ảnh")
     }
 
     fun encodePng(image: ArgbImage, file: File) {

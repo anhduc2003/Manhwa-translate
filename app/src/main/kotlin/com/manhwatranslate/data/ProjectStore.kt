@@ -334,6 +334,16 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
 
     fun thumbnailFile(page: SavedPage): File = File(directoryOf(page.id), page.fileNameThumb)
 
+    /** True when the page still has a file on disk for this image; an interrupted write is not. */
+    fun hasImage(page: SavedPage, kind: PageImage): Boolean {
+        val file = when (kind) {
+            PageImage.SOURCE -> File(directoryOf(page.id), page.fileNameSource)
+            PageImage.CLEANED -> File(directoryOf(page.id), page.fileNameCleaned)
+            PageImage.THUMBNAIL -> File(directoryOf(page.id), page.fileNameThumb)
+        }
+        return file.isFile && file.length() > 0L
+    }
+
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         awaitIndexLoaded()
         directoryOf(id).deleteRecursively()
