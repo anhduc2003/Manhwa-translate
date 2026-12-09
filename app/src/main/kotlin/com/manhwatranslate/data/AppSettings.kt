@@ -118,7 +118,16 @@ data class AppSettings(
         facePath = FontLibrary.face(bundledFont.takeIf { fontMode == FontMode.CUSTOM }.orEmpty())?.assetPath,
     )
 
-    fun toPipelineOptions(): PipelineOptions = PipelineOptions(
+    /**
+     * Reading effort follows the speed preset: Nhanh spends one straight pass, Cân bằng adds the
+     * slanted re-reads and the missed-text detector, Chuẩn sâu forces the detector on. Before this
+     * the preset only changed the web reader, so choosing it in the settings sheet looked broken
+     * when translating an image.
+     */
+    fun toPipelineOptions(): PipelineOptions =
+        com.manhwatranslate.core.pipeline.SpeedProfile.options(pipelineOptions(), translationSpeed)
+
+    private fun pipelineOptions(): PipelineOptions = PipelineOptions(
         // Lettering drawn on a slant is invisible to a level OCR pass, so the app reads each
         // tile again at two angles. Costs two extra passes per tile, which is why it is a
         // setting the app opts into rather than something the core does by default.

@@ -227,6 +227,17 @@ object LlmPrompt {
         return kept
     }
 
+    private fun looksLikePreamble(line: String): Boolean {
+        val lower = line.lowercase()
+        return lower.startsWith("dưới đây") ||
+            lower.startsWith("sau đây") ||
+            lower.startsWith("bản dịch") ||
+            lower.startsWith("here is") ||
+            lower.startsWith("here are") ||
+            lower.startsWith("sure,") ||
+            lower.startsWith("certainly")
+    }
+
     fun parse(raw: String, expected: Int): List<String> {
         val cleaned = raw
             .replace(Regex("""(?is)<think>.*?</think>"""), "")
@@ -245,7 +256,13 @@ object LlmPrompt {
             }
             .filter { it.isNotEmpty() }
         if (lines.size == expected) return lines
-        if (lines.size > expected) return lines.take(expected)
+        if (lines.size > expected) {
+            // A chatty model opens with "Dưới đây là bản dịch:"; counted as a line it shifts every
+            // translation by one, which is the page the user reads as "the prompt made it worse".
+            val trimmed = lines.dropWhile { line -> looksLikePreamble(line) || line.endsWith(':') }
+            if (trimmed.size == expected) return trimmed
+            return (trimmed.takeIf { it.size > expected } ?: lines).take(expected)
+        }
         throw TranslationException("Mô hình trả về ${lines.size}/$expected dòng đã dịch")
     }
 }

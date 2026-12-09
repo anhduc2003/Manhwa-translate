@@ -145,6 +145,13 @@ enum class TranslationProviderType(
     val isBuiltInFree: Boolean get() = this in BUILT_IN_FREE
 
     /**
+     * True when the backend reads the user's own prompt. A machine-translation API has no place
+     * for one, so the settings screen says so instead of letting the prompt look broken.
+     */
+    val acceptsCustomPrompt: Boolean
+        get() = this == OPENAI_COMPATIBLE || this == GEMINI
+
+    /**
      * How many batches may be in flight at once. A keyed cloud API is happy to answer several at a
      * time, which is most of the speed-up on a long page; the public endpoints count requests per
      * second and answer the surplus with a block, so they are given a narrower gate.
@@ -161,47 +168,28 @@ enum class TranslationProviderType(
     }
 }
 
-/** Speed vs beam-width / coverage quality preset for on-device translation models. */
+/** How much work the reader spends on finding every letter before translating it. */
 @Serializable
 enum class TranslationSpeedPreset(
     val label: String,
     val shortLabel: String,
     val hint: String,
-    val beamWidth: Int,
-    val lengthPenalty: Float,
-    val minCoverageRatio: Float,
-    val llmPredictMultiplier: Float,
-    val llmCtxSize: Int,
 ) {
     FAST(
-        label = "Nhanh (Beam 1)",
+        label = "Nhanh",
         shortLabel = "Nhanh",
-        hint = "Ưu tiên tốc độ (Greedy 1 luồng), ít tốn pin, hợp đọc lướt.",
-        beamWidth = 1,
-        lengthPenalty = 0.95f,
-        minCoverageRatio = 0.50f,
-        llmPredictMultiplier = 1.8f,
-        llmCtxSize = 768,
+        hint = "Một lượt đọc thẳng, bỏ dò chữ phụ và bỏ đọc lại ở góc nghiêng — nhanh nhất, " +
+            "đổi lại có thể sót chữ nhỏ hoặc chữ trong khung nghiêng.",
     ),
     BALANCED(
-        label = "Cân bằng (Beam 3)",
+        label = "Cân bằng",
         shortLabel = "Cân bằng",
-        hint = "Cân bằng tốc độ và độ bám cấu trúc câu (khuyên dùng).",
-        beamWidth = 3,
-        lengthPenalty = 1.05f,
-        minCoverageRatio = 0.65f,
-        llmPredictMultiplier = 2.4f,
-        llmCtxSize = 1024,
+        hint = "Đọc thẳng rồi đọc lại hai góc nghiêng và dò thêm chữ bị sót — cân bằng giữa tốc độ và độ phủ.",
     ),
     QUALITY(
-        label = "Chuẩn sâu (Beam 5)",
+        label = "Chuẩn sâu",
         shortLabel = "Chuẩn sâu",
-        hint = "Chùm 5 nhánh + giữ đủ mọi vế câu, câu dài mượt và sát nghĩa nhất.",
-        beamWidth = 5,
-        lengthPenalty = 1.15f,
-        minCoverageRatio = 0.72f,
-        llmPredictMultiplier = 3.0f,
-        llmCtxSize = 1536,
+        hint = "Luôn bật dò chữ bị sót và đọc lại mọi góc nghiêng; chậm hơn nhưng phủ chữ tốt nhất.",
     ),
 }
 

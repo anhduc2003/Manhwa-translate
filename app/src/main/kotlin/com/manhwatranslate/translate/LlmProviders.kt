@@ -45,24 +45,7 @@ class OpenAiTranslationProvider(
             throw TranslationException("Chưa nhập API key cho $baseUrl")
         }
         val endpoint = baseUrl.trimEnd('/') + "/chat/completions"
-        val payload = buildJsonObject {
-            put("model", model)
-            put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
-            put("messages", buildJsonArray {
-                add(
-                    buildJsonObject {
-                        put("role", "system")
-                        put("content", LlmPrompt.system(target, tuning))
-                    },
-                )
-                add(
-                    buildJsonObject {
-                        put("role", "user")
-                        put("content", LlmPrompt.user(texts, context))
-                    },
-                )
-            })
-        }
+        val payload = chatPayload(model, texts, target, context, tuning)
         val headers = if (cleanKey.isNotBlank()) mapOf("Authorization" to "Bearer $cleanKey") else emptyMap()
         val response = HttpJson.post(
             url = endpoint,
@@ -92,6 +75,35 @@ class OpenAiTranslationProvider(
     }
 }
 
+/**
+ * The body an OpenAI-compatible endpoint receives. Kept apart from the call so a test can read
+ * exactly what the user's prompt, style and glossary turn into.
+ */
+internal fun chatPayload(
+    model: String,
+    texts: List<String>,
+    target: TranslationLanguage,
+    context: TranslationContext,
+    tuning: TranslationTuning,
+): JsonObject = buildJsonObject {
+    put("model", model)
+    put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
+    put("messages", buildJsonArray {
+        add(
+            buildJsonObject {
+                put("role", "system")
+                put("content", LlmPrompt.system(target, tuning))
+            },
+        )
+        add(
+            buildJsonObject {
+                put("role", "user")
+                put("content", LlmPrompt.user(texts, context))
+            },
+        )
+    })
+}
+
 /** Google AI Studio's Gemini generateContent endpoint. */
 class GeminiTranslationProvider(
     private val apiKey: String,
@@ -112,38 +124,7 @@ class GeminiTranslationProvider(
         if (apiKey.isBlank()) throw TranslationException("Chưa nhập API key cho Gemini")
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
-        val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
-        val payload = buildJsonObject {
-            put("contents", buildJsonArray {
-                add(
-                    buildJsonObject {
-                        put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
-                    },
-                )
-            })
-            if (tuning.uncensored) {
-                put(
-                    "safetySettings",
-                    buildJsonArray {
-                        UNCENSORED_HARM_CATEGORIES.forEach { category ->
-                            add(
-                                buildJsonObject {
-                                    put("category", category)
-                                    put("threshold", "BLOCK_NONE")
-                                },
-                            )
-                        }
-                    },
-                )
-            }
-            put(
-                "generationConfig",
-                buildJsonObject {
-                    put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
-                    put("maxOutputTokens", 4096)
-                },
-            )
-        }
+        val payload = geminiPayload(texts, target, context, tuning)
         val response = HttpJson.post(endpoint, payload.toString())
         val content = response["candidates"]
             ?.jsonArray
@@ -167,12 +148,53 @@ class GeminiTranslationProvider(
         }
     }
 
-    private companion object {
-        val UNCENSORED_HARM_CATEGORIES = listOf(
-            "HARM_CATEGORY_HARASSMENT",
-            "HARM_CATEGORY_HATE_SPEECH",
-            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-            "HARM_CATEGORY_DANGEROUS_CONTENT",
+}
+
+private val GEMINI_HARM_CATEGORIES = listOf(
+    "HARM_CATEGORY_HARASSMENT",
+    "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+    "HARM_CATEGORY_DANGEROUS_CONTENT",
+)
+
+/**
+ * The body Gemini receives: prompt, the optional safety overrides and the temperature the user
+ * chose. Extracted so the settings-to-request path can be tested without a network.
+ */
+internal fun geminiPayload(
+    texts: List<String>,
+    target: TranslationLanguage,
+    context: TranslationContext,
+    tuning: TranslationTuning,
+): JsonObject = buildJsonObject {
+    val prompt = LlmPrompt.system(target, tuning) + "\n\n" + LlmPrompt.user(texts, context)
+    put("contents", buildJsonArray {
+        add(
+            buildJsonObject {
+                put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
+            },
+        )
+    })
+    if (tuning.uncensored) {
+        put(
+            "safetySettings",
+            buildJsonArray {
+                GEMINI_HARM_CATEGORIES.forEach { category ->
+                    add(
+                        buildJsonObject {
+                            put("category", category)
+                            put("threshold", "BLOCK_NONE")
+                        },
+                    )
+                }
+            },
         )
     }
+    put(
+        "generationConfig",
+        buildJsonObject {
+            put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
+            put("maxOutputTokens", 4096)
+        },
+    )
 }

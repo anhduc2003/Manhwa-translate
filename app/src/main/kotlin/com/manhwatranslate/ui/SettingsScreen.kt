@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -2216,11 +2217,32 @@ private fun TranslationTuningSheet(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onClose: () -> Unit,
 ) {
-    var promptDraft by remember(settings.customTranslationPrompt) {
-        mutableStateOf(settings.customTranslationPrompt)
+    var promptDraft by remember { mutableStateOf(settings.customTranslationPrompt) }
+    var glossaryDraft by remember { mutableStateOf(settings.translationGlossary) }
+    // Follow the stored value when it changes from somewhere else (a preset chip, or a sync),
+    // without re-seeding the field on every keystroke and moving the cursor.
+    LaunchedEffect(settings.customTranslationPrompt) {
+        if (settings.customTranslationPrompt != promptDraft.trim()) promptDraft = settings.customTranslationPrompt
     }
-    var glossaryDraft by remember(settings.translationGlossary) {
-        mutableStateOf(settings.translationGlossary)
+    LaunchedEffect(settings.translationGlossary) {
+        if (settings.translationGlossary != glossaryDraft.trim()) glossaryDraft = settings.translationGlossary
+    }
+    val saveDrafts: () -> Unit = {
+        val prompt = promptDraft.trim()
+        val glossary = glossaryDraft.trim()
+        if (prompt != settings.customTranslationPrompt.trim() || glossary != settings.translationGlossary.trim()) {
+            onUpdate { it.copy(customTranslationPrompt = prompt, translationGlossary = glossary) }
+        }
+    }
+    // Typing a prompt used to be lost unless the user found the save button below the glossary,
+    // which read as "the prompt does nothing". Saving follows the typing now.
+    LaunchedEffect(promptDraft, glossaryDraft) {
+        val prompt = promptDraft.trim()
+        val glossary = glossaryDraft.trim()
+        if (prompt != settings.customTranslationPrompt.trim() || glossary != settings.translationGlossary.trim()) {
+            delay(600)
+            onUpdate { it.copy(customTranslationPrompt = prompt, translationGlossary = glossary) }
+        }
     }
 
     Column(
@@ -2233,7 +2255,14 @@ private fun TranslationTuningSheet(
             .padding(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SheetHeader(palette, "Tuỳ chỉnh AI dịch & Văn phong", onClose)
+        SheetHeader(
+            palette = palette,
+            title = "Tuỳ chỉnh AI dịch & Văn phong",
+            onClose = {
+                saveDrafts()
+                onClose()
+            },
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsSectionLabel("Tốc độ dịch & Độ chính xác", palette)
@@ -2281,8 +2310,32 @@ private fun TranslationTuningSheet(
             )
         }
 
+        if (!settings.provider.acceptsCustomPrompt) {
+            MinimalSettingsCard(palette) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Bộ dịch đang chọn không nhận prompt",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "${settings.provider.label} là máy dịch thuần: Văn phong và Từ điển vẫn được " +
+                            "áp sau khi dịch, nhưng prompt chữ tự do chỉ có tác dụng với Gemini hoặc " +
+                            "OpenAI / tương thích.",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsSectionLabel("Prompt lệnh tuỳ chỉnh (LLM / Gemini / OpenAI / +LLM)", palette)
+            SettingsSectionLabel(
+                "Prompt lệnh tuỳ chỉnh (áp dụng cho Gemini / OpenAI / tương thích)",
+                palette,
+            )
             val promptPresets = listOf(
                 "Webtoon Casual" to "Dịch tự nhiên như nhóm dịch manhwa mạng, câu ngắn gọn, dùng xưng hô đời thường (tôi/cậu hoặc tao/mày tùy hoàn cảnh), bỏ chữ thừa kiểu dịch máy.",
                 "Hành động Gắt" to "Dịch cực gắt, khẩu ngữ đường phố, giữ nguyên thán từ mạnh và nhịp câu nhanh dứt khoát.",
@@ -2318,7 +2371,8 @@ private fun TranslationTuningSheet(
                 shape = RoundedCornerShape(14.dp),
             )
             Text(
-                text = "Lưu ý: NLLB-200 là mô hình dịch Seq2Seq nên đọc Tuỳ chỉnh Tốc độ + Văn phong + Từ điển bên dưới; nếu muốn NLLB làm theo Prompt chữ tự do, hãy bật mục \"Biên tập NLLB-200 bằng LLM\" ở trên.",
+                text = "Prompt được gửi thẳng tới model đang chọn. Văn phong và Từ điển cũng được áp lại " +
+                    "lên câu đã dịch nên có hiệu lực cả với Google Dịch, MyMemory hay ML Kit.",
                 color = palette.textSecondary,
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
@@ -2326,7 +2380,7 @@ private fun TranslationTuningSheet(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsSectionLabel("Từ điển & Tên riêng bắt buộc (chạy trực tiếp trên NLLB-200)", palette)
+            SettingsSectionLabel("Từ điển & Tên riêng bắt buộc", palette)
             OutlinedTextField(
                 value = glossaryDraft,
                 onValueChange = { glossaryDraft = it },
@@ -2339,12 +2393,7 @@ private fun TranslationTuningSheet(
             )
             Button(
                 onClick = {
-                    onUpdate {
-                        it.copy(
-                            customTranslationPrompt = promptDraft.trim(),
-                            translationGlossary = glossaryDraft.trim(),
-                        )
-                    }
+                    saveDrafts()
                     onClose()
                 },
                 modifier = Modifier

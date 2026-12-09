@@ -15,6 +15,11 @@ import com.manhwatranslate.core.scan.ImageTiler
  */
 object WebPipelineProfile {
 
+    /**
+     * The reader translates every image the moment the page loads, so Nhanh and Cân bằng both
+     * take the cheap reading (one straight pass, no detector) and only Chuẩn sâu pays for the
+     * full one; the image flow keeps its own defaults, which is why it does not use this profile.
+     */
     fun options(
         base: PipelineOptions,
         speed: TranslationSpeedPreset,

@@ -68,27 +68,20 @@ bằng ONNX Runtime trên desktop, nên một trang thật đi hết pipeline m�
 `-Ptruth=ocr.json` in ra độ phủ của bộ dò so với khung tay, `-Ptruth` đi kèm `-Ptranslations=pairs.json`
 để layout dùng bản dịch thật, và `-Pfont=condensed` để đặt mọi khối bằng phông tiêu đề.
 
-## Chất lượng dịch offline
+## Chất lượng dịch
 
-Model GGUF trên máy không có người biên tập phía sau, nên app tự làm phần đó:
+Không còn model dịch chạy trên máy; chất lượng đến từ prompt, ngữ cảnh trang và các lớp kiểm tra
+sau khi dịch:
 
 | Lớp | Việc nó làm |
 | --- | --- |
-| Ngữ cảnh trang | Mỗi nhóm thoại vẫn nhận lời thoại của trang theo thứ tự (tối đa 24–60 câu tuỳ chế độ), nên xưng hô và vai vế không đổi giữa các bong bóng. |
-| Thuật ngữ | Bảng thuật ngữ của người dùng được đưa vào prompt và áp lại lên câu đã dịch, khớp cả từ, ưu tiên mục dài nhất. |
+| Prompt & văn phong | Prompt hệ thống giữ xưng hô theo vai vế, cộng prompt riêng của bạn, văn phong truyện tranh, từ điển tên riêng và chế độ không kiểm duyệt — gửi thẳng tới Gemini / OpenAI / tương thích. Bản sửa trong mục "Tuỳ chỉnh AI dịch & Văn phong" tự lưu khi bạn gõ. |
+| Ngữ cảnh trang | Mỗi nhóm thoại nhận lời thoại của cả trang theo thứ tự, nên xưng hô và vai vế không đổi giữa các bong bóng. |
+| Áp cho mọi bộ dịch | Google Dịch, MyMemory, LibreTranslate, Google Cloud, DeepL và ML Kit không nhận prompt, nên văn phong + từ điển được áp lại lên câu đã dịch. |
+| Bộ nhớ dịch | Câu đã dịch được nhớ theo backend + prompt + từ điển; đổi prompt là bộ nhớ tự bỏ qua bản cũ. |
 | Cổng chất lượng | Soi từng câu với bản gốc: còn chữ Hàn/Nhật/Trung, trả lại nguyên văn, dài bất thường, lặp cụm, mất dấu `?`/`!`. |
-| Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi (tối đa 3–6 câu mỗi trang); nếu cả nhóm hỏng vì ngữ cảnh quá dài, nhóm được dịch lại bằng prompt gọn. Chế độ Nhanh bỏ qua bước sửa để giữ tốc độ. |
-| Hậu xử lý | Bỏ nhãn `Bản dịch:`, marker `[[n]]`, ngoặc kép tự thêm, gộp khoảng trắng, trả lại dấu câu cuối. |
-
-Đo chất lượng bằng bộ đề Hàn–Việt có bản tham chiếu viết theo lối scanlation:
-
-```bash
-./gradlew :demo:translateBench -Pargs="models/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
-./gradlew :demo:translateBench -Pargs="models/model.gguf --variants=base,gate"
-```
-
-Kết quả in ra từng dòng, chrF so với bản tham chiếu, số lỗi nặng còn lại và thời gian. Chỉ giữ
-thay đổi prompt/hậu xử lý khi chrF tăng và số câu hỏng giảm.
+| Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi; lô bị model trả thiếu dòng được chia đôi để thử lại trước khi rơi về nguồn miễn phí. |
+| Hậu xử lý | Bỏ nhãn `Bản dịch:`, marker `[[n]]`, lời dẫn mở đầu của model, ngoặc kép tự thêm, gộp khoảng trắng, trả lại dấu câu cuối. |
 
 ## Kiến trúc
 

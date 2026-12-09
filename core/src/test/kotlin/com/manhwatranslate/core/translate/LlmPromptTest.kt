@@ -106,6 +106,26 @@ class LlmPromptHelpersTest {
     }
 
     @Test
+    fun `a model preamble does not shift every translation by one line`() {
+        val raw = """
+            Dưới đây là bản dịch:
+            Chào cậu.
+            Đi thôi.
+        """.trimIndent()
+        assertEquals(listOf("Chào cậu.", "Đi thôi."), LlmPrompt.parse(raw, 2))
+    }
+
+    @Test
+    fun `a preamble with a numbered list is still aligned`() {
+        val raw = """
+            Here is the translation:
+            1. Chào cậu.
+            2. Đi thôi.
+        """.trimIndent()
+        assertEquals(listOf("Chào cậu.", "Đi thôi."), LlmPrompt.parse(raw, 2))
+    }
+
+    @Test
     fun `the context block can be reused by a rewrite pass`() {
         val block = LlmPrompt.contextBlock(
             TranslationContext(

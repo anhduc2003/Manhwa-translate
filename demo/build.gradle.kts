@@ -24,7 +24,6 @@ application {
 dependencies {
     implementation(project(":core"))
     implementation(libs.onnxruntime.desktop)
-    implementation(libs.llama)
     implementation(libs.kotlinx.serialization.json)
 }
 
@@ -99,30 +98,6 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
     (project.findProperty("erasemode") as String?)?.let { systemProperty("erase.mode", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
-    args = ((project.findProperty("args") as String?) ?: "")
-        .split(" ")
-        .filter { it.isNotBlank() }
-}
-
-tasks.register<JavaExec>("translateBench") {
-    group = "application"
-    description = "Scores a GGUF translator on the Korean→Vietnamese fixture: -Pargs=\"model.gguf [fixture] [--variants=base,gate,quality]\""
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("com.manhwatranslate.demo.TranslateBenchMainKt")
-    workingDir = rootProject.projectDir
-    jvmArgs = listOf("-Xmx4g")
-    args = ((project.findProperty("args") as String?) ?: "")
-        .split(" ")
-        .filter { it.isNotBlank() }
-}
-
-tasks.register<JavaExec>("translatePage") {
-    group = "application"
-    description = "Translates an OCR page with the offline GGUF prompt: -Pargs=\"ocr-auto.json pairs.json model.gguf [threads]\""
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("com.manhwatranslate.demo.TranslatePageMainKt")
-    workingDir = rootProject.projectDir
-    jvmArgs = listOf("-Xmx4g")
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }
