@@ -7,7 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.manhwatranslate.ui.components.AppLogo
+import com.manhwatranslate.R
 import com.manhwatranslate.ui.theme.LocalAccents
 
 @Composable
@@ -93,11 +93,7 @@ fun SplashScreen(modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            LogoMark(
-                scale = logoScale,
-                alpha = logoAlpha,
-                pulse = pulse,
-            )
+            SplashArt(scale = logoScale, alpha = logoAlpha)
             Spacer(Modifier.height(26.dp))
             Text(
                 text = "Manhwa Translate",
@@ -118,30 +114,16 @@ fun SplashScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun LogoMark(scale: Float, alpha: Float, pulse: Float) {
-    val accents = LocalAccents.current
-    Box(
-        modifier = Modifier.size(144.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.linearGradient(listOf(accents.glowStart, accents.glowEnd)),
-                radius = size.minDimension * 0.46f * pulse,
-                center = center,
-                style = Stroke(width = size.minDimension * 0.02f),
-                alpha = 0.75f * pulse,
-            )
-        }
-        AppLogo(
-            size = 118.dp,
-            modifier = Modifier.graphicsLayer {
+private fun SplashArt(scale: Float, alpha: Float) {
+    Image(
+        painter = painterResource(R.drawable.splash_art),
+        contentDescription = null,
+        modifier = Modifier
+            .size(244.dp)
+            .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
                 this.alpha = alpha
             },
-        )
-    }
+    )
 }
-
-

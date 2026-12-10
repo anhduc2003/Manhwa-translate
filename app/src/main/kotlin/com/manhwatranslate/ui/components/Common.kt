@@ -707,7 +707,7 @@ fun ManhwaBottomNavBar(
 fun AppLogo(size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val mark = remember {
-        ContextCompat.getDrawable(context, R.drawable.ic_logo_mark)
+        ContextCompat.getDrawable(context, R.drawable.logo_neon)
     }
     Canvas(modifier = modifier.size(size)) {
         mark ?: return@Canvas

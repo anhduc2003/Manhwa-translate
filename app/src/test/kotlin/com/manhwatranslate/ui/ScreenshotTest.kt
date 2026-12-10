@@ -65,6 +65,20 @@ class ScreenshotTest {
     }
 
     @Test
+    fun splash() {
+        // The splash pulses forever, so the test clock is driven by hand and one frame is captured
+        // after the logo has faded in.
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ManhwaTranslateTheme {
+                Box(Modifier.fillMaxSize()) { SplashScreen() }
+            }
+        }
+        rule.mainClock.advanceTimeBy(1_200)
+        rule.onRoot().captureRoboImage("build/screenshots/splash.png")
+    }
+
+    @Test
     fun home() {
         screenshot("home") { HomeContent(state = HomeUiState(), snackbar = SnackbarHostState(), onPickImages = {}, onCapture = {}, onOpenSettings = {}, onOpenWebReader = {}, onOpenPage = {}, onOpenGroup = {}, onDeletePage = {}, onCancelProcessing = {}) }
     }
