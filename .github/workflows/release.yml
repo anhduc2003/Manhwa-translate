@@ -82,10 +82,10 @@ jobs:
           echo "MT_DEBUG_KEY_ALIAS=manhwa" >> "$GITHUB_ENV"
           keytool -list -keystore .keystore/release.keystore -storepass android | tail -2
 
-      # The phone's installer matches the certificate byte for byte. A cache miss would generate a
-      # different key, publish it silently, and leave every existing install unable to update
-      # ("Chứng chỉ không hợp lệ", "App not installed"). Pin the exact certificate instead; a
-      # deliberate rotation sets this file to BOOTSTRAP for one run and pins the result after.
+      # The installer matches the certificate byte for byte, so a rotated key leaves every existing
+      # install unable to update ("gói có vẻ không hợp lệ", "thiếu chứng chỉ nhà phát triển"). Pin
+      # the exact certificate; a deliberate rotation sets this file to BOOTSTRAP for one run and
+      # pins the result after.
       - name: Check the signing certificate has not rotated
         run: |
           EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
