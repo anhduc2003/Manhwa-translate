@@ -5,6 +5,8 @@ import com.manhwatranslate.core.colorize.PaletteStability
 import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
+import com.manhwatranslate.core.erase.EraseQualityInspector
+import com.manhwatranslate.core.erase.ImageQualityInspector
 import com.manhwatranslate.core.erase.InkColorEstimator
 import com.manhwatranslate.core.erase.TextEraser
 import com.manhwatranslate.core.erase.TextMask
@@ -13,6 +15,7 @@ import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.layout.BubbleLayoutAnalyzer
+import com.manhwatranslate.core.layout.BubbleTypographyProfile
 import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontEstimator
 import com.manhwatranslate.core.layout.FontFamilyKind
@@ -49,6 +52,7 @@ import com.manhwatranslate.core.scan.CreditFilter
 import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.scan.TextProposalRefiner
 import com.manhwatranslate.core.translate.TranslationBatchResult
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationService
@@ -121,6 +125,8 @@ data class PipelineOptions(
      * each tile faster without changing the resolution of the rendered page.
      */
     val ocrPixelBudget: Int = 2_200_000,
+    /** Maximum OCR tiles processed concurrently. Lower values reduce peak RAM on mid-range phones. */
+    val maxConcurrentOcrTiles: Int = 2,
 )
 
 /**
@@ -884,6 +890,7 @@ class TranslationPipeline(
             it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE
         } ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
         val targetBox = container.bounds
+        val typography = BubbleTypographyProfile.infer(region, container, baseBox)
         val font = fontFor(region, style)
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
@@ -918,12 +925,16 @@ class TranslationPipeline(
         val layoutStyle = LayoutStyle(
             minTextSizePx = minSize,
             maxTextSizePx = maxSize,
-            lineSpacing = override?.lineSpacing ?: style.lineSpacing,
+            lineSpacing = override?.lineSpacing ?: if (sourceLinePitch(region) > 0f) {
+                style.lineSpacing
+            } else {
+                typography.lineSpacing
+            },
             maxLines = style.maxLines,
             font = font,
             strokeWidthFactor = effectiveStroke,
             preferredLines = region.lines.size,
-            alignment = override?.alignment ?: BubbleLayoutAnalyzer.inferAlignment(region, container),
+            alignment = override?.alignment ?: typography.alignment,
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
             preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
@@ -1034,8 +1045,9 @@ class TranslationPipeline(
             }
             val found = try {
                 activeRecognizer.recognize(turned, scriptFor(options), options.ocrPixelBudget)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 retryWithBackup(error, turned, scriptFor(options), warnings, tile.index)
             }
             lockPageScript(options, found)
@@ -1062,7 +1074,7 @@ class TranslationPipeline(
         }
         if (startIndex < tiles.size) {
             val remaining = tiles.subList(startIndex, tiles.size)
-            val parallelGate = Semaphore(3)
+            val parallelGate = Semaphore(options.maxConcurrentOcrTiles.coerceIn(1, 4))
             val restResults = coroutineScope {
                 remaining.map { tile ->
                     async(Dispatchers.Default) {
@@ -1100,8 +1112,9 @@ class TranslationPipeline(
             )
             val regions = try {
                 activeRecognizer.recognize(turned, scriptFor(options), options.ocrPixelBudget)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 emptyList()
             }
             for (region in regions) {
@@ -1207,8 +1220,9 @@ class TranslationPipeline(
         }
         return try {
             backup.recognize(tile, script)
-        } catch (fallbackError: Throwable) {
-            if (fallbackError is CancellationException) throw fallbackError
+        } catch (fallbackError: CancellationException) {
+            throw fallbackError
+        } catch (fallbackError: Exception) {
             synchronized(warnings) {
                 warnings += "Nhận diện chữ thất bại ở khối ${index + 1}: " +
                     (fallbackError.message ?: fallbackError.javaClass.simpleName)
@@ -1295,7 +1309,7 @@ class TranslationPipeline(
                                 activeRecognizer.recognize(tile, scriptFor(options), options.ocrPixelBudget)
                             } catch (error: CancellationException) {
                                 throw error
-                            } catch (error: Throwable) {
+                            } catch (_: Exception) {
                                 return@withPermit region
                             }
                             val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
@@ -1312,9 +1326,18 @@ class TranslationPipeline(
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
         val detector = textDetector ?: return null
         return try {
-            detector.detect(page)
-        } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            val raw = detector.detect(page)
+            val refined = TextProposalRefiner.refine(raw, page.width, page.height)
+            if (refined.discardedInvalid > 0 || refined.discardedDuplicates > 0 || refined.clipped > 0) {
+                warnings += "Dò chữ bổ sung: đã chuẩn hoá ${raw.size} vùng " +
+                    "(loại ${refined.discardedInvalid} vùng lỗi, " +
+                    "${refined.discardedDuplicates} vùng trùng, " +
+                    "giới hạn ${refined.clipped} vùng vào khung ảnh)"
+            }
+            refined.boxes
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
             warnings += "Dò chữ bổ sung lỗi: ${error.message ?: error.javaClass.simpleName}"
             null
         }
@@ -1344,8 +1367,9 @@ class TranslationPipeline(
             val tile = ImageTile(index, crop.translated(0, pageOffsetY), page.crop(crop))
             val regions = try {
                 activeRecognizer.recognize(tile, scriptFor(options), options.ocrPixelBudget)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 emptyList()
             }
             val mapped = if (pageOffsetY == 0) regions else regions.map { it.translated(0, -pageOffsetY) }
@@ -1503,6 +1527,15 @@ class TranslationPipeline(
                 continue
             }
             if (mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
+            val maskQuality = EraseQualityInspector.inspect(mask, region)
+            if (maskQuality.hasWarnings) {
+                val details = maskQuality.warnings.joinToString(", ")
+                val coveragePct = (maskQuality.coverage * 100f).toInt()
+                val outsidePct = (maskQuality.outsideRegionShare * 100f).toInt()
+                val edgePct = (maskQuality.cropEdgeShare * 100f).toInt()
+                warnings += "Kiểm tra mask vùng ${region.id}: $details " +
+                    "(phủ ${coveragePct}%, ngoài khung ${outsidePct}%, sát mép ${edgePct}%)"
+            }
             val lettering = estimateLettering(page, region, mask, options)
             val updated = region.copy(
                 lines = region.lines.map { line ->
@@ -1540,6 +1573,12 @@ class TranslationPipeline(
                 unerased += region
                 restore(working, page, erased)
                 continue
+            }
+            val imageQuality = ImageQualityInspector.inspect(page, working, mask)
+            if (imageQuality.hasWarnings) {
+                warnings += "Chất lượng xoá vùng ${region.id}: ${imageQuality.warnings.joinToString(", ")} " +
+                    "(mực còn nghi ngờ ${(imageQuality.residualInkShare * 100f).toInt()}%, " +
+                    "lệch màu mép ${imageQuality.meanBoundaryColorDistance.toInt()})"
             }
             measured += updated
         }

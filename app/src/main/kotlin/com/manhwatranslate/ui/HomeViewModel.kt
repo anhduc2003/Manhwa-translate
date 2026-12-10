@@ -46,6 +46,13 @@ sealed interface HomeEvent {
     data class Message(val text: String) : HomeEvent
 }
 
+/** Per-region erase and detection measurements: kept for the page record, never the page's outcome. */
+private val QUALITY_DIAGNOSTIC_PREFIXES = listOf(
+    "Kiểm tra mask vùng",
+    "Chất lượng xoá vùng",
+    "Dò chữ bổ sung:",
+)
+
 class HomeViewModel(
     application: Application,
     private val container: AppContainer,
@@ -269,12 +276,17 @@ class HomeViewModel(
         val recognizerFailure = warnings.firstOrNull {
             it.startsWith("Nhận diện chữ thất bại") || it.startsWith("Máy đọc chữ bên ngoài lỗi")
         }
+        // Per-region erase diagnostics are kept in the page record for later inspection, but a page
+        // that translated fine should still say so instead of headlining a mask measurement.
+        val headline = warnings.firstOrNull { warning ->
+            QUALITY_DIAGNOSTIC_PREFIXES.none { warning.startsWith(it) }
+        }
         return when {
             regionCount == 0 && recognizerFailure != null -> recognizerFailure
             regionCount == 0 -> "Không tìm thấy lời thoại trên ảnh$suffix"
             failed > 0 -> "Đã dịch $regionCount vùng, $failed vùng giữ nguyên do lỗi dịch$suffix"
-            warnings.isNotEmpty() && warnings.first().startsWith("Bỏ qua") -> "Đã dịch $regionCount vùng$suffix"
-            warnings.isNotEmpty() -> warnings.first()
+            headline != null && headline.startsWith("Bỏ qua") -> "Đã dịch $regionCount vùng$suffix"
+            headline != null -> headline
             else -> "Đã dịch $regionCount vùng chữ$suffix"
         }
     }

@@ -9,6 +9,7 @@ import com.manhwatranslate.core.scan.ComicDetectorCodec
 import com.manhwatranslate.core.scan.CtdSegCodec
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.scan.TextProposalRefiner
 import java.io.Closeable
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -77,13 +78,16 @@ class OnnxTextDetector(
             comicDetSession?.let { session ->
                 proposals += detectComicDetector(session, image)
             }
-            if (comicDetSession == null || proposals.isEmpty()) {
+            // Treat each detector as a true fallback: a model can load successfully yet return
+            // no boxes for stylised, rotated, or very small lettering. Previously TextNet was
+            // skipped whenever the first two sessions existed, even if both returned nothing.
+            if (proposals.isEmpty()) {
                 ctdSegSession = openAssetSession(ctdSegSession, CTD_SEG_ASSET, "Text Seg (CTD-1024)")
                 ctdSegSession?.let { session ->
                     proposals += detectCtdSeg(session, image)
                 }
             }
-            if (comicDetSession == null && ctdSegSession == null) {
+            if (proposals.isEmpty()) {
                 textNetSession = openAssetSession(textNetSession, TEXTNET_ASSET, "Detection (TextNet)")
                 textNetSession?.let { session ->
                     proposals += detectTextNet(session, image)
@@ -91,7 +95,7 @@ class OnnxTextDetector(
             }
         }
 
-        return HeatmapRegions.mergeOverlapping(proposals)
+        return TextProposalRefiner.refine(proposals, image.width, image.height).boxes
     }
 
     private fun detectComicDetector(
