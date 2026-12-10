@@ -59,4 +59,30 @@ class BubbleTypographyProfileTest {
         assertEquals(BubbleShape.UNKNOWN, profile.shape)
         assertEquals(1.12f, profile.lineSpacing)
     }
+
+    @Test
+    fun `measured caption plate keeps the alignment its lines show`() {
+        val box = RectI(0, 0, 200, 160)
+        val plate = TextContainer.ofSpans(
+            bounds = box,
+            paddingPx = 0f,
+            outlinePx = 2f,
+            foundOutline = true,
+            lefts = IntArray(box.height) { 4 },
+            rights = IntArray(box.height) { 196 },
+        )
+        val lines = listOf(
+            com.manhwatranslate.core.model.TextLine(RectI(10, 20, 150, 40), "first line is long"),
+            com.manhwatranslate.core.model.TextLine(RectI(10, 50, 110, 70), "short"),
+        )
+
+        val profile = BubbleTypographyProfile.infer(
+            TextRegion(id = 6, box = box, lines = lines), plate, box,
+        )
+
+        // A container that fills its own bounds is a caption plate, not a bubble: its lines still
+        // decide the alignment instead of the bubble-centred default.
+        assertEquals(BubbleShape.RECTANGULAR, profile.shape)
+        assertEquals(TextAlignment.LEFT, profile.alignment)
+    }
 }

@@ -51,4 +51,34 @@ class SpatialTintRepairTest {
         assertEquals(before, image.get(40, 30))
     }
 
+    @Test
+    fun `a cell between two measured corners inherits the nearer one`() {
+        val paper = Colors.opaque(200, 200, 200)
+        val image = ArgbImage.filled(60, 60, paper)
+        val data = ByteArray(60 * 60)
+        fun mark(x0: Int, x1: Int, y0: Int, y1: Int, color: Int) {
+            for (y in y0..y1) for (x in x0..x1) {
+                data[y * 60 + x] = 1
+                image.set(x, y, color)
+            }
+        }
+        // The edge cells are fully masked, so they hold fill pixels but no clean ring to measure
+        // against; only the two corner blocks can be measured.
+        mark(20, 39, 0, 19, paper)
+        mark(0, 19, 20, 39, paper)
+        mark(40, 59, 20, 39, paper)
+        mark(20, 39, 40, 59, paper)
+        mark(6, 13, 6, 13, Colors.opaque(190, 190, 190))
+        mark(46, 53, 46, 53, Colors.opaque(210, 210, 210))
+        val mask = TextMask(0, 0, 60, 60, data, paper, 0f)
+
+        val report = SpatialTintRepair.repair(image, mask)
+
+        assertEquals(2, report.sampledCells)
+        val middleRight = Colors.red(image.get(59, 39))
+        assertTrue(
+            kotlin.math.abs(middleRight - 190) <= 1,
+            "the cell takes the near corner's -10, not the far corner's +10 (got $middleRight)",
+        )
+    }
 }

@@ -107,14 +107,17 @@ internal object SpatialTintRepair {
         if (sampled == 0) return Report(0, 0, true)
 
         // Empty cells inherit the nearest measured cell, preventing abrupt uncorrected islands.
+        // The lookup reads a snapshot of the measured cells only: a cell that just inherited a
+        // delta must not count as a measurement of its own, or a far corner's correction travels
+        // across the grid and lands where the opposite corner should have applied.
+        val measuredCells = (0 until cells).filter { deltas[it] != null }
         for (i in deltas.indices) {
             if (deltas[i] != null) continue
             var best = -1
             var bestDistance = Int.MAX_VALUE
             val x = i % grid
             val y = i / grid
-            for (j in deltas.indices) {
-                if (deltas[j] == null) continue
+            for (j in measuredCells) {
                 val d = kotlin.math.abs(x - j % grid) + kotlin.math.abs(y - j / grid)
                 if (d < bestDistance) { bestDistance = d; best = j }
             }

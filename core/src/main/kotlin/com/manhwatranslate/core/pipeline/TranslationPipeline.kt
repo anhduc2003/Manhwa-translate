@@ -127,7 +127,10 @@ data class PipelineOptions(
     val ocrPixelBudget: Int = 2_200_000,
     /** Maximum OCR tiles processed concurrently. Lower values reduce peak RAM on mid-range phones. */
     val maxConcurrentOcrTiles: Int = 2,
-)
+) {
+    /** [maxConcurrentOcrTiles] as every OCR fan-out applies it: clamped to a workable 1..4. */
+    val ocrTileConcurrency: Int get() = maxConcurrentOcrTiles.coerceIn(1, 4)
+}
 
 /**
  * How much larger than the measured original a translation may be drawn. A little room keeps a
@@ -1074,7 +1077,7 @@ class TranslationPipeline(
         }
         if (startIndex < tiles.size) {
             val remaining = tiles.subList(startIndex, tiles.size)
-            val parallelGate = Semaphore(options.maxConcurrentOcrTiles.coerceIn(1, 4))
+            val parallelGate = Semaphore(options.ocrTileConcurrency)
             val restResults = coroutineScope {
                 remaining.map { tile ->
                     async(Dispatchers.Default) {
@@ -1292,7 +1295,7 @@ class TranslationPipeline(
     ): List<TextRegion> {
         val needsReread = regions.any { (it.confidence ?: 1f) < LOW_CONFIDENCE }
         if (!needsReread) return regions
-        val gate = Semaphore(3)
+        val gate = Semaphore(options.ocrTileConcurrency)
         return coroutineScope {
             regions.map { region ->
                 val confidence = region.confidence

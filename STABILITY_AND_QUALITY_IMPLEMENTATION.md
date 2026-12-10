@@ -7,6 +7,8 @@ the pipeline reports, and the existing residual-ink guards still decide whether 
 ## OCR scheduling and memory pressure
 - Added `PipelineOptions.maxConcurrentOcrTiles` (default: 2).
 - OCR tile fan-out now uses this setting, clamped to 1..4, instead of always launching three workers.
+- The low-confidence re-read pass takes its gate from the same clamped setting, so the advertised
+  maximum holds for the whole OCR run and not only for the first scan.
 - This provides a safer default peak-memory profile on mid-range Android devices while allowing callers to tune throughput.
 
 ## OCR detector fallback
@@ -56,7 +58,9 @@ These components were preserved rather than replaced with unverified algorithms.
   still take precedence.
 - Existing row-span fitting remains the source of truth for the actual bubble boundary; the new
   profile does not invent a polygon, draw vertical text, or alter source rotation.
-- Added focused tests for tall, wide, rounded, and tiny/unknown containers.
+- A measured container that fills at least 90% of its own bounds is a caption plate, not a bubble:
+  it keeps the paragraph alignment its lines show instead of taking the centred bubble default.
+- Added focused tests for tall, wide, rounded, caption-plate, and tiny/unknown containers.
 
 ## Phase 5 — Smart Color Repair 2.0
 
@@ -64,6 +68,7 @@ These components were preserved rather than replaced with unverified algorithms.
 - Replaced the previous single global tint shift with a 3×3 local correction field measured from the clean ring around the mask. Corrections are bilinearly interpolated so gradients and warm/cool variation are not forced toward one average colour.
 - Uses per-cell median ring colour, bounded per-channel correction, and a maximum accepted colour disagreement. Large mismatches are skipped instead of being painted over with a guessed tone.
 - Runs after SOLID fill and shared post-fill cleanup, and never writes outside the mask. Existing MI-GAN, harmonic reconstruction, patch fill, seam correction and paper-grain transfer remain intact.
+- Cells with no measurement inherit from the measured cells only, so a far corner's correction can never travel across the grid and land where the opposite corner applies.
 - Added tests for local tint recovery, preservation of pixels outside the mask, and refusing a strongly mismatched fill.
 
 ## Phase 6 — AI Image Quality Inspector 2.0
@@ -78,7 +83,7 @@ These components were preserved rather than replaced with unverified algorithms.
 
 Run on this branch with the Gradle 8.9 wrapper, JDK 17 target and Android SDK 35:
 
-- `./gradlew :core:test` — 527 tests, 0 failures, including the 16 new tests that ship with this revision.
+- `./gradlew :core:test` — 529 tests, 0 failures, including the 18 new tests that ship with this revision.
 - `./gradlew :app:compileDebugKotlin :demo:compileKotlin` — compiles.
 - `./gradlew :app:assembleDebug` — builds every ABI split and the universal APK; `apksigner` reports v1 and v2 signatures on the split APK.
 - `./gradlew :demo:run` — the synthetic page still erases cleanly (74278 → 171 ink pixels), places the same layout, and raises no mask or erase-quality warning.

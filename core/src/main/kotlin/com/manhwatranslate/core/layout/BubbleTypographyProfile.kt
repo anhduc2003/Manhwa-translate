@@ -27,6 +27,12 @@ data class BubbleTypographyProfile(
     val usedMeasuredOutline: Boolean,
 ) {
     companion object {
+        /**
+         * Interior share at or above which a measured container is a flat plate: less than a tenth
+         * of its bounds is empty, which is what a caption box looks like and not a bubble.
+         */
+        private const val FLAT_CONTAINER_SHARE = 0.90f
+
         fun infer(region: TextRegion, container: TextContainer, sourceBox: RectI): BubbleTypographyProfile {
             val width = sourceBox.width.coerceAtLeast(1).toFloat()
             val height = sourceBox.height.coerceAtLeast(1).toFloat()
@@ -40,7 +46,9 @@ data class BubbleTypographyProfile(
                 measured && share < 0.78f -> BubbleShape.ROUNDED
                 ratio <= 0.68f -> BubbleShape.TALL
                 ratio >= 1.65f -> BubbleShape.WIDE
-                measured -> BubbleShape.ROUNDED
+                // A container that leaves almost nothing empty is a caption plate, not a bubble: it
+                // keeps the paragraph alignment its own lines show instead of being centered.
+                measured && share < FLAT_CONTAINER_SHARE -> BubbleShape.ROUNDED
                 else -> BubbleShape.RECTANGULAR
             }
 
