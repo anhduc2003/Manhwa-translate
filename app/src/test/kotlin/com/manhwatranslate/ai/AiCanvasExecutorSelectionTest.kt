@@ -84,6 +84,20 @@ class AiCanvasExecutorSelectionTest {
     }
 
     @Test
+    fun `select-all inside a plan retargets the tools after it`() {
+        val result = run(
+            listOf(
+                AiCommandAction.RunTool(EditorTool.SELECT_ALL_REGIONS, null),
+                AiCommandAction.RunTool(EditorTool.BOLD, null),
+            ),
+            selectedIds = listOf(0),
+        )
+        val bolded = result.pageAfter.regions.filter { it.styleOverride?.fontWeight != null }.map { it.id }
+        assertEquals(listOf(0, 1, 2), bolded)
+        assertEquals(listOf(0, 1, 2), result.selectedRegionIds)
+    }
+
+    @Test
     fun `a batch that deletes one block keeps the rest of the marquee selected`() {
         val result = run(listOf(AiCommandAction.DeleteRegions(listOf(0))), selectedIds = listOf(0, 1))
         assertEquals(listOf(1), result.selectedRegionIds)

@@ -669,10 +669,21 @@ object AiCanvasExecutor {
                     }
                 }
 
-                // Marquee and crop tools live in the UI: switching to one opens its panel (and the
-                // instant ones, select-all and additive, run as the tool is activated).
-                EditorTool.SELECT_ALL_REGIONS,
-                EditorTool.MARQUEE_ADDITIVE,
+                EditorTool.SELECT_ALL_REGIONS -> {
+                    currentSelection = regions.map { it.id }
+                    if (currentSelectedId == null || regions.none { it.id == currentSelectedId }) {
+                        currentSelectedId = currentSelection.firstOrNull()
+                    }
+                    appliedLabels += "✓ Chọn tất cả ${regions.size} khung"
+                }
+
+                // The additive marquee is a reader mode, not page content: the assistant cannot know
+                // whether it is currently on, so it only says where the switch lives.
+                EditorTool.MARQUEE_ADDITIVE -> {
+                    appliedLabels += "• #153 Cộng dồn vùng chọn nằm trong bảng công cụ"
+                }
+
+                // These open a canvas panel; they only change pixels once the reader drags on the page.
                 EditorTool.CROP_TRANSFORM,
                 EditorTool.ROTATE_CROP_LEFT,
                 EditorTool.ROTATE_CROP_RIGHT,
@@ -682,7 +693,7 @@ object AiCanvasExecutor {
                 EditorTool.CROP_REGION_FRAME,
                 -> {
                     sideEffectTools += tool
-                    appliedLabels += "✓ #${tool.number} ${tool.shortLabel}"
+                    appliedLabels += "• Chuyển công cụ #${tool.number} ${tool.shortLabel}"
                 }
 
                 EditorTool.COMPARE_ORIGINAL_TOGGLE,
