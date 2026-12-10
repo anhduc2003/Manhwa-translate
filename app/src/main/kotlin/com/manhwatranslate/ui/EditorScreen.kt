@@ -1012,8 +1012,9 @@ internal fun InteractiveCanvasViewport(
                         val curImg = screenToImage(change.position)
 
                         if (cropSession != null) {
-                            // The floating crop follows the finger until the reader stamps it.
-                            cropDrag += deltaScreen
+                            // The floating crop follows the finger, in page pixels, so its centre
+                            // matches what the reader sees at any zoom level.
+                            cropDrag += Offset(deltaScreen.x / scale, deltaScreen.y / scale)
                             change.consume()
                             continue
                         }

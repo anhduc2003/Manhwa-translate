@@ -32,6 +32,7 @@ data class AiBatchExecutionResult(
     val pageChanged: Boolean,
     val imagePatch: ImagePatch?,
     val selectedRegionId: Int?,
+    val selectedRegionIds: List<Int>,
     val appliedLabels: List<String>,
     val zoomActions: List<String>,
     val historySteps: List<Pair<Boolean, Int>>,
@@ -64,6 +65,8 @@ object AiCanvasExecutor {
         val initialRegionMap = page.regions.associateBy { it.id }
         var translations = page.translations
         var currentSelectedId = selectedRegionId
+        var currentSelection = selectedRegionIds.filter { id -> page.regions.any { it.id == id } }
+        if (currentSelection.isEmpty()) currentSelection = listOfNotNull(selectedRegionId)
 
         val appliedLabels = mutableListOf<String>()
         val zoomActions = mutableListOf<String>()
@@ -102,13 +105,17 @@ object AiCanvasExecutor {
             if (explicit != null && explicit.isNotEmpty()) {
                 return explicit.filter { id -> regions.any { it.id == id } }
             }
-            if (selectedRegionIds.isNotEmpty()) {
-                return selectedRegionIds.filter { id -> regions.any { it.id == id } }
-            }
+            val survivingSelection = currentSelection.filter { id -> regions.any { it.id == id } }
+            if (survivingSelection.isNotEmpty()) return survivingSelection
             if (currentSelectedId != null && regions.any { it.id == currentSelectedId }) {
                 return listOf(currentSelectedId!!)
             }
             return if (defaultAllIfNoSelection) regions.map { it.id } else emptyList()
+        }
+
+        fun selectOnly(regionId: Int?) {
+            currentSelectedId = regionId
+            currentSelection = listOfNotNull(regionId)
         }
 
         fun translationOf(regionId: Int): String =
@@ -181,7 +188,7 @@ object AiCanvasExecutor {
                     val (dup, dupTr) = TextEditOperations.duplicateRegion(src, translations.firstOrNull { it.regionId == srcId }, nextId, page.width, page.height)
                     regions = regions + dup
                     translations = translations + dupTr
-                    currentSelectedId = nextId
+                    selectOnly(nextId)
                     appliedLabels += "✓ #${tool.number} Nhân đôi"
                 }
 
@@ -190,7 +197,8 @@ object AiCanvasExecutor {
                     if (delSet.isNotEmpty()) {
                         regions = regions.filterNot { it.id in delSet }
                         translations = translations.filterNot { it.regionId in delSet }
-                        if (currentSelectedId in delSet) currentSelectedId = regions.firstOrNull()?.id
+                        currentSelection = currentSelection.filterNot { it in delSet }
+                        if (currentSelectedId in delSet) currentSelectedId = currentSelection.firstOrNull() ?: regions.firstOrNull()?.id
                         appliedLabels += "✓ #${tool.number} Xóa ${delSet.size} khung"
                     }
                 }
@@ -211,7 +219,7 @@ object AiCanvasExecutor {
                     )
                     regions = regions.filterNot { it.id == second.id }.map { if (it.id == first.id) merged else it }
                     translations = translations.filterNot { it.regionId == first.id || it.regionId == second.id } + mergedTr
-                    currentSelectedId = merged.id
+                    selectOnly(merged.id)
                     appliedLabels += "✓ #${tool.number} Gộp khung"
                 }
 
@@ -223,7 +231,7 @@ object AiCanvasExecutor {
                     val (splitRegions, splitTrs) = TextEditOperations.splitRegion(region, tr, nextId) ?: return
                     regions = regions.filterNot { it.id == targetId } + splitRegions
                     translations = translations.filterNot { it.regionId == targetId } + splitTrs
-                    currentSelectedId = splitRegions.firstOrNull()?.id
+                    selectOnly(splitRegions.firstOrNull()?.id)
                     appliedLabels += "✓ #${tool.number} Tách khung"
                 }
 
@@ -314,7 +322,8 @@ object AiCanvasExecutor {
                     if (emptyIds.isNotEmpty()) {
                         regions = regions.filterNot { it.id in emptyIds }
                         translations = translations.filterNot { it.regionId in emptyIds }
-                        if (currentSelectedId in emptyIds) currentSelectedId = regions.firstOrNull()?.id
+                        currentSelection = currentSelection.filterNot { it in emptyIds }
+                        if (currentSelectedId in emptyIds) currentSelectedId = currentSelection.firstOrNull() ?: regions.firstOrNull()?.id
                         appliedLabels += "✓ #67 Xóa ${emptyIds.size} khung rỗng"
                     }
                 }
@@ -634,20 +643,18 @@ object AiCanvasExecutor {
                 EditorTool.SELECT_PREV_REGION -> {
                     if (regions.isNotEmpty()) {
                         val idx = regions.indexOfFirst { it.id == currentSelectedId }
-                        currentSelectedId = regions[if (idx <= 0) regions.lastIndex else idx - 1].id
+                        selectOnly(regions[if (idx <= 0) regions.lastIndex else idx - 1].id)
                         appliedLabels += "✓ Chọn khung trước"
                     }
                 }
                 EditorTool.SELECT_NEXT_REGION -> {
                     if (regions.isNotEmpty()) {
                         val idx = regions.indexOfFirst { it.id == currentSelectedId }
-                        currentSelectedId = regions[(idx + 1) % regions.size].id
+                        selectOnly(regions[(idx + 1) % regions.size].id)
                         appliedLabels += "✓ Chọn khung kế"
                     }
                 }
 
-                EditorTool.COMPARE_ORIGINAL_TOGGLE,
-                EditorTool.PEEK_CLEANED_ONLY,
                 EditorTool.AUTO_REDRAW_STROKES -> {
                     val img = cleaned
                     val src = source
@@ -662,6 +669,8 @@ object AiCanvasExecutor {
                     }
                 }
 
+                // Marquee and crop tools live in the UI: switching to one opens its panel (and the
+                // instant ones, select-all and additive, run as the tool is activated).
                 EditorTool.SELECT_ALL_REGIONS,
                 EditorTool.MARQUEE_ADDITIVE,
                 EditorTool.CROP_TRANSFORM,
@@ -670,10 +679,14 @@ object AiCanvasExecutor {
                 EditorTool.FLIP_CROP_HORIZONTAL,
                 EditorTool.FLIP_CROP_VERTICAL,
                 EditorTool.RESTORE_BRUSH_IN_SELECTION,
-                EditorTool.CROP_REGION_FRAME -> {
-                    appliedLabels += "• #${tool.number} ${tool.shortLabel} cần thao tác tay trực tiếp trên ảnh"
+                EditorTool.CROP_REGION_FRAME,
+                -> {
+                    sideEffectTools += tool
+                    appliedLabels += "✓ #${tool.number} ${tool.shortLabel}"
                 }
 
+                EditorTool.COMPARE_ORIGINAL_TOGGLE,
+                EditorTool.PEEK_CLEANED_ONLY,
                 EditorTool.LOCK_PAN_SINGLE_FINGER,
                 EditorTool.ADD_TRANSLATION_NOTE,
                 EditorTool.EXPORT_CLEAN_NO_TEXT,
@@ -694,7 +707,7 @@ object AiCanvasExecutor {
         for (action in plan.actions) {
             when (action) {
                 is AiCommandAction.SelectRegion -> {
-                    currentSelectedId = action.regionId
+                    selectOnly(action.regionId?.takeIf { id -> regions.any { r -> r.id == id } })
                     appliedLabels += action.regionId?.let { "✓ Chọn #${it + 1}" } ?: "✓ Bỏ chọn khung"
                 }
                 is AiCommandAction.RunTool -> runSingleTool(action.tool, action.regionIds)
@@ -776,7 +789,7 @@ object AiCanvasExecutor {
                     val (newR, newTr) = TextEditOperations.addManualRegion(action.box, action.text, nextId, page.width, page.height)
                     regions = regions + newR
                     translations = translations + newTr
-                    currentSelectedId = nextId
+                    selectOnly(nextId)
                     appliedLabels += "✓ Thêm khung #${nextId + 1}"
                 }
                 is AiCommandAction.DeleteRegions -> {
@@ -786,7 +799,8 @@ object AiCanvasExecutor {
                     if (delIds.isNotEmpty()) {
                         regions = regions.filterNot { it.id in delIds }
                         translations = translations.filterNot { it.regionId in delIds }
-                        if (currentSelectedId in delIds) currentSelectedId = regions.firstOrNull()?.id
+                        currentSelection = currentSelection.filterNot { it in delIds }
+                        if (currentSelectedId in delIds) currentSelectedId = currentSelection.firstOrNull() ?: regions.firstOrNull()?.id
                         appliedLabels += "✓ Xóa ${delIds.size} khung"
                     }
                 }
@@ -802,7 +816,7 @@ object AiCanvasExecutor {
                         )
                         regions = regions.filterNot { it.id == b.id }.map { if (it.id == a.id) merged else it }
                         translations = translations.filterNot { it.regionId == a.id || it.regionId == b.id } + mergedTr
-                        currentSelectedId = merged.id
+                        selectOnly(merged.id)
                         appliedLabels += "✓ Gộp #${a.id + 1} + #${b.id + 1}"
                     }
                 }
@@ -901,6 +915,11 @@ object AiCanvasExecutor {
             }
         }
 
+        currentSelection = currentSelection.filter { id -> regions.any { it.id == id } }.distinct()
+        if (currentSelectedId == null || regions.none { it.id == currentSelectedId }) {
+            currentSelectedId = currentSelection.firstOrNull() ?: regions.firstOrNull()?.id
+        }
+
         val finalPatch = if (cleaned != null && cleanedSnapshotBefore != null && dirtyRect != null && !dirtyRect!!.isEmpty) {
             buildImagePatch(cleanedSnapshotBefore!!, cleaned, dirtyRect!!)
         } else null
@@ -916,6 +935,7 @@ object AiCanvasExecutor {
             pageChanged = pageChanged,
             imagePatch = finalPatch,
             selectedRegionId = currentSelectedId,
+            selectedRegionIds = currentSelection,
             appliedLabels = appliedLabels.distinct(),
             zoomActions = zoomActions,
             historySteps = historySteps,

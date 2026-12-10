@@ -112,6 +112,26 @@ class PatchTransformTest {
     }
 
     @Test
+    fun `coverage ignores the transparent corners a turned patch leaves behind`() {
+        val patchSize = 100
+        val centerX = 200
+        val centerY = 200
+        assertEquals(
+            1f,
+            PatchTransform.coverageOf(RectI(180, 180, 220, 220), patchSize, patchSize, centerX, centerY, 0f),
+        )
+        // A block sitting in the bounding box's corner is outside the turned square at 45°.
+        assertEquals(
+            0f,
+            PatchTransform.coverageOf(RectI(120, 120, 140, 140), patchSize, patchSize, centerX, centerY, 45f),
+        )
+        assertEquals(
+            1f,
+            PatchTransform.coverageOf(RectI(190, 190, 210, 210), patchSize, patchSize, centerX, centerY, 45f),
+        )
+    }
+
+    @Test
     fun `patch size limits keep a whole page from being turned in one go`() {
         assertTrue(PatchTransform.isPatchSizeSupported(300, 400))
         assertTrue(!PatchTransform.isPatchSizeSupported(3000, 100))

@@ -1022,10 +1022,10 @@ class EditorViewModel(
                 busyLabel = if (targets.size > 1) "Đang dịch lại ${targets.size} khung" else "Đang dịch lại",
             )
             try {
-                // The same service the page used, with the memory switched off: "dịch lại" asks the
-                // backend again instead of receiving the line it already remembered, and the prompt,
-                // dictionary, quality gate and backups still apply. The rest of the page travels as
-                // context so pronouns and names stay consistent with the blocks around this one.
+                // Batched through the service so a group of bubbles stays aligned with its answers.
+                // An explicit retranslate must ask the backend again, so the session memory is off:
+                // otherwise the answer the reader wants to replace comes straight back from the cache.
+                // The rest of the page travels as context so pronouns and names stay consistent.
                 val service = TranslationService(
                     container.providerFor(settings),
                     backups = container.backupsFor(settings),
@@ -1059,6 +1059,7 @@ class EditorViewModel(
                     val fresh = answer?.translatedText?.trim().orEmpty()
                     val usable = answer != null &&
                         answer.status != TranslationStatus.FAILED &&
+                        answer.status != TranslationStatus.SKIPPED &&
                         fresh.isNotBlank() &&
                         !fresh.equals(region.text.trim(), ignoreCase = true)
                     if (usable) {
@@ -1075,12 +1076,17 @@ class EditorViewModel(
                     busy = false,
                     editingText = primaryText ?: _state.value.editingText,
                     message = when {
-                        retranslated == 0 && targets.size > 1 ->
-                            "Không dịch lại được ${targets.size} khung: bộ dịch trả về nguyên văn. " +
-                                "Thử lại hoặc đổi bộ dịch trong Cài đặt."
-                        retranslated == 0 ->
-                            "Không dịch lại được khung #${targets.first().id + 1}: bộ dịch trả về nguyên văn. " +
-                                "Thử lại hoặc đổi bộ dịch trong Cài đặt."
+                        retranslated == 0 -> {
+                            val why = batch.warnings.firstOrNull()?.takeIf { it.isNotBlank() }
+                                ?: "bộ dịch trả về nguyên văn"
+                            if (targets.size > 1) {
+                                "Không dịch lại được ${targets.size} khung: $why. " +
+                                    "Thử lại hoặc đổi bộ dịch trong Cài đặt."
+                            } else {
+                                "Không dịch lại được khung #${targets.first().id + 1}: $why. " +
+                                    "Thử lại hoặc đổi bộ dịch trong Cài đặt."
+                            }
+                        }
                         kept > 0 -> "Đã dịch lại $retranslated khung, giữ nguyên $kept khung lỗi"
                         targets.size > 1 -> "Đã dịch lại $retranslated khung đang chọn"
                         else -> "Đã dịch lại khung #${targets.first().id + 1}"
@@ -2190,13 +2196,14 @@ class EditorViewModel(
                     }
                     EditorTool.RESTORE_BRUSH_IN_SELECTION -> {
                         val src = sourceImage(page) ?: return@withContext null
+                        val clip = s.selectionBounds ?: return@withContext null
                         CanvasRetouch.restoreFromSourceStroke(
                             target = cleanedImage,
                             source = src,
                             points = points,
                             radiusPx = radius,
                             hardness = s.brushHardness,
-                            clipTo = s.selectionBounds,
+                            clipTo = clip,
                         )
                     }
                     EditorTool.CLONE_STAMP -> {
@@ -2227,6 +2234,8 @@ class EditorViewModel(
                             "Hãy chạm chọn điểm lấy mẫu trước khi kéo tô"
                         tool == EditorTool.RESTORE_ORIGINAL_BRUSH ->
                             sourceMissingMessage("khôi phục bằng cọ gốc")
+                        tool == EditorTool.RESTORE_BRUSH_IN_SELECTION ->
+                            "Hãy chọn khung hoặc khoanh vùng trước khi quét khôi phục"
                         else -> null
                     },
                 )
@@ -2438,7 +2447,7 @@ class EditorViewModel(
                     flipVertical = session.flipVertical,
                 )
                 if (!PatchTransform.isPatchSizeSupported(turned.width, turned.height)) {
-                    Triple(null, false, null)
+                    Pair(null, false)
                 } else {
                     val imagePatch = PatchTransform.stampWithPatch(
                         dest = cleanedImage,
@@ -2446,28 +2455,30 @@ class EditorViewModel(
                         centerX = session.centerX,
                         centerY = session.centerY,
                     )
-                    val bounds = PatchTransform.boundsFor(
-                        patchWidth = turned.width,
-                        patchHeight = turned.height,
-                        centerX = session.centerX,
-                        centerY = session.centerY,
-                    )
-                    Triple(imagePatch, true, bounds)
+                    Pair(imagePatch, true)
                 }
             }
             val imagePatch = result.first
-            val stampedBounds = result.third
-            if (!result.second || stampedBounds == null) {
+            if (!result.second) {
                 _state.value = _state.value.copy(
                     busy = false,
                     message = "Vùng xoay quá lớn để dán — hãy chọn góc nhỏ hơn hoặc khoanh vùng nhỏ hơn",
                 )
                 return@launch
             }
-            // The pasted artwork brings the original lettering back, so the blocks it lands on step aside.
+            // The pasted artwork brings the original lettering back, so the blocks it lands on step
+            // aside. A turned patch has transparent corners, and a block under one keeps its text.
             val updatedRegions = if (session.fromSource) {
                 page.regions.map { region ->
-                    if (region.box.coverageBy(stampedBounds) >= 0.6f) {
+                    val covered = PatchTransform.coverageOf(
+                        rect = region.box,
+                        patchWidth = patch.width,
+                        patchHeight = patch.height,
+                        centerX = session.centerX,
+                        centerY = session.centerY,
+                        rotationDegrees = session.rotationDegrees,
+                    )
+                    if (covered >= 0.6f) {
                         region.copy(styleOverride = (region.styleOverride ?: RegionStyleOverride.Empty).copy(hidden = true))
                     } else {
                         region
@@ -3401,11 +3412,14 @@ class EditorViewModel(
         result.updatedComicStyle?.let { style ->
             container.settingsRepository.update { it.copy(comicStyle = style) }
         }
-        val selId = result.selectedRegionId
+        val survivingIds = result.selectedRegionIds
+            .filter { id -> result.pageAfter.regions.any { it.id == id } }
+            .toSet()
+        val selId = result.selectedRegionId?.takeIf { it in survivingIds } ?: survivingIds.firstOrNull()
         val selText = selId?.let { id -> result.pageAfter.translations.firstOrNull { it.regionId == id }?.translatedText }
         _state.value = _state.value.copy(
             selectedRegionId = selId,
-            selectedRegionIds = setOfNotNull(selId),
+            selectedRegionIds = survivingIds,
             editingText = selText ?: _state.value.editingText,
             showBoxes = result.showBoxes ?: _state.value.showBoxes,
             showGrid = result.showGrid ?: _state.value.showGrid,

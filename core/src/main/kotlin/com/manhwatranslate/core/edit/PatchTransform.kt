@@ -132,11 +132,47 @@ object PatchTransform {
         return ImagePatch(dirty, before, after)
     }
 
-    /** Page area the patch covers once stamped at ([centerX], [centerY]). */
-    fun boundsFor(patchWidth: Int, patchHeight: Int, centerX: Int, centerY: Int): RectI {
-        val left = centerX - patchWidth / 2
-        val top = centerY - patchHeight / 2
-        return RectI(left, top, left + patchWidth, top + patchHeight)
+    /**
+     * How much of [rect] the stamped patch actually paints, in 0..1. A turned patch has transparent
+     * corners inside its bounding box; a block that only sits under one of those is not covered.
+     */
+    fun coverageOf(
+        rect: RectI,
+        patchWidth: Int,
+        patchHeight: Int,
+        centerX: Int,
+        centerY: Int,
+        rotationDegrees: Float,
+        samples: Int = 5,
+    ): Float {
+        if (rect.isEmpty) return 0f
+        val normalized = ((rotationDegrees % 360f) + 360f) % 360f
+        val radians = Math.toRadians(normalized.toDouble())
+        val cosA = cos(radians)
+        val sinA = sin(radians)
+        val halfWidth = patchWidth / 2.0
+        val halfHeight = patchHeight / 2.0
+        val steps = samples.coerceIn(2, 16)
+        var inside = 0
+        var total = 0
+        for (row in 0 until steps) {
+            val py = rect.top + rect.height * (row + 0.5) / steps
+            for (column in 0 until steps) {
+                val px = rect.left + rect.width * (column + 0.5) / steps
+                val dx = px - centerX
+                val dy = py - centerY
+                // Undo the clockwise turn to ask whether that page point came from the patch.
+                val sourceX = dx * cosA + dy * sinA + halfWidth
+                val sourceY = -dx * sinA + dy * cosA + halfHeight
+                total++
+                if (sourceX >= 0.0 && sourceX < patchWidth.toDouble() &&
+                    sourceY >= 0.0 && sourceY < patchHeight.toDouble()
+                ) {
+                    inside++
+                }
+            }
+        }
+        return if (total == 0) 0f else inside.toFloat() / total
     }
 
     private fun rotateQuarter(patch: ArgbImage, quarters: Int): ArgbImage {

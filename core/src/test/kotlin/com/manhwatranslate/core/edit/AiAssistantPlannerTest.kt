@@ -33,7 +33,8 @@ class AiAssistantPlannerTest {
         )
         assertNotNull(plan)
         val runTool = plan!!.actions.single() as AiCommandAction.RunTool
-        assertEquals(listOf(0, 2), runTool.regionIds)
+        // Omitted targets stay open so the executor follows a select_region earlier in the plan.
+        assertEquals(null, runTool.regionIds)
 
         val prompt = AiAssistantPromptBuilder.userPrompt(
             snapshot = snapshot,

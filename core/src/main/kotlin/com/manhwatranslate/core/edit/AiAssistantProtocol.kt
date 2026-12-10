@@ -633,7 +633,9 @@ object AiAssistantPlanParser {
 
     private fun resolveTargetRegions(element: JsonElement?, snapshot: AiPageSnapshot): List<Int>? {
         when (element) {
-            null -> return snapshot.effectiveSelectionIds.takeIf { it.isNotEmpty() }
+            // Omitted targets stay unresolved: the executor follows the selection as it stands when
+            // each action runs, so an earlier select_region in the same plan retargets later tools.
+            null -> return null
             is JsonArray -> {
                 val ids = element.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
                     .filter { id -> snapshot.regions.any { it.id == id } }
