@@ -19,6 +19,8 @@ import java.io.IOException
 
 class ImageStore(private val context: Context) {
 
+    private val writeLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     companion object {
         /** Pixel budget for a page held in memory; the pipeline slices taller pages anyway. */
         const val DEFAULT_MAX_PIXELS = 24_000_000
@@ -95,20 +97,55 @@ class ImageStore(private val context: Context) {
     private fun encode(image: ArgbImage, file: File, format: Bitmap.CompressFormat, quality: Int) {
         file.parentFile?.mkdirs()
         val parent = file.parentFile
-        val temp = if (parent != null) File(parent, "${file.name}.part") else File("${file.absolutePath}.part")
+        // One temporary per write: two canvas saves can overlap (a cancelled render does not stop
+        // the encode already running), and a shared name let one writer delete the file the other
+        // had just finished.
+        val stamp = System.nanoTime()
+        val temp = if (parent != null) {
+            File(parent, "${file.name}.$stamp.part")
+        } else {
+            File("${file.absolutePath}.$stamp.part")
+        }
         val bitmap = toBitmap(image)
         try {
             val written = FileOutputStream(temp).use { output -> bitmap.compress(format, quality, output) }
             if (!written || temp.length() == 0L) {
                 throw IOException("Không ghi được ảnh: bộ nhớ máy có thể đã đầy")
             }
-            if (file.exists() && !file.delete()) throw IOException("Không ghi đè được ảnh")
-            if (!temp.renameTo(file)) throw IOException("Không ghi được ảnh")
+            replace(temp, file)
         } finally {
             bitmap.recycle()
             if (temp.exists()) temp.delete()
         }
     }
+
+    /**
+     * Puts [temp] in place of [target]. Where the platform can move atomically the old file is
+     * replaced in one step; the portable path takes a lock per destination so two writers cannot
+     * interleave between the delete and the rename.
+     */
+    private fun replace(temp: File, target: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+                return
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                // Fall through to the portable path.
+            }
+        }
+        synchronized(writeLockFor(target)) {
+            if (target.exists() && !target.delete()) throw IOException("Không ghi đè được ảnh")
+            if (!temp.renameTo(target)) throw IOException("Không ghi được ảnh")
+        }
+    }
+
+    private fun writeLockFor(file: File): Any =
+        writeLocks.computeIfAbsent(file.absolutePath) { Any() }
 
     fun toBitmap(image: ArgbImage): Bitmap {
         val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)

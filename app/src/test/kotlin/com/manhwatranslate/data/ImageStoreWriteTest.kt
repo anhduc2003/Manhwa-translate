@@ -52,4 +52,18 @@ class ImageStoreWriteTest {
         assertFalse(file.exists())
         assertFalse(File(blocker, "source.jpg.part").exists())
     }
+    @Test
+    fun `a second write replaces the first and leaves no part file behind`() {
+        val dir = File(context.cacheDir, "write-twice").apply { mkdirs() }
+        val file = File(dir, "cleaned.png")
+        val second = Colors.opaque(200, 100, 50)
+
+        store.encodePng(ArgbImage.filled(6, 4, Colors.opaque(10, 20, 30)), file)
+        store.encodePng(ArgbImage.filled(6, 4, second), file)
+
+        val back = store.decodeFile(file)
+        assertEquals(0f, Colors.distance(second, back.get(1, 1)), 0f)
+        val leftovers = dir.listFiles().orEmpty().filter { it.name.endsWith(".part") }
+        assertTrue("left behind $leftovers", leftovers.isEmpty())
+    }
 }
