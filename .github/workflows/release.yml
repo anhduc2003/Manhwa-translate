@@ -95,6 +95,8 @@ jobs:
               || { echo "::error::$APK has no v1 JAR signature, so installers that read META-INF/*.RSA (Vivo/Funtouch) reject it."; exit 1; }
             echo "$REPORT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" \
               || { echo "::error::$APK has no v2 signature."; exit 1; }
+            echo "$REPORT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" \
+              || { echo "::error::$APK has no v3 signature, which vivo/OriginOS installers require; they refuse an APK that is missing any scheme and report it as lacking a developer certificate."; exit 1; }
             unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
               || { echo "::error::META-INF/CERT.RSA is missing from $APK."; exit 1; }
             ACTUAL=$(echo "$REPORT" | grep -i "certificate SHA-256 digest" | head -1 | sed 's/.*digest: //' | tr -d ' ')

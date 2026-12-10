@@ -31,8 +31,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 78
-        versionName = "2.6.1"
+        versionCode = 79
+        versionName = "2.6.2"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -69,6 +69,7 @@ android {
                 keyAlias = System.getenv("MT_DEBUG_KEY_ALIAS") ?: "androiddebugkey"
                 keyPassword = System.getenv("MT_DEBUG_KEYSTORE_PASSWORD") ?: "android"
                 enableV1Signing = true
+                enableV3Signing = true
             }
         }
     }
