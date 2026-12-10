@@ -43,6 +43,7 @@ jobs:
               -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
           fi
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
+          echo "MT_DEBUG_KEY_ALIAS=manhwa" >> "$GITHUB_ENV"
           keytool -list -keystore .keystore/release.keystore -storepass android | tail -2
 
       # Debug and release APKs must share one certificate, or installing one over the other fails

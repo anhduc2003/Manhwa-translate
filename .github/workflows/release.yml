@@ -50,6 +50,7 @@ jobs:
               -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
           fi
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
+          echo "MT_DEBUG_KEY_ALIAS=manhwa" >> "$GITHUB_ENV"
 
       # The phone's installer matches the certificate byte for byte. A cache miss would generate a
       # different key, publish it silently, and leave every existing install unable to update
