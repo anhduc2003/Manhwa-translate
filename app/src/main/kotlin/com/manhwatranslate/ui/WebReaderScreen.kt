@@ -154,6 +154,11 @@ import java.text.NumberFormat
 import java.util.Locale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
+import com.manhwatranslate.R
 
 /**
  * A reader for manhwa sites: an always-visible address bar in the top bar, the page underneath,
@@ -456,29 +461,29 @@ fun WebReaderScreen(
             }
         },
         bottomBar = {
+            val accents = LocalAccents.current
             Column {
-                Box(
-                    Modifier
+                Surface(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(1.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(
-                                    com.manhwatranslate.ui.theme.LocalAccents.current.glowStart,
-                                    com.manhwatranslate.ui.theme.LocalAccents.current.glowEnd,
-                                ),
-                            ),
+                        .imePadding()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(
+                            listOf(accents.glowStart.copy(alpha = 0.5f), accents.glowEnd.copy(alpha = 0.4f)),
                         ),
-                )
-                Surface(color = MaterialTheme.colorScheme.surface) {
+                    ),
+                ) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .imePadding()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                     AnimatedVisibility(
                         visible = state.translating,
@@ -516,8 +521,13 @@ fun WebReaderScreen(
                             enabled = !state.translating,
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
+                                containerColor = Color.Transparent,
                                 contentColor = Color.White,
+                                disabledContainerColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.background(
+                                Brush.horizontalGradient(listOf(accents.accentStart, accents.accentPink)),
+                                CircleShape,
                             ),
                         ) {
                             AnimatedContent(
@@ -827,30 +837,72 @@ private fun parseScannedImages(raw: String?): List<PageImage> {
 }
 
 @Composable
-private fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier.padding(32.dp), contentAlignment = Alignment.Center) {
+internal fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
+    val accents = LocalAccents.current
+    Box(modifier.padding(horizontal = 28.dp, vertical = 20.dp), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconTile(icon = Icons.Outlined.Public, size = 64.dp)
-            Spacer(Modifier.height(2.dp))
-            Text("Chưa mở trang nào", style = MaterialTheme.typography.titleMedium)
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(300.dp)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    accents.glowEnd.copy(alpha = 0.30f),
+                                    accents.accentStart.copy(alpha = 0.14f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+                Image(
+                    painter = painterResource(R.drawable.reader_mascot),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .widthIn(max = 320.dp),
+                )
+            }
+            Text(
+                text = "Chưa mở trang nào",
+                style = MaterialTheme.typography.titleLarge,
+            )
             Text(
                 text = "Dán link chương truyện để đọc và dịch ảnh ngay trên trang.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(4.dp))
-            Button(onClick = onPaste, shape = CircleShape) {
-                Icon(
-                    Icons.Outlined.ContentPaste,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Dán link và mở")
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(listOf(accents.accentStart, accents.accentPink)),
+                        CircleShape,
+                    )
+                    .clickable(onClick = onPaste),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                        tint = Color.White,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Dán link và mở",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }

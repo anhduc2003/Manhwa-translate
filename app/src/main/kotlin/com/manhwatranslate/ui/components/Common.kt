@@ -63,8 +63,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -586,7 +588,7 @@ fun StepDot(index: Int, title: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Thanh điều hướng đáy 4 tab đồng bộ theo thiết kế mới. */
+/** Thanh điều hướng đáy 4 tab lơ lửng, viền neon và ô chọn tô gradient. */
 @Composable
 fun ManhwaBottomNavBar(
     selectedIndex: Int,
@@ -600,56 +602,52 @@ fun ManhwaBottomNavBar(
         Pair("Thư viện", Icons.Rounded.PhotoLibrary),
         Pair("Cài đặt", Icons.Rounded.Settings),
     )
-    Column(
+    val barShape = RoundedCornerShape(26.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        accents.navBarBg.copy(alpha = 0.94f),
-                        accents.navBarBg,
-                    ),
-                ),
-            )
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            accents.glowStart.copy(alpha = 0.9f),
-                            accents.glowEnd.copy(alpha = 0.9f),
-                            Color.Transparent,
-                        ),
-                    ),
-                ),
-        )
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 18.dp,
+                    shape = barShape,
+                    ambientColor = accents.accentStart.copy(alpha = 0.55f),
+                    spotColor = accents.accentEnd.copy(alpha = 0.45f),
+                )
+                .clip(barShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            accents.accentStart.copy(alpha = 0.62f).compositeOver(accents.navBarBg),
+                            accents.navBarBg,
+                        ),
+                    ),
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            accents.glowStart.copy(alpha = 0.55f),
+                            accents.glowEnd.copy(alpha = 0.45f),
+                            accents.glowStart.copy(alpha = 0.25f),
+                        ),
+                    ),
+                    shape = barShape,
+                )
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { index, (label, icon) ->
                 val selected = selectedIndex == index
-                val indicatorBg by animateColorAsState(
-                    targetValue = if (selected) accents.navIndicator else Color.Transparent,
-                    animationSpec = tween(Motion.Fast, easing = Motion.Standard),
-                    label = "navPill",
-                )
                 val itemTint by animateColorAsState(
-                    targetValue = if (selected) {
-                        MaterialTheme.colorScheme.onBackground
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = tween(Motion.Fast, easing = Motion.Standard),
                     label = "navTint",
                 )
@@ -663,20 +661,24 @@ fun ManhwaBottomNavBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(indicatorBg)
+                            .size(width = 46.dp, height = 32.dp)
                             .then(
                                 if (selected) {
-                                    Modifier.border(
-                                        1.dp,
-                                        Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)),
-                                        CircleShape,
-                                    )
+                                    Modifier
+                                        .shadow(
+                                            elevation = 10.dp,
+                                            shape = RoundedCornerShape(12.dp),
+                                            ambientColor = accents.glowEnd.copy(alpha = 0.7f),
+                                            spotColor = accents.glowEnd.copy(alpha = 0.7f),
+                                        )
+                                        .background(
+                                            Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)),
+                                            RoundedCornerShape(12.dp),
+                                        )
                                 } else {
                                     Modifier
                                 },
-                            )
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -686,7 +688,7 @@ fun ManhwaBottomNavBar(
                             modifier = Modifier.size(21.dp),
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = label,
                         fontSize = 11.sp,

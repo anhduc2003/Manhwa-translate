@@ -44,7 +44,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -81,6 +84,9 @@ data class HeroStyleConfig(
     val monochromeArt: Boolean = true,
     /** Chiếm tỷ lệ chiều ngang bên phải của thẻ (0.55f..0.75f). */
     val artWidthFraction: Float = 0.65f,
+    /** Cụm từ cuối của tiêu đề được tô gradient neon, như "một chạm" trong bản thiết kế. */
+    val titleHighlight: String = "một chạm",
+    val titleHighlightColors: List<Color> = listOf(Color(0xFFFFE8FB), Color(0xFFFF63E0)),
 )
 
 @Composable
@@ -193,10 +199,24 @@ fun CustomManhwaHeroCard(
                 .padding(horizontal = 22.dp, vertical = 22.dp),
         ) {
             Text(
-                text = title,
+                text = buildAnnotatedString {
+                    val highlightStart = title.indexOf(style.titleHighlight)
+                    if (highlightStart >= 0) {
+                        append(title.substring(0, highlightStart))
+                        withStyle(
+                            SpanStyle(
+                                brush = Brush.linearGradient(style.titleHighlightColors),
+                            ),
+                        ) {
+                            append(style.titleHighlight)
+                        }
+                    } else {
+                        append(title)
+                    }
+                },
                 color = style.titleColor,
-                fontSize = 29.sp,
-                lineHeight = 35.sp,
+                fontSize = 31.sp,
+                lineHeight = 37.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
             )

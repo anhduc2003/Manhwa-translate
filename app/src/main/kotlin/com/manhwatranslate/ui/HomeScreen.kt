@@ -78,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -284,6 +285,19 @@ internal fun HomeContent(
                 )
             }
 
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(accents.accentStart.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(360f, 0f),
+                            radius = 760f,
+                        ),
+                    ),
+            )
+
             ResponsiveContentFrame(maxWidth = 820.dp, modifier = Modifier.fillMaxSize()) {
                 AnimatedContent(
                     targetState = activeTab,
@@ -432,13 +446,14 @@ private fun HomeHeader(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer)
-                .border(
-                    width = 1.5.dp,
-                    brush = Brush.linearGradient(listOf(accents.glowStart, accents.glowEnd)),
+                .shadow(
+                    elevation = 10.dp,
                     shape = CircleShape,
+                    ambientColor = accents.accentPink.copy(alpha = 0.6f),
+                    spotColor = accents.accentPink.copy(alpha = 0.6f),
                 )
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)))
                 .clickable(onClick = onOpenWebReader),
             contentAlignment = Alignment.Center,
         ) {
@@ -446,7 +461,7 @@ private fun HomeHeader(
                 Icons.Rounded.AutoAwesome,
                 contentDescription = "Đọc web nhanh",
                 modifier = Modifier.size(19.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                tint = Color.White,
             )
         }
     }
@@ -512,38 +527,86 @@ internal fun EmptyLibrary(
     onPickImages: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val accents = LocalAccents.current
     GroupCard(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 30.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            IconTile(
-                icon = Icons.Outlined.PhotoLibrary,
-                size = 56.dp,
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "Chưa có lịch sử dịch nào",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Chọn ảnh truyện hoặc đọc trên web — các trang đã dịch sẽ lưu gọn tại đây.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(
-                onClick = onPickImages,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        Column {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Chọn ảnh đầu tiên")
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(108.dp)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(accents.glowStart.copy(alpha = 0.30f), Color.Transparent),
+                                ),
+                            ),
+                    )
+                    IconTile(
+                        icon = Icons.Outlined.PhotoLibrary,
+                        size = 56.dp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Chưa có lịch sử dịch nào",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Chọn ảnh truyện hoặc đọc trên web — các trang đã dịch sẽ lưu gọn tại đây.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(
+                    onClick = onPickImages,
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(
+                            listOf(accents.glowStart.copy(alpha = 0.9f), accents.glowEnd.copy(alpha = 0.7f)),
+                        ),
+                    ),
+                ) {
+                    Text("Chọn ảnh đầu tiên")
+                }
             }
+            EmptyLibraryDunes(accent = accents.glowStart, modifier = Modifier.fillMaxWidth().height(52.dp))
         }
+    }
+}
+
+/** Dải đồi tím mờ ở đáy thẻ trống, giữ đúng tinh thần bản thiết kế. */
+@Composable
+private fun EmptyLibraryDunes(accent: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val base = size.height
+        val far = accent.copy(alpha = 0.16f)
+        val near = accent.copy(alpha = 0.10f)
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, base * 0.65f)
+            cubicTo(size.width * 0.22f, base * 0.28f, size.width * 0.42f, base * 0.82f, size.width * 0.62f, base * 0.58f)
+            cubicTo(size.width * 0.78f, base * 0.40f, size.width * 0.90f, base * 0.60f, size.width, base * 0.42f)
+            lineTo(size.width, base)
+            lineTo(0f, base)
+            close()
+        }
+        drawPath(path, far)
+        val path2 = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, base * 0.88f)
+            cubicTo(size.width * 0.30f, base * 0.62f, size.width * 0.55f, base * 0.96f, size.width * 0.78f, base * 0.74f)
+            cubicTo(size.width * 0.88f, base * 0.64f, size.width * 0.96f, base * 0.78f, size.width, base * 0.70f)
+            lineTo(size.width, base)
+            lineTo(0f, base)
+            close()
+        }
+        drawPath(path2, near)
     }
 }
 
