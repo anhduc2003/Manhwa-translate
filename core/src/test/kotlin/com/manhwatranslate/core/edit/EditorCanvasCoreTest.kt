@@ -34,9 +34,9 @@ import org.junit.jupiter.api.Test
 class EditorCanvasCoreTest {
 
     @Test
-    fun `registry exposes exactly 150 unique numbered editor tools across 10 categories`() {
-        assertEquals(150, EditorTool.entries.size)
-        assertEquals((1..150).toList(), EditorTool.entries.map { it.number })
+    fun `registry exposes exactly 160 unique numbered editor tools across 10 categories`() {
+        assertEquals(160, EditorTool.entries.size)
+        assertEquals((1..160).toList(), EditorTool.entries.map { it.number })
         assertEquals(10, ToolCategory.entries.size)
         assertTrue(EditorTool.entries.all { it.title.isNotBlank() && it.shortLabel.isNotBlank() && it.description.isNotBlank() })
     }

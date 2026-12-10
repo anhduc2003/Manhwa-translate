@@ -36,7 +36,13 @@ data class AiPageSnapshot(
     val comicStyle: ComicTranslationStyle,
     val targetLanguageLabel: String,
     val regions: List<AiRegionSnapshot>,
-)
+    /** Every block the reader has marquee-selected; commands without a target act on all of them. */
+    val selectedRegionIds: List<Int> = emptyList(),
+) {
+    /** The marquee when it has more than the tapped block, else just that block. */
+    val effectiveSelectionIds: List<Int>
+        get() = if (selectedRegionIds.isNotEmpty()) selectedRegionIds else listOfNotNull(selectedRegionId)
+}
 
 enum class ImageFxKind {
     BRIGHTNESS_UP,
@@ -198,18 +204,18 @@ Ex: {"thinking":"Khung 1 hơi chật","reply":"Đã nới khung 1","actions":[{"
             """
 CHẾ ĐỘ SUY LUẬN SÂU & TỰ KIỂM CHỨNG:
 1. Đọc kỹ báo cáo [KIỂM TRA TRANG] và từng khung (id, box, [LOCK]/[HIDDEN], gốc/dịch).
-2. Suy luận từng bước: xác định mục tiêu, phát hiện vấn đề (tràn chữ, lệch khung, sót dịch, sai xưng hô, dấu câu, khóa khung) và chọn chuỗi công cụ tối ưu nhất trong 150 công cụ.
+2. Suy luận từng bước: xác định mục tiêu, phát hiện vấn đề (tràn chữ, lệch khung, sót dịch, sai xưng hô, dấu câu, khóa khung) và chọn chuỗi công cụ tối ưu nhất trong ${EditorTool.entries.size} công cụ.
 3. Điền rõ lý do & đánh giá vào `"thinking"` (hoặc `<think>...</think>`), giải thích cụ thể từng thay đổi trong `"reply"`, tuyệt đối không trả lời qua loa.
 """
         } else ""
         return """
-Bạn là Trợ lý AI Biên tập Manhwa quản lý 150 công cụ Canvas (#1..#150).
+Bạn là Trợ lý AI Biên tập Manhwa quản lý ${EditorTool.entries.size} công cụ Canvas (#1..#${EditorTool.entries.size}).
 $deepGuide
 Trả về JSON hợp lệ theo mẫu (nếu chỉ trò chuyện/hỏi đáp thì đặt `"actions":[]`):
 {"thinking":"Phân tích từng bước & kiểm tra chéo","reply":"Trả lời đầy đủ, rõ ràng bằng tiếng Việt","actions":[...]}
 
 Các action hỗ trợ:
-- {"type":"run_tool","tool":51 hoặc "ENUM","regions":[0] hoặc "all"} (bỏ qua regions = khung đang chọn)
+- {"type":"run_tool","tool":51 hoặc "ENUM","regions":[0] hoặc "all"} (bỏ qua regions = toàn bộ khung đang chọn, kể cả vùng khoanh nhiều khung)
 - {"type":"set_text","regionId":0,"text":"Lời thoại mới"}
 - {"type":"set_style","regions":[0] hoặc "all","fontFamily":"SANS|SERIF|CONDENSED|MONOSPACE","weight":"THIN|REGULAR|MEDIUM|BOLD|BLACK","italic":false,"fontSizePx":26,"autoFitSize":false,"lineSpacing":1.15,"rotationDeg":0,"alignment":"LEFT|CENTER|RIGHT","textColor":"#101010","strokeColor":"#FFFFFF","strokeWidthFactor":0.1,"shadowEnabled":true,"opacity":1.0,"plateBg":"#FFFFFF","clearPlateBg":false,"plateShape":"ROUNDED|RECTANGLE|OVAL","autoContrast":true,"hidden":false,"locked":false}
 - {"type":"move_resize","regionId":0,"dx":0,"dy":0,"expandPx":8}
@@ -223,8 +229,17 @@ Các action hỗ trợ:
 - {"type":"apply_pronouns","pairs":[["tôi","ta"],["cậu","ngươi"]],"wholePage":true}
 - {"type":"zoom","action":"IN|OUT|100|200|SELECTED|FIT"} / {"type":"history","redo":false,"steps":1}
 
-150 công cụ: $toolIndex
+${EditorTool.entries.size} công cụ: $toolIndex
 """.trim()
+    }
+
+    private fun selectionSummary(snapshot: AiPageSnapshot): String {
+        val ids = snapshot.effectiveSelectionIds
+        return when (ids.size) {
+            0 -> "Chọn: chưa"
+            1 -> "Chọn: id=${ids.first()} (#${ids.first() + 1})"
+            else -> "Chọn: ${ids.size} khung (ids=${ids.joinToString(",")}) — lệnh không nêu vùng sẽ áp cho cả vùng chọn"
+        }
     }
 
     fun userPrompt(
@@ -238,7 +253,7 @@ Các action hỗ trợ:
         val sb = StringBuilder()
         sb.appendLine(
             "Trang ${snapshot.pageWidth}x${snapshot.pageHeight} | " +
-                "Chọn: ${snapshot.selectedRegionId?.let { "id=$it (#${it + 1})" } ?: "chưa"} | " +
+                selectionSummary(snapshot) + " | " +
                 "Tổng: ${snapshot.regions.size} khung",
         )
         if (includeDiagnostics && snapshot.regions.isNotEmpty()) {
@@ -618,7 +633,7 @@ object AiAssistantPlanParser {
 
     private fun resolveTargetRegions(element: JsonElement?, snapshot: AiPageSnapshot): List<Int>? {
         when (element) {
-            null -> return null
+            null -> return snapshot.effectiveSelectionIds.takeIf { it.isNotEmpty() }
             is JsonArray -> {
                 val ids = element.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
                     .filter { id -> snapshot.regions.any { it.id == id } }
@@ -633,7 +648,7 @@ object AiAssistantPlanParser {
                     "locked", "khóa" -> snapshot.regions.filter { it.locked }.map { it.id }
                     "unlocked" -> snapshot.regions.filterNot { it.locked }.map { it.id }
                     "sfx" -> snapshot.regions.filter { it.isSfx }.map { it.id }
-                    "selected", "hiện tại" -> snapshot.selectedRegionId?.let(::listOf)
+                    "selected", "chọn", "vùng chọn", "hiện tại" -> snapshot.effectiveSelectionIds.takeIf { it.isNotEmpty() }
                     else -> txt.toIntOrNull()?.let { num ->
                         val match = if (snapshot.regions.any { it.id == num }) num else num - 1
                         if (snapshot.regions.any { it.id == match }) listOf(match) else null
@@ -686,7 +701,7 @@ object AiAssistantPlanParser {
 
 /**
  * Deterministic instant on-device Vietnamese/English NLU command engine (< 5 ms on CPU).
- * Executes single or compound 150-tool instructions offline without waiting for network or large LLMs.
+ * Executes single or compound 160-tool instructions offline without waiting for network or large LLMs.
  */
 object OfflineRuleAiPlanner {
 
@@ -707,7 +722,7 @@ object OfflineRuleAiPlanner {
                 append("Chào bạn! Tôi đã phân tích nhanh trang này: ${snapshot.regions.size} khung chữ ($sel")
                 append(" ${diag.translatedCount} khung đã có bản dịch")
                 if (diag.totalDefectCount > 0) append(", phát hiện ${diag.totalDefectCount} điểm có thể tối ưu")
-                append("). Bạn có thể ra lệnh \"kiểm tra và tự sửa hết lỗi\" hoặc bất kỳ thao tác nào trong 150 công cụ!")
+                append("). Bạn có thể ra lệnh \"kiểm tra và tự sửa hết lỗi\" hoặc bất kỳ thao tác nào trong ${EditorTool.entries.size} công cụ!")
             }
             return AiAssistantPlan(
                 reply = reply,
@@ -1033,6 +1048,16 @@ object OfflineRuleAiPlanner {
         } else if (lower.contains("khóa")) {
             actions += AiCommandAction.RunTool(EditorTool.LOCK_REGION, targetRegions)
             notes += "Khóa/Mở khóa khung"
+        }
+        if (lower.contains("chọn tất cả") || lower.contains("chọn hết") || lower.contains("bôi đen tất cả")) {
+            actions += AiCommandAction.RunTool(EditorTool.SELECT_ALL_REGIONS)
+            notes += "Chọn tất cả khung trên trang"
+        }
+        if (lower.contains("vẽ lại nét") || lower.contains("nối nét") || lower.contains("khôi phục nét") ||
+            lower.contains("hồi sinh nét") || lower.contains("nét bị xoá")
+        ) {
+            actions += AiCommandAction.RunTool(EditorTool.AUTO_REDRAW_STROKES, targetRegions)
+            notes += "Vẽ lại nét bị xoá khỏi vùng chọn"
         }
         if (lower.contains("hiện tất cả") || lower.contains("hiện hết")) {
             actions += AiCommandAction.RunTool(EditorTool.SHOW_ALL_REGIONS)

@@ -6,6 +6,7 @@ import com.manhwatranslate.core.edit.CanvasRetouch
 import com.manhwatranslate.core.edit.EditorTool
 import com.manhwatranslate.core.edit.ImageFxKind
 import com.manhwatranslate.core.edit.ImagePatch
+import com.manhwatranslate.core.edit.InkRedraw
 import com.manhwatranslate.core.edit.PointF2
 import com.manhwatranslate.core.edit.RetouchShapeKind
 import com.manhwatranslate.core.edit.TextEditOperations
@@ -53,6 +54,7 @@ object AiCanvasExecutor {
     fun executeBatch(
         page: SavedPage,
         selectedRegionId: Int?,
+        selectedRegionIds: List<Int> = emptyList(),
         cleaned: ArgbImage?,
         source: ArgbImage?,
         initialCleanedBackup: ArgbImage?,
@@ -99,6 +101,9 @@ object AiCanvasExecutor {
         fun resolveTargets(explicit: List<Int>?, defaultAllIfNoSelection: Boolean = false): List<Int> {
             if (explicit != null && explicit.isNotEmpty()) {
                 return explicit.filter { id -> regions.any { it.id == id } }
+            }
+            if (selectedRegionIds.isNotEmpty()) {
+                return selectedRegionIds.filter { id -> regions.any { it.id == id } }
             }
             if (currentSelectedId != null && regions.any { it.id == currentSelectedId }) {
                 return listOf(currentSelectedId!!)
@@ -643,6 +648,32 @@ object AiCanvasExecutor {
 
                 EditorTool.COMPARE_ORIGINAL_TOGGLE,
                 EditorTool.PEEK_CLEANED_ONLY,
+                EditorTool.AUTO_REDRAW_STROKES -> {
+                    val img = cleaned
+                    val src = source
+                    if (img != null && src != null) {
+                        ensurePixelSnapshot()
+                        val area = ids
+                            .mapNotNull { id -> regions.firstOrNull { it.id == id }?.box }
+                            .reduceOrNull { a, b -> a.union(b) }
+                        val patch = InkRedraw.redrawErasedStrokes(img, src, area)
+                        expandDirty(patch?.rect)
+                        appliedLabels += if (patch != null) "✓ Vẽ lại nét bị xoá" else "• Không thấy nét nào bị xoá"
+                    }
+                }
+
+                EditorTool.SELECT_ALL_REGIONS,
+                EditorTool.MARQUEE_ADDITIVE,
+                EditorTool.CROP_TRANSFORM,
+                EditorTool.ROTATE_CROP_LEFT,
+                EditorTool.ROTATE_CROP_RIGHT,
+                EditorTool.FLIP_CROP_HORIZONTAL,
+                EditorTool.FLIP_CROP_VERTICAL,
+                EditorTool.RESTORE_BRUSH_IN_SELECTION,
+                EditorTool.CROP_REGION_FRAME -> {
+                    appliedLabels += "• #${tool.number} ${tool.shortLabel} cần thao tác tay trực tiếp trên ảnh"
+                }
+
                 EditorTool.LOCK_PAN_SINGLE_FINGER,
                 EditorTool.ADD_TRANSLATION_NOTE,
                 EditorTool.EXPORT_CLEAN_NO_TEXT,

@@ -55,7 +55,13 @@ import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Contrast
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.RotateLeft
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.CropSquare
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -331,6 +337,16 @@ fun EditorTool.icon(): ImageVector = when (this) {
     EditorTool.SHARE_PAGE -> Icons.Outlined.Share
     EditorTool.PREV_PAGE -> Icons.Outlined.ChevronLeft
     EditorTool.NEXT_PAGE -> Icons.Outlined.ChevronRight
+    EditorTool.CROP_TRANSFORM -> Icons.Outlined.CropFree
+    EditorTool.SELECT_ALL_REGIONS -> Icons.Outlined.SelectAll
+    EditorTool.MARQUEE_ADDITIVE -> Icons.Outlined.LibraryAdd
+    EditorTool.ROTATE_CROP_LEFT -> Icons.Outlined.RotateLeft
+    EditorTool.ROTATE_CROP_RIGHT -> Icons.Outlined.RotateRight
+    EditorTool.FLIP_CROP_HORIZONTAL -> Icons.Outlined.Flip
+    EditorTool.FLIP_CROP_VERTICAL -> Icons.Outlined.SwapVert
+    EditorTool.AUTO_REDRAW_STROKES -> Icons.Outlined.Healing
+    EditorTool.RESTORE_BRUSH_IN_SELECTION -> Icons.Outlined.Restore
+    EditorTool.CROP_REGION_FRAME -> Icons.Outlined.Crop
 }
 
 @Composable
@@ -497,6 +513,15 @@ internal fun ToolControlContent(
     onCancelMerge: () -> Unit,
     onClearCloneAnchor: () -> Unit,
     onDoneInteractiveMode: () -> Unit,
+    onCropRotation: (Float) -> Unit,
+    onCropRotateBy: (Float) -> Unit,
+    onCropFlip: (Boolean) -> Unit,
+    onCropSource: (Boolean) -> Unit,
+    onCropApply: () -> Unit,
+    onCropCancel: () -> Unit,
+    onSelectAllRegions: () -> Unit,
+    onToggleAdditive: () -> Unit,
+    onAutoRedraw: () -> Unit,
 ) {
     val accents = LocalAccents.current
     val region = state.selectedRegion
@@ -536,6 +561,164 @@ internal fun ToolControlContent(
         }
 
         when (state.activeTool) {
+            EditorTool.SELECT_MOVE -> {
+                val selectedCount = state.selectedRegionIds.size
+                Text(
+                    text = "Kéo trên vùng trống để khoanh nhiều khung như kéo chuột; kéo bên trong vùng " +
+                        "đang chọn để dời cả nhóm cùng lúc. Chạm một khung để chọn riêng.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedCount > 1,
+                        onClick = onSelectAllRegions,
+                        label = { Text("Chọn tất cả (${page.regions.size})") },
+                    )
+                    FilterChip(
+                        selected = state.multiSelectAdditive,
+                        onClick = onToggleAdditive,
+                        label = { Text(if (state.multiSelectAdditive) "Cộng dồn: bật" else "Cộng dồn vùng") },
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onDoneInteractiveMode,
+                        label = { Text(if (selectedCount > 1) "Đang chọn $selectedCount khung" else "Xong") },
+                    )
+                }
+            }
+
+            EditorTool.CROP_REGION_FRAME -> {
+                if (region == null) {
+                    PromptSelectRegion()
+                } else {
+                    Text(
+                        text = "Khung #${region.id + 1} hiện ${region.box.width}×${region.box.height}px. " +
+                            "Kéo một khung trên ảnh theo hướng bất kỳ để cắt lại — khung chữ khớp đúng vùng chữ gốc.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onDoneInteractiveMode() }) { Text("Xong") }
+                    }
+                }
+            }
+
+            EditorTool.CROP_TRANSFORM -> {
+                val session = state.cropTransform
+                if (session == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Kéo khoanh một vùng ảnh theo hướng bất kỳ — vùng đó được cắt ra để xoay, lật tự do.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onDoneInteractiveMode) { Text("Xong") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = state.cropUseSource,
+                            onClick = { onCropSource(true) },
+                            label = { Text("Ảnh gốc (có chữ gốc)") },
+                        )
+                        FilterChip(
+                            selected = !state.cropUseSource,
+                            onClick = { onCropSource(false) },
+                            label = { Text("Nền đã tẩy chữ") },
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Vùng cắt ${session.patchWidth}×${session.patchHeight}px · đang ở " +
+                            "(${session.centerX}, ${session.centerY}) — kéo trên ảnh để dời vùng.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    SliderControlRow(
+                        label = { v -> "Góc xoay: ${v.roundToInt()}°" },
+                        value = session.rotationDegrees,
+                        range = -180f..180f,
+                        onValueChange = onCropRotation,
+                        onReset = { onCropRotation(0f) },
+                        resetLabel = "Về 0°",
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(onClick = { onCropRotateBy(-90f) }) { Text("↺ 90°") }
+                        OutlinedButton(onClick = { onCropRotateBy(90f) }) { Text("↻ 90°") }
+                        FilterChip(
+                            selected = session.flipHorizontal,
+                            onClick = { onCropFlip(true) },
+                            label = { Text("Lật ngang") },
+                        )
+                        FilterChip(
+                            selected = session.flipVertical,
+                            onClick = { onCropFlip(false) },
+                            label = { Text("Lật dọc") },
+                        )
+                        FilterChip(
+                            selected = session.fromSource,
+                            onClick = { onCropSource(!session.fromSource) },
+                            label = { Text(if (session.fromSource) "Ảnh gốc" else "Nền sạch") },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onCropApply) { Text("Áp dụng vào trang") }
+                        OutlinedButton(onClick = onCropCancel) { Text("Huỷ vùng cắt") }
+                    }
+                }
+            }
+
+            EditorTool.SELECT_ALL_REGIONS -> {
+                Text(
+                    text = "Chọn toàn bộ ${page.regions.size} khung trên trang để dời, xoá, đổi style " +
+                        "hoặc nhờ AI xử lý cùng lúc.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onSelectAllRegions) { Text("Chọn tất cả khung") }
+                    OutlinedButton(onClick = onDoneInteractiveMode) { Text("Xong") }
+                }
+            }
+
+            EditorTool.MARQUEE_ADDITIVE -> {
+                Text(
+                    text = "Bật để mỗi lần khoanh hoặc chạm là cộng thêm vào vùng đang chọn, " +
+                        "tắt để lần khoanh mới thay thế vùng cũ.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilterChip(
+                    selected = state.multiSelectAdditive,
+                    onClick = onToggleAdditive,
+                    label = { Text(if (state.multiSelectAdditive) "Đang cộng dồn" else "Đang thay thế") },
+                )
+            }
+
+            EditorTool.AUTO_REDRAW_STROKES -> {
+                Text(
+                    text = "Nối lại nét vẽ bị mất khi tẩy chữ. Áp dụng cho vùng đang khoanh; nếu chưa " +
+                        "chọn gì thì chạy cả trang.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = onAutoRedraw) { Text("Vẽ lại nét ngay") }
+                    OutlinedButton(onClick = onDoneInteractiveMode) { Text("Xong") }
+                }
+            }
+
             EditorTool.RESIZE_BOX -> {
                 if (region == null) {
                     PromptSelectRegion()
@@ -764,17 +947,17 @@ internal fun ToolControlContent(
 
             EditorTool.ROTATE_REGION -> {
                 if (region == null) PromptSelectRegion() else {
-                    val angle = region.rotationDegrees.coerceIn(-45f, 45f)
+                    val angle = region.rotationDegrees.coerceIn(-180f, 180f)
                     SliderControlRow(
-                        label = { v -> "Góc xoay: ${v.roundToInt()}°" },
+                        label = { v -> "Góc xoay tự do: ${v.roundToInt()}°" },
                         value = angle,
-                        range = -45f..45f,
+                        range = -180f..180f,
                         onValueChange = { onSetRotation(it) },
                         onReset = { onSetRotation(0f) },
                         resetLabel = "Về 0°",
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(-20f, -10f, 0f, 10f, 20f).forEach { preset ->
+                        listOf(-180f, -90f, -45f, -20f, -10f, 0f, 10f, 20f, 45f, 90f, 180f).forEach { preset ->
                             FilterChip(
                                 selected = kotlin.math.abs(angle - preset) < 0.8f,
                                 onClick = { onSetRotation(preset) },
@@ -1019,6 +1202,7 @@ internal fun ToolControlContent(
 
             EditorTool.BRUSH_PAINT,
             EditorTool.RESTORE_ORIGINAL_BRUSH,
+            EditorTool.RESTORE_BRUSH_IN_SELECTION,
             EditorTool.CLONE_STAMP,
             EditorTool.SMART_INPAINT_BRUSH,
             EditorTool.BLUR_BRUSH,
@@ -1044,6 +1228,8 @@ internal fun ToolControlContent(
                             EditorTool.CLONE_STAMP ->
                                 if (state.cloneAnchor == null) "Bước 1: Chạm điểm mẫu trên ảnh"
                                 else "Bước 2: Kéo tô để nhân bản vùng mẫu"
+                            EditorTool.RESTORE_BRUSH_IN_SELECTION ->
+                                "Quét trong vùng đang chọn để lấy lại nét gốc bị xoá sai — chỉ vẽ trong vùng khoanh"
                             else -> state.activeTool.description
                         },
                         style = MaterialTheme.typography.bodySmall,

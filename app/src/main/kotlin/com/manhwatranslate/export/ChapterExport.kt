@@ -160,7 +160,7 @@ data class ChapterExportOptions(
     val includeMetadata: Boolean = true,
     val includeReadme: Boolean = true,
     val folder: String = "",
-    /** Saves every page as a canvas project so it can be reopened in the 150-tool editor. */
+    /** Saves every page as a canvas project so it can be reopened in the 160-tool editor. */
     val saveProject: Boolean = true,
     val openInEditor: Boolean = false,
 )
@@ -386,7 +386,7 @@ class ChapterZipExporter(
         append("Các trang nằm trong thư mục ").append(if (options.folder.isBlank()) "gốc" else options.folder)
             .append(".\n")
         if (options.saveProject || options.openInEditor) {
-            append("Ứng dụng Manhwa Translate cũng lưu các trang thành dự án canvas để chỉnh bằng bộ 150 công cụ + AI; ")
+            append("Ứng dụng Manhwa Translate cũng lưu các trang thành dự án canvas để chỉnh bằng bộ 160 công cụ + AI; ")
             append("nếu lưu dự án thất bại, thông báo trong ứng dụng sẽ ghi rõ.\n")
         } else {
             append("Bật tùy chọn lưu dự án khi xuất để có thể chỉnh lại từng trang trong ứng dụng.\n")

@@ -19,7 +19,10 @@ import com.manhwatranslate.core.edit.EditorHistory
 import com.manhwatranslate.core.edit.EditorStep
 import com.manhwatranslate.core.edit.EditorTool
 import com.manhwatranslate.core.edit.ImagePatch
+import com.manhwatranslate.core.edit.InkRedraw
+import com.manhwatranslate.core.edit.PatchTransform
 import com.manhwatranslate.core.edit.PointF2
+import com.manhwatranslate.core.edit.SelectionMarquee
 import com.manhwatranslate.core.edit.TextEditOperations
 import com.manhwatranslate.core.edit.ToolCategory
 import com.manhwatranslate.core.geometry.RectI
@@ -88,6 +91,23 @@ data class AiChatMessageUi(
     val isError: Boolean = false,
 )
 
+/**
+ * The floating crop a reader is turning and mirroring. [preview] is the bytes the canvas draws,
+ * [frame] is where it was cut from, and [centerX]/[centerY] is where it will be stamped.
+ */
+data class CropTransformUi(
+    val frame: RectI,
+    val patchWidth: Int,
+    val patchHeight: Int,
+    val preview: ImageBitmap,
+    val centerX: Int,
+    val centerY: Int,
+    val rotationDegrees: Float = 0f,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val fromSource: Boolean = true,
+)
+
 data class EditorUiState(
     val loading: Boolean = true,
     val page: SavedPage? = null,
@@ -103,6 +123,13 @@ data class EditorUiState(
     val lockSingleFingerPan: Boolean = false,
     val dockCollapsed: Boolean = false,
     val selectedRegionId: Int? = null,
+    /** Every block the reader has selected; a marquee can catch several and they act as one. */
+    val selectedRegionIds: Set<Int> = emptySet(),
+    /** When on, each marquee drag or tap adds to the selection instead of replacing it. */
+    val multiSelectAdditive: Boolean = false,
+    val cropTransform: CropTransformUi? = null,
+    /** Cut the floating crop from the original page (lettering included) rather than the clean plate. */
+    val cropUseSource: Boolean = true,
     val editingText: String = "",
     val editingNote: String = "",
     val busy: Boolean = false,
@@ -159,6 +186,13 @@ data class EditorUiState(
     val selectedRegion: TextRegion?
         get() = page?.regions?.firstOrNull { it.id == selectedRegionId }
 
+    /** Every selected block, in page order. */
+    val selectedRegions: List<TextRegion>
+        get() = page?.regions?.filter { it.id in selectedRegionIds }.orEmpty()
+
+    val selectionBounds: RectI?
+        get() = page?.let { SelectionMarquee.boundsOf(it.regions, selectedRegionIds) }
+
     val selectedOverride: RegionStyleOverride
         get() = selectedRegion?.styleOverride ?: RegionStyleOverride.Empty
 }
@@ -191,6 +225,7 @@ class EditorViewModel(
     private var savedCleanedRevision = 0
     private val history = EditorHistory(maxSteps = 40)
     private var copiedStyle: RegionStyleOverride? = null
+    private var cropPatch: ArgbImage? = null
     private var zoomNonce = 0
     private var aiMsgSeq = 0L
     private var aiChatJob: Job? = null
@@ -230,7 +265,8 @@ class EditorViewModel(
 
     private fun load() {
         viewModelScope.launch {
-            _state.value = _state.value.copy(loading = true)
+            cropPatch = null
+            _state.value = _state.value.copy(loading = true, cropTransform = null)
             settings = container.settingsRepository.current()
             val page = withContext(Dispatchers.IO) { container.projectStore.load(pageId) }
             if (page == null) {
@@ -312,7 +348,7 @@ class EditorViewModel(
         bitmap.asImageBitmap()
     }
 
-    // ---- Tool & Viewport Dispatch (#1 .. #150) ----
+    // ---- Tool & Viewport Dispatch (#1 .. #159) ----
 
     fun selectCategory(category: ToolCategory) {
         _state.value = _state.value.copy(activeCategory = category, dockCollapsed = false)
@@ -332,6 +368,31 @@ class EditorViewModel(
             _state.value = _state.value.copy(showAllToolsSheet = false)
             redo()
             return
+        }
+        // Turning and mirroring act on the floating crop, so the crop panel stays open after them.
+        if (tool == EditorTool.ROTATE_CROP_LEFT || tool == EditorTool.ROTATE_CROP_RIGHT ||
+            tool == EditorTool.FLIP_CROP_HORIZONTAL || tool == EditorTool.FLIP_CROP_VERTICAL
+        ) {
+            when (tool) {
+                EditorTool.ROTATE_CROP_LEFT -> rotateCropBy(-90f)
+                EditorTool.ROTATE_CROP_RIGHT -> rotateCropBy(90f)
+                EditorTool.FLIP_CROP_HORIZONTAL -> flipCrop(horizontal = true)
+                EditorTool.FLIP_CROP_VERTICAL -> flipCrop(horizontal = false)
+                else -> Unit
+            }
+            _state.value = _state.value.copy(
+                showAllToolsSheet = false,
+                activeCategory = ToolCategory.REGION,
+                activeTool = EditorTool.CROP_TRANSFORM,
+                dockCollapsed = false,
+            )
+            return
+        }
+
+        if (_state.value.cropTransform != null && tool != EditorTool.CROP_TRANSFORM) {
+            // Leaving the crop studio drops the floating patch instead of stranding it without controls.
+            cropPatch = null
+            _state.value = _state.value.copy(cropTransform = null)
         }
 
         val cur = _state.value
@@ -482,6 +543,24 @@ class EditorViewModel(
             EditorTool.PREV_PAGE -> navigateRelativePage(-1)
             EditorTool.NEXT_PAGE -> navigateRelativePage(1)
 
+            // Marquee, free crop & erase repair (#151..#159)
+            EditorTool.SELECT_ALL_REGIONS -> selectAllRegions()
+            EditorTool.MARQUEE_ADDITIVE -> setMultiSelectAdditive(!_state.value.multiSelectAdditive)
+            EditorTool.CROP_TRANSFORM -> _state.value = _state.value.copy(
+                message = "Kéo khoanh một vùng trên ảnh — hướng nào cũng được — rồi xoay, lật tuỳ ý",
+            )
+            EditorTool.AUTO_REDRAW_STROKES -> autoRedrawStrokes()
+            EditorTool.CROP_REGION_FRAME -> _state.value = _state.value.copy(
+                message = "Kéo một khung bất kỳ trên ảnh để đặt lại khung chữ đang chọn",
+            )
+            EditorTool.RESTORE_BRUSH_IN_SELECTION -> {
+                if (_state.value.selectionBounds == null) {
+                    _state.value = _state.value.copy(
+                        message = "Hãy chạm chọn khung hoặc khoanh vùng trước, rồi quét để khôi phục",
+                    )
+                }
+            }
+
             // Interactive / Panel tools
             else -> {
                 if (tool == EditorTool.CLONE_STAMP && _state.value.cloneAnchor == null) {
@@ -610,16 +689,83 @@ class EditorViewModel(
         }?.also { source = it }
     }
 
-    fun selectRegion(regionId: Int?) {
+    fun selectRegion(regionId: Int?) = selectRegions(setOfNotNull(regionId))
+
+    /**
+     * Replaces (or, when [additive], extends) the selection. A marquee catches several blocks at
+     * once, and every group tool then works on the whole set.
+     */
+    fun selectRegions(ids: Set<Int>, additive: Boolean = false, preferredPrimary: Int? = null) {
         val page = _state.value.page ?: return
+        val valid = ids.filterTo(LinkedHashSet()) { id -> page.regions.any { it.id == id } }
         val mergeSourceId = _state.value.pendingMergeSourceId
-        if (mergeSourceId != null && regionId != null && regionId != mergeSourceId) {
-            mergeRegions(mergeSourceId, regionId)
+        if (mergeSourceId != null && valid.size == 1 && valid.first() != mergeSourceId) {
+            mergeRegions(mergeSourceId, valid.first())
             return
         }
-        val translation = page.translations.firstOrNull { it.regionId == regionId }
+        val next = if (additive) _state.value.selectedRegionIds + valid else valid
+        applySelection(page, next, preferredPrimary)
+    }
+
+    /** Adds or removes one block, which is how a tap behaves while additive selection is on. */
+    fun toggleRegionSelection(regionId: Int) {
+        val current = _state.value.selectedRegionIds
+        selectRegions(
+            ids = if (regionId in current) current - regionId else current + regionId,
+            preferredPrimary = regionId,
+        )
+    }
+
+    fun selectAllRegions() {
+        val page = _state.value.page ?: return
+        if (page.regions.isEmpty()) {
+            _state.value = _state.value.copy(message = "Trang hiện chưa có khung chữ nào")
+            return
+        }
+        selectRegions(page.regions.map { it.id }.toSet())
+        _state.value = _state.value.copy(message = "Đã chọn ${page.regions.size} khung — kéo nhóm, xoá hay nhờ AI xử lý cùng lúc")
+    }
+
+    fun clearRegionSelection() {
+        val page = _state.value.page ?: return
+        applySelection(page, emptySet())
+    }
+
+    fun setMultiSelectAdditive(enabled: Boolean) {
         _state.value = _state.value.copy(
-            selectedRegionId = regionId,
+            multiSelectAdditive = enabled,
+            message = if (enabled) {
+                "Khoanh cộng dồn: mỗi lần kéo hoặc chạm sẽ thêm vào vùng đang chọn"
+            } else {
+                "Khoanh thay thế: mỗi lần kéo hoặc chạm sẽ chọn lại từ đầu"
+            },
+        )
+    }
+
+    /** Commits a rubber-band drag: every block the box touches joins the selection. */
+    fun selectRegionsInRect(rect: RectI) {
+        val page = _state.value.page ?: return
+        val caught = SelectionMarquee.regionsTouched(page.regions, rect)
+        if (caught.isEmpty() && !_state.value.multiSelectAdditive) {
+            clearRegionSelection()
+            return
+        }
+        selectRegions(caught, additive = _state.value.multiSelectAdditive)
+    }
+
+    private fun applySelection(page: SavedPage, ids: Set<Int>, preferredPrimary: Int? = null) {
+        val active = _state.value
+        val ordered = page.regions.filter { it.id in ids }.map { it.id }
+        val nextIds = ordered.toSet()
+        val primary = when {
+            preferredPrimary != null && preferredPrimary in nextIds -> preferredPrimary
+            active.selectedRegionId != null && active.selectedRegionId in nextIds -> active.selectedRegionId
+            else -> ordered.firstOrNull()
+        }
+        val translation = page.translations.firstOrNull { it.regionId == primary }
+        _state.value = active.copy(
+            selectedRegionId = primary,
+            selectedRegionIds = nextIds,
             editingText = translation?.translatedText.orEmpty(),
             editingNote = translation?.note.orEmpty(),
             pendingMergeSourceId = null,
@@ -737,18 +883,26 @@ class EditorViewModel(
 
     private fun transformSelectedText(transform: (String) -> String) {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             notifySelectRegionFirst()
             return
         }
-        val regionId = region.id
-        if (isSelectedLocked(page, regionId)) return
-        val currentText = _state.value.editingText.ifBlank {
-            page.translations.firstOrNull { it.regionId == regionId }?.translatedText.orEmpty()
-        }.ifBlank { region.text }
-        val nextText = transform(currentText)
-        val updated = upsertTranslation(page, regionId, nextText)
-        _state.value = _state.value.copy(editingText = nextText)
+        val targets = page.regions.filter { it.id in ids && it.styleOverride?.locked != true }
+        if (targets.isEmpty()) return
+        val primaryId = _state.value.selectedRegionId
+        var updated = page.translations
+        var primaryText: String? = null
+        targets.forEach { region ->
+            val editing = if (region.id == primaryId) _state.value.editingText else ""
+            val current = editing.ifBlank {
+                updated.firstOrNull { it.regionId == region.id }?.translatedText.orEmpty()
+            }.ifBlank { region.text }
+            val next = transform(current)
+            updated = upsertTranslation(updated, region, next)
+            if (region.id == primaryId) primaryText = next
+        }
+        _state.value = _state.value.copy(editingText = primaryText ?: _state.value.editingText)
         commitPageChange(page, page.copy(translations = updated, edited = true), label = "Đang cập nhật chữ")
     }
 
@@ -848,23 +1002,25 @@ class EditorViewModel(
 
     fun retranslateSelected() {
         val page = _state.value.page ?: return
-        val regionId = _state.value.selectedRegionId ?: run {
-            notifySelectRegionFirst()
-            return
+        val ids = activeSelectionIds()
+        val targets = page.regions.filter { region ->
+            region.id in ids && region.styleOverride?.locked != true && region.text.isNotBlank()
         }
-        if (isSelectedLocked(page, regionId)) return
-        val region = page.regions.firstOrNull { it.id == regionId } ?: return
-        val queryText = region.text.ifBlank {
-            _state.value.editingText.ifBlank {
-                page.translations.firstOrNull { it.regionId == regionId }?.translatedText.orEmpty()
-            }
-        }
-        if (queryText.isBlank()) {
-            _state.value = _state.value.copy(message = "Khung chưa có văn bản để dịch lại")
+        if (targets.isEmpty()) {
+            _state.value = _state.value.copy(
+                message = if (ids.isEmpty()) {
+                    "Hãy chạm chọn một khung chữ trước"
+                } else {
+                    "Các khung đang chọn không có văn bản gốc để dịch lại"
+                },
+            )
             return
         }
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch lại")
+            _state.value = _state.value.copy(
+                busy = true,
+                busyLabel = if (targets.size > 1) "Đang dịch lại ${targets.size} khung" else "Đang dịch lại",
+            )
             try {
                 // The same service the page used, with the memory switched off: "dịch lại" asks the
                 // backend again instead of receiving the line it already remembered, and the prompt,
@@ -877,9 +1033,14 @@ class EditorViewModel(
                     memoryVariant = settings.translationVariant(),
                     maxParallelBatches = settings.provider.parallelBatches,
                 )
-                val answer = service.translate(
-                    regions = listOf(region),
-                    script = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript,
+                val specificScript = targets
+                    .map { it.script }
+                    .filter { it != SourceScript.AUTO }
+                    .distinct()
+                    .singleOrNull()
+                val batch = service.translate(
+                    regions = targets,
+                    script = specificScript ?: settings.sourceScript,
                     target = settings.target,
                     minLetterCount = 0,
                     context = TranslationContext(
@@ -888,22 +1049,46 @@ class EditorViewModel(
                         chapterTitle = page.title,
                         sourceLines = page.regions.map { it.text.trim() }.filter { it.isNotEmpty() },
                     ),
-                ).asMap()[regionId]
-                val fresh = answer?.translatedText?.trim().orEmpty()
-                if (answer?.status == TranslationStatus.FAILED ||
-                    fresh.isBlank() ||
-                    fresh.equals(region.text.trim(), ignoreCase = true)
-                ) {
-                    _state.value = _state.value.copy(
-                        busy = false,
-                        message = "Không dịch lại được khung #${region.id + 1}: bộ dịch trả về nguyên văn. " +
-                            "Thử lại hoặc đổi bộ dịch trong Cài đặt.",
-                    )
-                    return@launch
+                )
+                val results = batch.asMap()
+                var updated = page.translations
+                var retranslated = 0
+                var kept = 0
+                targets.forEach { region ->
+                    val answer = results[region.id]
+                    val fresh = answer?.translatedText?.trim().orEmpty()
+                    val usable = answer != null &&
+                        answer.status != TranslationStatus.FAILED &&
+                        fresh.isNotBlank() &&
+                        !fresh.equals(region.text.trim(), ignoreCase = true)
+                    if (usable) {
+                        updated = upsertTranslation(updated, region, fresh)
+                        retranslated++
+                    } else {
+                        kept++
+                    }
                 }
-                val updated = upsertTranslation(page, regionId, fresh)
-                _state.value = _state.value.copy(editingText = fresh)
-                commitPageChange(page, page.copy(translations = updated, edited = true), label = "Đang vẽ lại")
+                val primaryText = _state.value.selectedRegionId?.let { id ->
+                    updated.firstOrNull { it.regionId == id }?.translatedText
+                }
+                _state.value = _state.value.copy(
+                    busy = false,
+                    editingText = primaryText ?: _state.value.editingText,
+                    message = when {
+                        retranslated == 0 && targets.size > 1 ->
+                            "Không dịch lại được ${targets.size} khung: bộ dịch trả về nguyên văn. " +
+                                "Thử lại hoặc đổi bộ dịch trong Cài đặt."
+                        retranslated == 0 ->
+                            "Không dịch lại được khung #${targets.first().id + 1}: bộ dịch trả về nguyên văn. " +
+                                "Thử lại hoặc đổi bộ dịch trong Cài đặt."
+                        kept > 0 -> "Đã dịch lại $retranslated khung, giữ nguyên $kept khung lỗi"
+                        targets.size > 1 -> "Đã dịch lại $retranslated khung đang chọn"
+                        else -> "Đã dịch lại khung #${targets.first().id + 1}"
+                    },
+                )
+                if (retranslated > 0) {
+                    commitPageChange(page, page.copy(translations = updated, edited = true), label = "Đang vẽ lại")
+                }
             } catch (error: Exception) {
                 _state.value = _state.value.copy(busy = false, message = error.message ?: "Dịch lại thất bại")
             }
@@ -979,14 +1164,15 @@ class EditorViewModel(
 
     fun moveSelectedRegionBy(dx: Int, dy: Int) {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             if (dx != 0 || dy != 0) notifySelectRegionFirst()
             return
         }
-        if (region.styleOverride?.locked == true || (dx == 0 && dy == 0)) return
-        val moved = TextEditOperations.moveRegion(region, dx, dy, page.width, page.height)
-        val updatedRegions = page.regions.map { if (it.id == region.id) moved else it }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang di chuyển")
+        if (dx == 0 && dy == 0) return
+        val moved = SelectionMarquee.moveGroup(page.regions, ids, dx, dy, page.width, page.height)
+        if (moved == page.regions) return
+        commitPageChange(page, page.copy(regions = moved, edited = true), label = "Đang di chuyển")
     }
 
     fun resizeSelectedRegion(newBox: RectI) {
@@ -1043,6 +1229,7 @@ class EditorViewModel(
         )
         _state.value = _state.value.copy(
             selectedRegionId = newId,
+            selectedRegionIds = setOf(newId),
             editingText = newTranslation.translatedText,
             activeCategory = ToolCategory.TEXT,
             activeTool = EditorTool.EDIT_TEXT,
@@ -1061,42 +1248,67 @@ class EditorViewModel(
 
     fun duplicateSelected() {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             notifySelectRegionFirst()
             return
         }
-        val translation = page.translations.firstOrNull { it.regionId == region.id }
-        val newId = (page.regions.maxOfOrNull { it.id } ?: -1) + 1
-        val (dupRegion, dupTr) = TextEditOperations.duplicateRegion(
-            region = region,
-            translation = translation,
-            newId = newId,
+        val duplicated = SelectionMarquee.duplicateGroup(
+            regions = page.regions,
+            translations = page.translations,
+            ids = ids,
             pageWidth = page.width,
             pageHeight = page.height,
         )
-        _state.value = _state.value.copy(selectedRegionId = newId, editingText = dupTr.translatedText)
+        val primary = duplicated.newIds.firstOrNull()
+        _state.value = _state.value.copy(
+            selectedRegionId = primary,
+            selectedRegionIds = duplicated.newIds,
+            editingText = duplicated.translations.firstOrNull { it.regionId == primary }?.translatedText.orEmpty(),
+            message = if (duplicated.newIds.size > 1) "Đã nhân đôi ${duplicated.newIds.size} khung" else null,
+        )
         commitPageChange(
             page,
-            page.copy(regions = page.regions + dupRegion, translations = page.translations + dupTr, edited = true),
+            page.copy(regions = duplicated.regions, translations = duplicated.translations, edited = true),
             label = "Đang nhân đôi",
         )
     }
 
     fun deleteSelected() {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             notifySelectRegionFirst()
             return
         }
-        if (isSelectedLocked(page, region.id)) return
-        val updatedRegions = page.regions.filterNot { it.id == region.id }
-        val updatedTranslations = page.translations.filterNot { it.regionId == region.id }
-        _state.value = _state.value.copy(selectedRegionId = null, editingText = "")
+        val removable = page.regions
+            .filter { it.id in ids && it.styleOverride?.locked != true }
+            .map { it.id }
+            .toSet()
+        if (removable.isEmpty()) {
+            _state.value = _state.value.copy(message = "Các khung đang chọn đều bị khóa — hãy mở khóa trước")
+            return
+        }
+        val updatedRegions = page.regions.filterNot { it.id in removable }
+        val updatedTranslations = page.translations.filterNot { it.regionId in removable }
+        val kept = ids - removable
+        _state.value = _state.value.copy(
+            selectedRegionId = null,
+            selectedRegionIds = emptySet(),
+            editingText = "",
+            editingNote = "",
+            message = if (removable.size > 1) "Đã xóa ${removable.size} khung đang chọn" else null,
+        )
         commitPageChange(
             page,
             page.copy(regions = updatedRegions, translations = updatedTranslations, edited = true),
             label = "Đang xóa khung",
         )
+        if (kept.isNotEmpty()) {
+            _state.value = _state.value.copy(
+                message = "${kept.size} khung bị khóa vẫn được giữ lại",
+            )
+        }
     }
 
     private fun startOrApplyMerge() {
@@ -1152,6 +1364,7 @@ class EditorViewModel(
         _state.value = _state.value.copy(
             pendingMergeSourceId = null,
             selectedRegionId = merged.id,
+            selectedRegionIds = setOf(merged.id),
             editingText = mergedTr.translatedText,
         )
         commitPageChange(
@@ -1177,7 +1390,12 @@ class EditorViewModel(
         }
         val updatedRegions = page.regions.flatMap { if (it.id == region.id) split.first else listOf(it) }
         val updatedTranslations = page.translations.filterNot { it.regionId == region.id } + split.second
-        _state.value = _state.value.copy(editingText = split.second.first().translatedText)
+        val firstPiece = split.first.first()
+        _state.value = _state.value.copy(
+            selectedRegionId = firstPiece.id,
+            selectedRegionIds = setOf(firstPiece.id),
+            editingText = split.second.first().translatedText,
+        )
         commitPageChange(
             page,
             page.copy(regions = updatedRegions, translations = updatedTranslations, edited = true),
@@ -1313,7 +1531,11 @@ class EditorViewModel(
         val keptRegions = page.regions.filterNot { it.id in emptyIds }
         val keptTranslations = page.translations.filterNot { it.regionId in emptyIds }
         val sel = _state.value.selectedRegionId?.takeIf { it !in emptyIds }
-        _state.value = _state.value.copy(selectedRegionId = sel, message = "Đã xóa ${emptyIds.size} khung rỗng")
+        _state.value = _state.value.copy(
+            selectedRegionId = sel,
+            selectedRegionIds = _state.value.selectedRegionIds - emptyIds,
+            message = "Đã xóa ${emptyIds.size} khung rỗng",
+        )
         commitPageChange(page, page.copy(regions = keptRegions, translations = keptTranslations, edited = true), label = "Dọn khung rỗng")
     }
 
@@ -1356,42 +1578,60 @@ class EditorViewModel(
             idMap[tr.regionId]?.let { newId -> tr.copy(regionId = newId) }
         }
         val nextSelected = _state.value.selectedRegionId?.let { idMap[it] }
-        _state.value = _state.value.copy(selectedRegionId = nextSelected, message = "Đã sắp xếp thứ tự đọc chuẩn")
+        _state.value = _state.value.copy(
+            selectedRegionId = nextSelected,
+            selectedRegionIds = _state.value.selectedRegionIds.mapNotNullTo(LinkedHashSet()) { idMap[it] },
+            message = "Đã sắp xếp thứ tự đọc chuẩn",
+        )
         commitPageChange(page, page.copy(regions = renumberedRegions, translations = renumberedTranslations, edited = true), label = "Sắp xếp")
     }
 
     fun toggleLockSelected() {
         val page = _state.value.page ?: return
+        val ids = activeSelectionIds()
         val region = _state.value.selectedRegion ?: run {
             notifySelectRegionFirst()
             return
         }
+        if (ids.isEmpty()) return
         val nextLocked = !(region.styleOverride?.locked ?: false)
         val updatedRegions = page.regions.map {
-            if (it.id == region.id) {
+            if (it.id in ids) {
                 it.copy(styleOverride = (it.styleOverride ?: RegionStyleOverride.Empty).copy(locked = nextLocked))
             } else it
         }
         _state.value = _state.value.copy(
-            message = if (nextLocked) "Đã khóa khung #${region.id + 1}" else "Đã mở khóa khung #${region.id + 1}",
+            message = when {
+                ids.size > 1 && nextLocked -> "Đã khóa ${ids.size} khung đang chọn"
+                ids.size > 1 -> "Đã mở khóa ${ids.size} khung đang chọn"
+                nextLocked -> "Đã khóa khung #${region.id + 1}"
+                else -> "Đã mở khóa khung #${region.id + 1}"
+            },
         )
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang cập nhật")
     }
 
     fun toggleVisibilitySelected() {
         val page = _state.value.page ?: return
+        val ids = activeSelectionIds()
         val region = _state.value.selectedRegion ?: run {
             notifySelectRegionFirst()
             return
         }
+        if (ids.isEmpty()) return
         val nextHidden = !(region.styleOverride?.hidden ?: false)
         val updatedRegions = page.regions.map {
-            if (it.id == region.id) {
+            if (it.id in ids) {
                 it.copy(styleOverride = (it.styleOverride ?: RegionStyleOverride.Empty).copy(hidden = nextHidden))
             } else it
         }
         _state.value = _state.value.copy(
-            message = if (nextHidden) "Đã ẩn chữ khung #${region.id + 1}" else "Đã hiện chữ khung #${region.id + 1}",
+            message = when {
+                ids.size > 1 && nextHidden -> "Đã ẩn chữ ${ids.size} khung đang chọn"
+                ids.size > 1 -> "Đã hiện chữ ${ids.size} khung đang chọn"
+                nextHidden -> "Đã ẩn chữ khung #${region.id + 1}"
+                else -> "Đã hiện chữ khung #${region.id + 1}"
+            },
         )
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang vẽ lại")
     }
@@ -1464,14 +1704,14 @@ class EditorViewModel(
 
     fun setSelectedRotation(degrees: Float) {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             notifySelectRegionFirst()
             return
         }
-        if (isSelectedLocked(page, region.id)) return
-        val clamped = degrees.coerceIn(-45f, 45f)
+        val clamped = degrees.coerceIn(-180f, 180f)
         val updatedRegions = page.regions.map {
-            if (it.id == region.id) {
+            if (it.id in ids && it.styleOverride?.locked != true) {
                 it.copy(
                     rotationDegrees = clamped,
                     uprightWidthPx = if (clamped == 0f) 0 else it.uprightWidthPx.takeIf { w -> w > 0 } ?: it.box.width,
@@ -1948,6 +2188,17 @@ class EditorViewModel(
                         val src = sourceImage(page) ?: return@withContext null
                         CanvasRetouch.restoreFromSourceStroke(cleanedImage, src, points, radius, s.brushHardness)
                     }
+                    EditorTool.RESTORE_BRUSH_IN_SELECTION -> {
+                        val src = sourceImage(page) ?: return@withContext null
+                        CanvasRetouch.restoreFromSourceStroke(
+                            target = cleanedImage,
+                            source = src,
+                            points = points,
+                            radiusPx = radius,
+                            hardness = s.brushHardness,
+                            clipTo = s.selectionBounds,
+                        )
+                    }
                     EditorTool.CLONE_STAMP -> {
                         val a = s.cloneAnchor ?: return@withContext null
                         val first = points.first()
@@ -2062,6 +2313,262 @@ class EditorViewModel(
         }
     }
 
+    // ---- Marquee crop, free rotate & flip (#151 .. #157) ----
+
+    fun setCropUseSource(useSource: Boolean) {
+        if (_state.value.cropUseSource == useSource) return
+        val frame = _state.value.cropTransform?.frame
+        _state.value = _state.value.copy(
+            cropUseSource = useSource,
+            message = if (useSource) "Vùng cắt lấy từ ảnh gốc (có chữ gốc)" else "Vùng cắt lấy từ nền đã tẩy chữ",
+        )
+        if (frame != null) beginCropTransform(frame)
+    }
+
+    /**
+     * Cuts a freely drawn frame out of the page and floats it for turning and mirroring. The frame
+     * may be dragged in any direction, of any size and aspect — it is the crop the reader drew.
+     */
+    fun beginCropTransform(frame: RectI) {
+        val page = _state.value.page ?: return
+        val cleanedImage = cleaned ?: return
+        val clamped = frame.clamped(page.width, page.height) ?: run {
+            _state.value = _state.value.copy(message = "Khung cắt nằm ngoài trang — hãy khoanh lại trong ảnh")
+            return
+        }
+        if (!PatchTransform.isPatchSizeSupported(clamped.width, clamped.height)) {
+            _state.value = _state.value.copy(
+                message = "Vùng cắt quá lớn (tối đa 2048px mỗi cạnh) — hãy khoanh vùng nhỏ hơn",
+            )
+            return
+        }
+        val useSource = _state.value.cropUseSource
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang cắt vùng khoanh")
+            val original = if (useSource) sourceImage(page) else null
+            val layer = original ?: cleanedImage
+            val patch = withContext(Dispatchers.Default) { PatchTransform.crop(layer, clamped) }
+            if (patch == null) {
+                _state.value = _state.value.copy(busy = false, message = "Vùng khoanh quá nhỏ — hãy kéo rộng hơn một chút")
+                return@launch
+            }
+            cropPatch = patch
+            val preview = patch.toImageBitmap()
+            _state.value = _state.value.copy(
+                busy = false,
+                cropTransform = CropTransformUi(
+                    frame = clamped,
+                    patchWidth = patch.width,
+                    patchHeight = patch.height,
+                    preview = preview,
+                    centerX = clamped.centerX,
+                    centerY = clamped.centerY,
+                    fromSource = original != null,
+                ),
+                message = if (original != null) {
+                    "Đã cắt vùng ${patch.width}×${patch.height}px từ ảnh gốc — xoay, lật rồi Áp dụng"
+                } else {
+                    "Đã cắt vùng ${patch.width}×${patch.height}px từ nền sạch — xoay, lật rồi Áp dụng"
+                },
+            )
+        }
+    }
+
+    fun setCropRotation(degrees: Float) {
+        val session = _state.value.cropTransform ?: return
+        _state.value = _state.value.copy(
+            cropTransform = session.copy(rotationDegrees = normalizeDegrees(degrees)),
+        )
+    }
+
+    fun rotateCropBy(deltaDegrees: Float) {
+        val session = _state.value.cropTransform ?: run {
+            _state.value = _state.value.copy(message = "Hãy khoanh một vùng cắt trước rồi mới xoay")
+            return
+        }
+        _state.value = _state.value.copy(
+            cropTransform = session.copy(rotationDegrees = normalizeDegrees(session.rotationDegrees + deltaDegrees)),
+        )
+    }
+
+    fun flipCrop(horizontal: Boolean) {
+        val session = _state.value.cropTransform ?: run {
+            _state.value = _state.value.copy(message = "Hãy khoanh một vùng cắt trước rồi mới lật")
+            return
+        }
+        _state.value = _state.value.copy(
+            cropTransform = if (horizontal) {
+                session.copy(flipHorizontal = !session.flipHorizontal)
+            } else {
+                session.copy(flipVertical = !session.flipVertical)
+            },
+        )
+    }
+
+    fun moveCropBy(dx: Int, dy: Int) {
+        val session = _state.value.cropTransform ?: return
+        val page = _state.value.page ?: return
+        _state.value = _state.value.copy(
+            cropTransform = session.copy(
+                centerX = (session.centerX + dx).coerceIn(0, page.width),
+                centerY = (session.centerY + dy).coerceIn(0, page.height),
+            ),
+        )
+    }
+
+    fun cancelCropTransform() {
+        if (_state.value.cropTransform == null && cropPatch == null) return
+        cropPatch = null
+        _state.value = _state.value.copy(cropTransform = null, message = "Đã huỷ vùng cắt")
+    }
+
+    /** Stamps the turned, mirrored crop back onto the page as one undoable step. */
+    fun applyCropTransform() {
+        val session = _state.value.cropTransform ?: return
+        val patch = cropPatch ?: return
+        val page = _state.value.page ?: return
+        val cleanedImage = cleaned ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang dán vùng đã xoay")
+            val result = withContext(Dispatchers.Default) {
+                val turned = PatchTransform.transform(
+                    patch = patch,
+                    rotationDegrees = session.rotationDegrees,
+                    flipHorizontal = session.flipHorizontal,
+                    flipVertical = session.flipVertical,
+                )
+                if (!PatchTransform.isPatchSizeSupported(turned.width, turned.height)) {
+                    Triple(null, false, null)
+                } else {
+                    val imagePatch = PatchTransform.stampWithPatch(
+                        dest = cleanedImage,
+                        patch = turned,
+                        centerX = session.centerX,
+                        centerY = session.centerY,
+                    )
+                    val bounds = PatchTransform.boundsFor(
+                        patchWidth = turned.width,
+                        patchHeight = turned.height,
+                        centerX = session.centerX,
+                        centerY = session.centerY,
+                    )
+                    Triple(imagePatch, true, bounds)
+                }
+            }
+            val imagePatch = result.first
+            val stampedBounds = result.third
+            if (!result.second || stampedBounds == null) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Vùng xoay quá lớn để dán — hãy chọn góc nhỏ hơn hoặc khoanh vùng nhỏ hơn",
+                )
+                return@launch
+            }
+            // The pasted artwork brings the original lettering back, so the blocks it lands on step aside.
+            val updatedRegions = if (session.fromSource) {
+                page.regions.map { region ->
+                    if (region.box.coverageBy(stampedBounds) >= 0.6f) {
+                        region.copy(styleOverride = (region.styleOverride ?: RegionStyleOverride.Empty).copy(hidden = true))
+                    } else {
+                        region
+                    }
+                }
+            } else {
+                page.regions
+            }
+            val hiddenCount = updatedRegions.count { it.styleOverride?.hidden == true } -
+                page.regions.count { it.styleOverride?.hidden == true }
+            cropPatch = null
+            history.record(
+                EditorStep(
+                    regionsBefore = page.regions,
+                    translationsBefore = page.translations,
+                    regionsAfter = updatedRegions,
+                    translationsAfter = page.translations,
+                    imagePatch = imagePatch,
+                    label = "Cắt & biến đổi vùng",
+                ),
+            )
+            val turns = session.rotationDegrees.toInt()
+            val flips = listOfNotNull(
+                "lật ngang".takeIf { session.flipHorizontal },
+                "lật dọc".takeIf { session.flipVertical },
+            ).joinToString(", ")
+            _state.value = _state.value.copy(
+                busy = false,
+                cropTransform = null,
+                message = buildString {
+                    append("Đã dán vùng cắt")
+                    if (turns != 0) append(" · xoay $turns°")
+                    if (flips.isNotBlank()) append(" · $flips")
+                    if (hiddenCount > 0) append(" · ẩn $hiddenCount khung chữ gốc bên dưới")
+                },
+            )
+            renderAndPersist(page.copy(regions = updatedRegions, edited = true), label = "Đang dán vùng cắt")
+        }
+    }
+
+    private fun normalizeDegrees(degrees: Float): Float {
+        var value = degrees % 360f
+        if (value > 180f) value -= 360f
+        if (value < -180f) value += 360f
+        return value
+    }
+
+    /** Sets the selected block's frame to a freely drawn box, cropping it wherever the reader wants. */
+    fun reframeSelectedRegion(frame: RectI) {
+        val page = _state.value.page ?: return
+        val region = _state.value.selectedRegion ?: run {
+            notifySelectRegionFirst()
+            return
+        }
+        if (isSelectedLocked(page, region.id)) return
+        val cropped = SelectionMarquee.cropFrame(region, frame, page.width, page.height)
+        if (cropped.box == region.box) return
+        val updatedRegions = page.regions.map { if (it.id == region.id) cropped else it }
+        _state.value = _state.value.copy(
+            message = "Đã cắt lại khung #${region.id + 1}: ${cropped.box.width}×${cropped.box.height}px",
+        )
+        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang cắt khung")
+    }
+
+    // ---- Erase repair: redraw lost strokes, restore by hand (#158, #159) ----
+
+    /** Reconnects the linework an erase cut, inside the selection or the tapped block. */
+    fun autoRedrawStrokes() {
+        val page = _state.value.page ?: return
+        val cleanedImage = cleaned ?: return
+        val state = _state.value
+        val area = state.selectionBounds ?: state.selectedRegion?.box
+        val scope = when {
+            state.selectedRegionIds.size > 1 -> "${state.selectedRegionIds.size} khung đang chọn"
+            area != null -> "khung #${(state.selectedRegionId ?: 0) + 1}"
+            else -> "cả trang"
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, busyLabel = "Đang vẽ lại nét bị xoá")
+            val original = sourceImage(page) ?: run {
+                _state.value = _state.value.copy(busy = false, message = "Không mở được ảnh gốc để dò nét bị xoá")
+                return@launch
+            }
+            val patch = withContext(Dispatchers.Default) {
+                InkRedraw.redrawErasedStrokes(cleanedImage, original, area)
+            }
+            if (patch == null) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Không thấy nét nào bị xoá trong $scope — hãy khoanh đúng vùng bị mất nét",
+                )
+                return@launch
+            }
+            history.record(
+                EditorStep(page.regions, page.translations, page.regions, page.translations, patch, "Vẽ lại nét bị xoá"),
+            )
+            _state.value = _state.value.copy(message = "Đã vẽ lại nét bị xoá trong $scope")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại nét")
+        }
+    }
+
     private fun applyImageFx(tool: EditorTool, op: (ArgbImage, RectI?) -> ImagePatch?) {
         val page = _state.value.page ?: return
         val cleanedImage = cleaned ?: return
@@ -2107,8 +2614,11 @@ class EditorViewModel(
         val restored = history.undo(cleanedImage) ?: return
         val updatedPage = page.copy(regions = restored.first, translations = restored.second, edited = true)
         val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.first.any { it.id == id } }
+        cropPatch = null
         _state.value = _state.value.copy(
+            cropTransform = null,
             selectedRegionId = selectedId,
+            selectedRegionIds = _state.value.selectedRegionIds.filterTo(LinkedHashSet()) { id -> restored.first.any { it.id == id } },
             editingText = selectedId?.let { id -> restored.second.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
         )
         renderAndPersist(updatedPage, label = "Đang hoàn tác")
@@ -2120,8 +2630,11 @@ class EditorViewModel(
         val restored = history.redo(cleanedImage) ?: return
         val updatedPage = page.copy(regions = restored.first, translations = restored.second, edited = true)
         val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.first.any { it.id == id } }
+        cropPatch = null
         _state.value = _state.value.copy(
+            cropTransform = null,
             selectedRegionId = selectedId,
+            selectedRegionIds = _state.value.selectedRegionIds.filterTo(LinkedHashSet()) { id -> restored.first.any { it.id == id } },
             editingText = selectedId?.let { id -> restored.second.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
         )
         renderAndPersist(updatedPage, label = "Đang làm lại")
@@ -2220,9 +2733,11 @@ class EditorViewModel(
                     label = "Quét sót",
                 ),
             )
+            val firstNewId = idMap.values.firstOrNull()
             _state.value = _state.value.copy(
                 activeTool = EditorTool.SELECT_MOVE,
-                selectedRegionId = idMap.values.firstOrNull(),
+                selectedRegionId = firstNewId,
+                selectedRegionIds = setOfNotNull(firstNewId),
                 editingText = updatedTranslations.lastOrNull()?.translatedText.orEmpty(),
             )
             renderAndPersist(
@@ -2247,30 +2762,56 @@ class EditorViewModel(
 
     private fun updateSelectedOverride(transform: (RegionStyleOverride) -> RegionStyleOverride) {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: run {
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) {
             notifySelectRegionFirst()
             return
         }
-        if (isSelectedLocked(page, region.id)) return
-        val nextOverride = transform(region.styleOverride ?: RegionStyleOverride.Empty)
-        val updatedRegions = page.regions.map {
-            if (it.id == region.id) it.copy(styleOverride = nextOverride) else it
-        }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang vẽ lại")
+        applyOverrideToSelection(page, ids, transform)
     }
 
     private fun updateSelectedOverrideIfSelected(transform: (RegionStyleOverride) -> RegionStyleOverride) {
         val page = _state.value.page ?: return
-        val region = _state.value.selectedRegion ?: return
-        if (region.styleOverride?.locked == true) return
-        val nextOverride = transform(region.styleOverride ?: RegionStyleOverride.Empty)
-        val updatedRegions = page.regions.map {
-            if (it.id == region.id) it.copy(styleOverride = nextOverride) else it
+        val ids = activeSelectionIds()
+        if (ids.isEmpty()) return
+        applyOverrideToSelection(page, ids, transform)
+    }
+
+    /** Applies one style change to every unlocked block in the selection, in a single undo step. */
+    private fun applyOverrideToSelection(
+        page: SavedPage,
+        ids: Set<Int>,
+        transform: (RegionStyleOverride) -> RegionStyleOverride,
+    ) {
+        val targets = page.regions.filter { it.id in ids && it.styleOverride?.locked != true }
+        if (targets.isEmpty()) {
+            _state.value = _state.value.copy(message = "Các khung đang chọn đều bị khóa")
+            return
         }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang vẽ lại")
+        val updatedRegions = page.regions.map { region ->
+            if (region.id in ids && region.styleOverride?.locked != true) {
+                region.copy(styleOverride = transform(region.styleOverride ?: RegionStyleOverride.Empty))
+            } else {
+                region
+            }
+        }
+        commitPageChange(
+            page,
+            page.copy(regions = updatedRegions, edited = true),
+            label = if (targets.size > 1) "Đang vẽ lại ${targets.size} khung" else "Đang vẽ lại",
+        )
+    }
+
+    /** Ids the canvas tools act on: the whole marquee when there is one, else the tapped block. */
+    private fun activeSelectionIds(): Set<Int> {
+        val current = _state.value
+        if (current.selectedRegionIds.isNotEmpty()) return current.selectedRegionIds
+        return setOfNotNull(current.selectedRegionId)
     }
 
     private fun upsertTranslation(page: SavedPage, regionId: Int, text: String): List<RegionTranslation> {
+        val region = page.regions.firstOrNull { it.id == regionId }
+        if (region != null) return upsertTranslation(page.translations, region, text)
         val exists = page.translations.any { it.regionId == regionId }
         return if (exists) {
             page.translations.map { translation ->
@@ -2279,8 +2820,24 @@ class EditorViewModel(
                 } else translation
             }
         } else {
-            val src = page.regions.firstOrNull { it.id == regionId }?.text.orEmpty()
-            page.translations + RegionTranslation(regionId, src, text, TranslationStatus.EDITED)
+            page.translations + RegionTranslation(regionId, "", text, TranslationStatus.EDITED)
+        }
+    }
+
+    private fun upsertTranslation(
+        translations: List<RegionTranslation>,
+        region: TextRegion,
+        text: String,
+    ): List<RegionTranslation> {
+        val exists = translations.any { it.regionId == region.id }
+        return if (exists) {
+            translations.map { translation ->
+                if (translation.regionId == region.id) {
+                    translation.copy(translatedText = text, status = TranslationStatus.EDITED)
+                } else translation
+            }
+        } else {
+            translations + RegionTranslation(region.id, region.text, text, TranslationStatus.EDITED)
         }
     }
 
@@ -2416,7 +2973,7 @@ class EditorViewModel(
         }
     }
 
-    /** Fullscreen canvas-first mode using the same 150-tool studio and AI assistant. */
+    /** Fullscreen canvas-first mode using the same 159-tool studio and AI assistant. */
     fun enterCanvasStudio() {
         _state.value = _state.value.copy(
             activeCategory = ToolCategory.RETOUCH,
@@ -2439,7 +2996,21 @@ class EditorViewModel(
         _state.value = _state.value.copy(message = null)
     }
 
-    // ---- AI Studio Assistant (150-tool Manager + Cloud/Free/Custom/Offline) ----
+    // ---- AI Studio Assistant (159-tool Manager + Cloud/Free/Custom/Offline) ----
+
+    /** Opens the assistant with the marquee already in its prompt, so a group command lands at once. */
+    fun openAiForSelection() {
+        val count = activeSelectionIds().size
+        setAiAssistantVisible(true)
+        _state.value = _state.value.copy(
+            aiInputText = if (count > 1) "Xử lý $count khung đang chọn: " else "Xử lý khung đang chọn: ",
+            message = if (count > 1) {
+                "AI đã nhận $count khung đang chọn — lệnh không nêu vùng sẽ áp cho cả nhóm"
+            } else {
+                "AI đã nhận khung đang chọn"
+            },
+        )
+    }
 
     fun setAiAssistantVisible(visible: Boolean) {
         val current = _state.value
@@ -2448,7 +3019,7 @@ class EditorViewModel(
                 AiChatMessageUi(
                     id = ++aiMsgSeq,
                     isUser = false,
-                    text = "Tôi là Trợ lý AI quản lý toàn bộ 150 công cụ Canvas. Bạn có thể ra lệnh bất cứ điều gì — " +
+                    text = "Tôi là Trợ lý AI quản lý toàn bộ ${EditorTool.entries.size} công cụ Canvas. Bạn có thể ra lệnh bất cứ điều gì — " +
                         "ví dụ: chỉnh cỡ/font/màu/viền/nền, dịch lại theo giọng văn mong muốn, phục hồi vùng về bản gốc, " +
                         "tẩy chữ, gộp/tách khung, tìm & thay thế cả trang hoặc tự động làm đẹp toàn trang!",
                     badge = "${current.aiPreset.shortLabel} • ${current.aiModel}",
@@ -2811,6 +3382,7 @@ class EditorViewModel(
             AiCanvasExecutor.executeBatch(
                 page = page,
                 selectedRegionId = currentState.selectedRegionId,
+                selectedRegionIds = currentState.selectedRegionIds.toList(),
                 cleaned = cleanedImage,
                 source = src,
                 initialCleanedBackup = initialCleanedBackup,
@@ -2833,6 +3405,7 @@ class EditorViewModel(
         val selText = selId?.let { id -> result.pageAfter.translations.firstOrNull { it.regionId == id }?.translatedText }
         _state.value = _state.value.copy(
             selectedRegionId = selId,
+            selectedRegionIds = setOfNotNull(selId),
             editingText = selText ?: _state.value.editingText,
             showBoxes = result.showBoxes ?: _state.value.showBoxes,
             showGrid = result.showGrid ?: _state.value.showGrid,
@@ -2950,6 +3523,7 @@ class EditorViewModel(
             pageWidth = page.width,
             pageHeight = page.height,
             selectedRegionId = cur.selectedRegionId,
+            selectedRegionIds = cur.selectedRegionIds.toList(),
             activeTool = cur.activeTool,
             comicStyle = settings.comicStyle,
             targetLanguageLabel = settings.target.label,
