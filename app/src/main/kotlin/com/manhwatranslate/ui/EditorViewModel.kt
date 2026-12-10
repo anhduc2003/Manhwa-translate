@@ -36,6 +36,7 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.pipeline.TranslationPipeline
+import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageImage
@@ -95,6 +96,8 @@ data class EditorUiState(
     val imageVersion: Int = 0,
     val showOriginal: Boolean = false,
     val peekCleanedOnly: Boolean = false,
+    /** False once source.jpg is gone: the tools that read the original drawing cannot run. */
+    val sourceAvailable: Boolean = true,
     val showBoxes: Boolean = true,
     val showGrid: Boolean = false,
     val lockSingleFingerPan: Boolean = false,
@@ -234,13 +237,16 @@ class EditorViewModel(
                 _state.value = _state.value.copy(loading = false, message = "Không tìm thấy trang")
                 return@launch
             }
+            // What is actually on disk decides both how the page opens and what its tools can do
+            // afterwards: every tool that restores or re-reads the original drawing needs source.jpg.
+            val sourceUsable = withContext(Dispatchers.IO) { container.projectStore.hasImage(page, PageImage.SOURCE) }
+            val plateUsable = withContext(Dispatchers.IO) { container.projectStore.hasImage(page, PageImage.CLEANED) }
             val loaded = withContext(Dispatchers.IO) {
                 // The erased plate can be lost to an interrupted write or a cleanup on disk; the
                 // original page is usually still there, and a page the user can open beats an
                 // error. The plate is rebuilt from the original so the next open is normal again.
-                val cleanedUsable = container.projectStore.hasImage(page, PageImage.CLEANED)
                 runCatching {
-                    if (cleanedUsable) {
+                    if (plateUsable) {
                         container.projectStore.loadImage(page, PageImage.CLEANED)
                     } else {
                         container.projectStore.loadImage(page, PageImage.SOURCE).also { source ->
@@ -267,13 +273,26 @@ class EditorViewModel(
                     peekCleanedOnly = false,
                     canUndo = false,
                     canRedo = false,
+                    sourceAvailable = sourceUsable,
+                    // Reopening from source.jpg keeps the page editable, but the words under the
+                    // translation are the artist's again; saying so beats letting it look like a bug.
+                    message = if (!plateUsable) {
+                        "Nền đã tẩy của trang bị mất nên trang mở từ ảnh gốc — chữ gốc vẫn nằm dưới bản dịch"
+                    } else {
+                        _state.value.message
+                    },
                 )
             }.onFailure { error ->
+                val plateUsable = withContext(Dispatchers.IO) { container.projectStore.hasImage(page, PageImage.CLEANED) }
+                val detail = error.message?.takeIf { it.isNotBlank() && it != "Không đọc được ảnh" }
                 _state.value = _state.value.copy(
                     loading = false,
-                    message = "Không mở được ảnh: tệp ảnh của trang này bị hỏng hoặc đã mất. " +
-                        "Hãy xoá trang trong thư viện rồi dịch lại ảnh gốc." +
-                        (error.message?.takeIf { it.isNotBlank() && it != "Không đọc được ảnh" }?.let { " ($it)" } ?: ""),
+                    message = unreadablePageMessage(
+                        sourceThere = sourceUsable,
+                        plateThere = plateUsable,
+                        freeBytes = container.projectStore.freeSpaceBytes(),
+                        detail = detail,
+                    ),
                 )
             }
         }
@@ -541,6 +560,12 @@ class EditorViewModel(
         val current = _state.value
         val page = current.page ?: return
         val next = !current.showOriginal
+        if (next && !current.sourceAvailable) {
+            // Without source.jpg the peek used to swap in a null bitmap, which blanks the canvas
+            // and looks like the page was lost. Say what is missing and stay on the translation.
+            _state.value = current.copy(message = sourceMissingMessage("xem lại bản gốc"))
+            return
+        }
         _state.value = current.copy(
             showOriginal = next,
             peekCleanedOnly = if (next) false else current.peekCleanedOnly,
@@ -614,11 +639,21 @@ class EditorViewModel(
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang khôi phục bản gốc")
             val src = sourceImage(page)
             if (src == null) {
-                _state.value = _state.value.copy(busy = false, message = "Không mở được ảnh gốc")
+                _state.value = _state.value.copy(busy = false, message = sourceMissingMessage("khôi phục vùng này"))
                 return@launch
             }
             val patch = withContext(Dispatchers.Default) {
                 CanvasRetouch.restoreRectFromSource(cleanedImage, src, region.box, paddingPx = 4)
+            }
+            if (patch == null) {
+                // Nothing was restored, so hiding the block would leave an empty bubble instead of
+                // the original drawing — the "khôi phục" that only made the translation vanish.
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Không khôi phục được vùng #${region.id + 1}: ảnh gốc lệch kích thước " +
+                        "hoặc không đọc được vùng này",
+                )
+                return@launch
             }
             val updatedRegions = page.regions.map {
                 if (it.id == region.id) {
@@ -654,17 +689,41 @@ class EditorViewModel(
     }
 
     fun applyEdit() {
-        val page = _state.value.page ?: return
-        val regionId = _state.value.selectedRegionId ?: return
+        val page = _state.value.page ?: run {
+            _state.value = _state.value.copy(message = "Chưa mở được trang nên chưa áp dụng được")
+            return
+        }
+        val regionId = _state.value.selectedRegionId ?: run {
+            notifySelectRegionFirst()
+            return
+        }
         if (isSelectedLocked(page, regionId)) return
         val text = _state.value.editingText
+        val region = page.regions.firstOrNull { it.id == regionId } ?: return
         val updated = upsertTranslation(page, regionId, text)
-        commitPageChange(page, page.copy(translations = updated, edited = true), label = "Đang vẽ lại")
+        // "Về gốc" hides the block; typing a translation into it and pressing Áp dụng is the user
+        // asking for it back, so the hidden flag is cleared instead of writing text that never shows.
+        val regions = if (text.isNotBlank() && region.styleOverride?.hidden == true) {
+            page.regions.map {
+                if (it.id == regionId) {
+                    it.copy(styleOverride = (it.styleOverride ?: RegionStyleOverride.Empty).copy(hidden = false))
+                } else {
+                    it
+                }
+            }
+        } else {
+            page.regions
+        }
+        commitPageChange(page, page.copy(regions = regions, translations = updated, edited = true), label = "Đang vẽ lại")
     }
 
     private fun restoreSourceText() {
         val region = _state.value.selectedRegion ?: run {
             notifySelectRegionFirst()
+            return
+        }
+        if (region.text.isBlank()) {
+            _state.value = _state.value.copy(message = "Khung này không còn văn bản gốc để khôi phục")
             return
         }
         _state.value = _state.value.copy(
@@ -807,18 +866,43 @@ class EditorViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang dịch lại")
             try {
-                val provider = container.providerFor(settings)
-                val result = provider.translate(
-                    texts = listOf(queryText),
-                    sourceLanguage = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript,
+                // The same service the page used, with the memory switched off: "dịch lại" asks the
+                // backend again instead of receiving the line it already remembered, and the prompt,
+                // dictionary, quality gate and backups still apply. The rest of the page travels as
+                // context so pronouns and names stay consistent with the blocks around this one.
+                val service = TranslationService(
+                    container.providerFor(settings),
+                    backups = container.backupsFor(settings),
+                    memory = null,
+                    memoryVariant = settings.translationVariant(),
+                    maxParallelBatches = settings.provider.parallelBatches,
+                )
+                val answer = service.translate(
+                    regions = listOf(region),
+                    script = if (region.script != SourceScript.AUTO) region.script else settings.sourceScript,
                     target = settings.target,
-                ).firstOrNull().orEmpty()
-                if (result.isBlank()) {
-                    _state.value = _state.value.copy(busy = false, message = "Không nhận được bản dịch mới")
+                    minLetterCount = 0,
+                    context = TranslationContext(
+                        pageIndex = page.pageIndex + 1,
+                        pageCount = page.pageCount,
+                        chapterTitle = page.title,
+                        sourceLines = page.regions.map { it.text.trim() }.filter { it.isNotEmpty() },
+                    ),
+                ).asMap()[regionId]
+                val fresh = answer?.translatedText?.trim().orEmpty()
+                if (answer?.status == TranslationStatus.FAILED ||
+                    fresh.isBlank() ||
+                    fresh.equals(region.text.trim(), ignoreCase = true)
+                ) {
+                    _state.value = _state.value.copy(
+                        busy = false,
+                        message = "Không dịch lại được khung #${region.id + 1}: bộ dịch trả về nguyên văn. " +
+                            "Thử lại hoặc đổi bộ dịch trong Cài đặt.",
+                    )
                     return@launch
                 }
-                val updated = upsertTranslation(page, regionId, result)
-                _state.value = _state.value.copy(editingText = result)
+                val updated = upsertTranslation(page, regionId, fresh)
+                _state.value = _state.value.copy(editingText = fresh)
                 commitPageChange(page, page.copy(translations = updated, edited = true), label = "Đang vẽ lại")
             } catch (error: Exception) {
                 _state.value = _state.value.copy(busy = false, message = error.message ?: "Dịch lại thất bại")
@@ -1891,7 +1975,7 @@ class EditorViewModel(
                         tool == EditorTool.CLONE_STAMP && s.cloneAnchor == null ->
                             "Hãy chạm chọn điểm lấy mẫu trước khi kéo tô"
                         tool == EditorTool.RESTORE_ORIGINAL_BRUSH ->
-                            "Không mở được ảnh gốc để khôi phục"
+                            sourceMissingMessage("khôi phục bằng cọ gốc")
                         else -> null
                     },
                 )
@@ -2051,7 +2135,7 @@ class EditorViewModel(
         }
         viewModelScope.launch {
             val original = sourceImage(page) ?: run {
-                _state.value = _state.value.copy(message = "Không mở được ảnh gốc")
+                _state.value = _state.value.copy(message = sourceMissingMessage("đọc lại OCR"))
                 return@launch
             }
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc lại OCR")
@@ -2091,7 +2175,7 @@ class EditorViewModel(
         viewModelScope.launch {
             val original = sourceImage(page)
             if (original == null) {
-                _state.value = _state.value.copy(message = "Không mở được ảnh gốc")
+                _state.value = _state.value.copy(message = sourceMissingMessage("đọc vùng"))
                 return@launch
             }
             _state.value = _state.value.copy(busy = true, busyLabel = "Đang đọc vùng")
@@ -2226,6 +2310,10 @@ class EditorViewModel(
     private fun notifySelectRegionFirst() {
         _state.value = _state.value.copy(message = "Hãy chạm chọn một khung chữ trước")
     }
+
+    private fun sourceMissingMessage(action: String): String =
+        "Ảnh gốc của trang này không còn trên máy nên không $action được. " +
+            "Hãy dịch lại từ ảnh gốc để dùng công cụ này."
 
     private fun overlapShare(region: RectI, existing: RectI): Float {
         val shared = region.intersection(existing)?.area ?: 0L
@@ -2880,4 +2968,34 @@ class EditorViewModel(
                 )
             },
         )
+}
+
+/**
+ * Says which file is missing rather than that "the image is broken": source.jpg and cleaned.png
+ * fail for different reasons, and only one of them can be rebuilt from the other. The free space is
+ * included because a full disk is what silently truncated these files in the first place.
+ */
+internal fun unreadablePageMessage(
+    sourceThere: Boolean,
+    plateThere: Boolean,
+    freeBytes: Long,
+    detail: String? = null,
+): String {
+    val missing = buildList {
+        if (!sourceThere) add("ảnh gốc (source.jpg)")
+        if (!plateThere) add("nền đã tẩy (cleaned.png)")
+    }
+    val suffix = detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+    val freeText = if (freeBytes > 0) {
+        " Máy còn trống ${freeBytes / (1024 * 1024)} MB."
+    } else {
+        ""
+    }
+    return if (missing.isEmpty()) {
+        "Không đọc được ảnh của trang này dù cả hai tệp vẫn còn trên máy$suffix.$freeText " +
+            "Hãy thử lại; nếu vẫn lỗi, xoá trang trong thư viện rồi dịch lại ảnh gốc."
+    } else {
+        "Không mở được trang này: thiếu ${missing.joinToString(" và ")}$suffix.$freeText " +
+            "Xoá trang này rồi dịch lại từ ảnh gốc."
+    }
 }

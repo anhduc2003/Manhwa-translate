@@ -87,6 +87,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -441,6 +442,11 @@ internal fun EditorContent(
                                 OutlinedButton(onClick = { viewModel.retryLoad() }) { Text("Thử lại") }
                                 Button(onClick = onBack) { Text("Quay lại") }
                             }
+                            // The message tells the user to delete the page and translate the
+                            // original again; doing it here saves a trip through the library.
+                            TextButton(onClick = { viewModel.deletePage() }) {
+                                Text("Xoá trang này khỏi thư viện")
+                            }
                         }
                     }
                 }
@@ -618,6 +624,23 @@ internal fun EditorContent(
                 LaunchedEffect(message) {
                     snackbar.showSnackbar(message)
                     viewModel.consumeMessage()
+                }
+            }
+
+            if (!state.sourceAvailable && !state.showOriginal && !state.peekCleanedOnly) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Thiếu ảnh gốc — công cụ khôi phục/đọc lại tắt",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
             }
 

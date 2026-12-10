@@ -15,6 +15,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -520,27 +521,38 @@ fun WebReaderScreen(
                             onClick = { translatePage() },
                             enabled = !state.translating,
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
                                 contentColor = Color.White,
                                 disabledContainerColor = Color.Transparent,
+                                disabledContentColor = Color.White,
                             ),
                             modifier = Modifier.background(
                                 Brush.horizontalGradient(listOf(accents.accentStart, accents.accentPink)),
                                 CircleShape,
                             ),
                         ) {
+                            // The activity line on the left already says what is happening, so the
+                            // pill only carries the counter. It used to repeat "Đang dịch" and the
+                            // wider label was clipped by the button's animated size.
                             AnimatedContent(
                                 targetState = state.translating,
-                                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                                transitionSpec = {
+                                    (fadeIn(tween(160)) togetherWith fadeOut(tween(120)))
+                                        .using(SizeTransform(clip = false))
+                                },
                                 label = "translateButton",
                             ) { running ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
                                     if (running) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(16.dp),
                                             strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            color = Color.White,
                                         )
                                     } else {
                                         Icon(
@@ -551,8 +563,9 @@ fun WebReaderScreen(
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (running) "Đang dịch ${state.translatedCount}/${state.totalImages}"
-                                        else "Dịch ảnh",
+                                        text = if (running) "${state.translatedCount}/${state.totalImages}" else "Dịch ảnh",
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
