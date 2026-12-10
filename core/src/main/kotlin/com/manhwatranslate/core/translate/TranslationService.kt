@@ -84,9 +84,12 @@ class TranslationService(
             if (region.script == SourceScript.AUTO) script else region.script
         }
         // The page context is built here, once, so every batch of a long page sees the same
-        // characters and the same reading order instead of only its own chunk.
+        // characters and the same reading order instead of only its own chunk. A caller that reads
+        // one block again passes the whole page here on purpose; its lines are kept, so the retried
+        // block still sees the rest of the page instead of only itself.
         val pageContext = (context ?: TranslationContext()).copy(
-            sourceLines = workable.map { it.text.trim() }.filter { it.isNotEmpty() },
+            sourceLines = context?.sourceLines?.takeIf { it.isNotEmpty() }
+                ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() },
         )
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
         val resultMap = HashMap<Pair<SourceScript, String>, String>()

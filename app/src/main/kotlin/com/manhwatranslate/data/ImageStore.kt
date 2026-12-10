@@ -78,26 +78,35 @@ class ImageStore(private val context: Context) {
     }
 
     fun encodePng(image: ArgbImage, file: File) {
-        file.parentFile?.mkdirs()
-        val bitmap = toBitmap(image)
-        try {
-            FileOutputStream(file).use { output ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            }
-        } finally {
-            bitmap.recycle()
-        }
+        encode(image, file, Bitmap.CompressFormat.PNG, 100)
     }
 
     fun encodeJpeg(image: ArgbImage, file: File, quality: Int = 92) {
+        encode(image, file, Bitmap.CompressFormat.JPEG, quality)
+    }
+
+    /**
+     * Writes through a sibling `.part` file and renames it into place.
+     *
+     * A compress that fails on a full disk used to leave a truncated page image behind while the
+     * save still reported success, and the page then failed to open with "tệp ảnh bị hỏng". The
+     * rename means a page image is either the whole previous file or the whole new one.
+     */
+    private fun encode(image: ArgbImage, file: File, format: Bitmap.CompressFormat, quality: Int) {
         file.parentFile?.mkdirs()
+        val parent = file.parentFile
+        val temp = if (parent != null) File(parent, "${file.name}.part") else File("${file.absolutePath}.part")
         val bitmap = toBitmap(image)
         try {
-            FileOutputStream(file).use { output ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            val written = FileOutputStream(temp).use { output -> bitmap.compress(format, quality, output) }
+            if (!written || temp.length() == 0L) {
+                throw IOException("Không ghi được ảnh: bộ nhớ máy có thể đã đầy")
             }
+            if (file.exists() && !file.delete()) throw IOException("Không ghi đè được ảnh")
+            if (!temp.renameTo(file)) throw IOException("Không ghi được ảnh")
         } finally {
             bitmap.recycle()
+            if (temp.exists()) temp.delete()
         }
     }
 

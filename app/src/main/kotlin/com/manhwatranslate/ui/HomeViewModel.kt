@@ -141,8 +141,14 @@ class HomeViewModel(
                         skippedCount = result.skipped.size,
                     )
                     if (firstPageId == null) firstPageId = page.id
+                    val pruned = container.projectStore.lastPrunedCount
                     val summary = buildSummary(result.regions.size, result.translations, result.warnings, result.skipped.size)
                         .let { line -> stageTimer.summaryLine().takeIf { it.isNotBlank() }?.let { "$line\n⏱ $it" } ?: line }
+                        .let { line ->
+                            // Say it: the library drops its oldest pages past its limit, and a page
+                            // that vanished overnight is indistinguishable from one that broke.
+                            if (pruned > 0) "$line\nĐã dọn $pruned trang cũ nhất để giữ thư viện trong 120 trang" else line
+                        }
                     if (index == total - 1) _events.tryEmit(HomeEvent.Message(summary))
                 } catch (error: OutOfMemoryError) {
                     _events.tryEmit(

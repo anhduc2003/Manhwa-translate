@@ -414,6 +414,22 @@ class TranslationServiceTest {
         assertEquals(TranslationStatus.FAILED, result.translations.single().status)
         assertEquals(0, memory.size())
     }
+
+    @Test
+    fun `a caller that retries one block keeps the whole page as context`() = runBlocking {
+        val provider = ContextProvider()
+        val service = TranslationService(provider, maxRetries = 0)
+        val pageLines = listOf("first line", "second line", "third line")
+        service.translate(
+            regions = listOf(region(1, "second line")),
+            script = SourceScript.KOREAN,
+            target = TranslationLanguage.VIETNAMESE,
+            context = TranslationContext(sourceLines = pageLines),
+        )
+        // Re-reading one block must not lose the page: the caller's lines are what the prompt sees.
+        assertEquals(listOf(pageLines), provider.contexts.map { it.sourceLines })
+    }
+
 }
 
 class BatchFormatterTest {
@@ -459,4 +475,5 @@ class BatchFormatterTest {
         assertEquals(listOf("Này, cậu làm gì thế?", "", "Dừng lại ngay!"), parsed)
         assertEquals(null, BatchFormatter.parseLenient("[[1]] only one", 4))
     }
+
 }
