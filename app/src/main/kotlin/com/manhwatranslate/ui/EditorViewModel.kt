@@ -722,6 +722,10 @@ class EditorViewModel(
             notifySelectRegionFirst()
             return
         }
+        if (region.text.isBlank()) {
+            _state.value = _state.value.copy(message = "Khung này không còn văn bản gốc để khôi phục")
+            return
+        }
         _state.value = _state.value.copy(
             editingText = region.text,
             activeCategory = ToolCategory.TEXT,
