@@ -29,39 +29,41 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Same cached key as android.yml, so a release build installs over a debug build and the
-      # other way round. Rotating the key means changing the cache key in both workflows.
+      # One distribution key, kept in the Actions cache and restored by android.yml as well, so
+      # every APK this repository publishes carries the same certificate. Rotating it means
+      # changing the cache key in both workflows and telling users to uninstall once.
       - name: Restore the signing key
         uses: actions/cache@v4
         with:
-          path: .keystore/debug.keystore
-          key: android-debug-keystore-v2
+          path: .keystore/release.keystore
+          key: android-release-keystore-v1
 
       - name: Create the signing key when the cache is cold
         run: |
           mkdir -p .keystore
-          if [ ! -f .keystore/debug.keystore ]; then
+          if [ ! -f .keystore/release.keystore ]; then
             keytool -genkeypair -v \
-              -keystore .keystore/debug.keystore \
+              -keystore .keystore/release.keystore \
               -storepass android -keypass android \
-              -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -alias manhwa \
+              -keyalg RSA -keysize 4096 -validity 10950 \
+              -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
           fi
-          echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/debug.keystore" >> "$GITHUB_ENV"
+          echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
 
       # The phone's installer matches the certificate byte for byte. A cache miss would generate a
       # different key, publish it silently, and leave every existing install unable to update
-      # ("Chứng chỉ không hợp lệ", "App not installed"). Pin the exact certificate instead.
+      # ("Chứng chỉ không hợp lệ", "App not installed"). Pin the exact certificate instead; a
+      # deliberate rotation sets this file to BOOTSTRAP for one run and pins the result after.
       - name: Check the signing certificate has not rotated
         run: |
           EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
-          ACTUAL=$(keytool -list -v -keystore .keystore/debug.keystore -storepass android \
+          ACTUAL=$(keytool -list -v -keystore .keystore/release.keystore -storepass android \
             | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
           echo "expected=$EXPECTED"
           echo "actual  =$ACTUAL"
           if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::The signing key rotated; an APK signed with it cannot install over the previous release. Restore the cached keystore (cache key android-debug-keystore-v2) or, if the rotation was intentional, update signing/expected-cert.sha256 and tell users to uninstall once."
+            echo "::error::The signing key rotated; an APK signed with it cannot install over the previous release. Restore the cached keystore (cache key android-release-keystore-v1) or, if the rotation was intentional, update signing/expected-cert.sha256 and tell users to uninstall once."
             exit 1
           fi
 

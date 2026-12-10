@@ -21,42 +21,41 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Gradle makes a debug key per machine when it cannot find one, so every run used to sign
-      # its APK with a fresh certificate and Android refused to install it over the previous
-      # build. One key kept in the Actions cache is what makes an update install in place; the
+      # Gradle makes a key per machine when it cannot find one, so every run used to sign its
+      # APK with a fresh certificate and Android refused to install it over the previous build. One key kept in the Actions cache is what makes an update install in place; the
       # path is passed to Gradle explicitly because the runner's ANDROID_SDK_HOME moves the
       # directory Gradle looks in by default.
       - name: Restore the signing key
         uses: actions/cache@v4
         with:
-          path: .keystore/debug.keystore
-          key: android-debug-keystore-v2
+          path: .keystore/release.keystore
+          key: android-release-keystore-v1
 
       - name: Create the signing key when the cache is cold
         run: |
           mkdir -p .keystore
-          if [ ! -f .keystore/debug.keystore ]; then
+          if [ ! -f .keystore/release.keystore ]; then
             keytool -genkeypair -v \
-              -keystore .keystore/debug.keystore \
+              -keystore .keystore/release.keystore \
               -storepass android -keypass android \
-              -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -alias manhwa \
+              -keyalg RSA -keysize 4096 -validity 10950 \
+              -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
           fi
-          echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/debug.keystore" >> "$GITHUB_ENV"
-          keytool -list -keystore .keystore/debug.keystore -storepass android | tail -2
+          echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
+          keytool -list -keystore .keystore/release.keystore -storepass android | tail -2
 
       # Debug and release APKs must share one certificate, or installing one over the other fails
       # with a signature error; pinning the digest catches a rotated cache key here too.
       - name: Check the signing certificate has not rotated
         run: |
           EXPECTED=$(tr -d '[:space:]' < signing/expected-cert.sha256)
-          ACTUAL=$(keytool -list -v -keystore .keystore/debug.keystore -storepass android \
+          ACTUAL=$(keytool -list -v -keystore .keystore/release.keystore -storepass android \
             | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
           echo "expected=$EXPECTED"
           echo "actual  =$ACTUAL"
           if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::The signing key rotated; installs over the previous build will be rejected. Restore the cached keystore (cache key android-debug-keystore-v2) or update signing/expected-cert.sha256 deliberately."
+            echo "::error::The signing key rotated; installs over the previous build will be rejected. Restore the cached keystore (cache key android-release-keystore-v1) or update signing/expected-cert.sha256 deliberately."
             exit 1
           fi
 
