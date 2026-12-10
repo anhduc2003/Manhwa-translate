@@ -2,6 +2,11 @@ name: Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      bootstrap_signing_key:
+        description: "Create the signing key from scratch (rotates the certificate; set signing/expected-cert.sha256 to BOOTSTRAP first)"
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
   pull_request:
@@ -29,28 +34,53 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # One distribution key, kept in the Actions cache and restored by android.yml as well, so
-      # every APK this repository publishes carries the same certificate. Rotating it means
-      # changing the cache key in both workflows and telling users to uninstall once.
+      # One distribution key, restored from the Actions cache by android.yml as well, so every APK
+      # this repository publishes carries the same certificate. A cold cache must never mint a
+      # replacement on its own: a new key signs an APK that no existing install can update over,
+      # and the phone only says "chứng chỉ nhà phát triển" / "gói không hợp lệ". Only a run
+      # started with bootstrap_signing_key, while signing/expected-cert.sha256 is BOOTSTRAP, may
+      # create the key; everything else fails and leaves the release unpublished.
       - name: Restore the signing key
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .keystore/release.keystore
-          key: android-release-keystore-v1
+          key: android-release-keystore-v2
 
-      - name: Create the signing key when the cache is cold
+      - name: Create the signing key when bootstrapping
+        id: signing-key
+        env:
+          BOOTSTRAP: ${{ github.event.inputs.bootstrap_signing_key }}
         run: |
           mkdir -p .keystore
-          if [ ! -f .keystore/release.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore .keystore/release.keystore \
-              -storepass android -keypass android \
-              -alias manhwa \
-              -keyalg RSA -keysize 4096 -validity 10950 \
-              -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
+          if [ -f .keystore/release.keystore ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          PIN=$(tr -d '[:space:]' < signing/expected-cert.sha256)
+          if [ "$BOOTSTRAP" != "true" ] && [ "$PIN" != "BOOTSTRAP" ]; then
+            echo "::error::The signing key is missing (Actions cache android-release-keystore-v2). Minting a new one here would rotate the certificate and leave every existing install unable to update, so this run stops. Restore the cache entry from Actions > Caches, or start the workflow with bootstrap_signing_key after setting signing/expected-cert.sha256 to BOOTSTRAP."
+            exit 1
+          fi
+          keytool -genkeypair -v \
+            -keystore .keystore/release.keystore \
+            -storepass android -keypass android \
+            -alias manhwa \
+            -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 10950 \
+            -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
+          echo "generated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the new signing key
+        if: steps.signing-key.outputs.generated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .keystore/release.keystore
+          key: android-release-keystore-v2
+
+      - name: Point Gradle at the shared key
+        run: |
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
           echo "MT_DEBUG_KEY_ALIAS=manhwa" >> "$GITHUB_ENV"
+          keytool -list -keystore .keystore/release.keystore -storepass android | tail -2
 
       # The phone's installer matches the certificate byte for byte. A cache miss would generate a
       # different key, publish it silently, and leave every existing install unable to update
@@ -63,8 +93,11 @@ jobs:
             | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
           echo "expected=$EXPECTED"
           echo "actual  =$ACTUAL"
+          echo "### Signing certificate" >> "$GITHUB_STEP_SUMMARY"
+          echo "- expected: \`$EXPECTED\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- actual: \`$ACTUAL\`" >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::The signing key rotated; an APK signed with it cannot install over the previous release. Restore the cached keystore (cache key android-release-keystore-v1) or, if the rotation was intentional, update signing/expected-cert.sha256 and tell users to uninstall once."
+            echo "::error::The signing key rotated; an APK signed with it cannot install over the previous release. Restore the cached keystore (cache key android-release-keystore-v2) or, if the rotation was intentional, update signing/expected-cert.sha256 and tell users to uninstall once."
             exit 1
           fi
 
@@ -102,6 +135,12 @@ jobs:
               || { echo "::error::$APK has no v3 signature, which vivo/OriginOS installers require; they refuse an APK that is missing any scheme and report it as lacking a developer certificate."; exit 1; }
             unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
               || { echo "::error::META-INF/CERT.RSA is missing from $APK."; exit 1; }
+            JARREPORT="jarsigner-$(basename "$APK").txt"
+            jarsigner -verify "$APK" > "$JARREPORT" 2>&1 \
+              || { echo "::error::jarsigner rejects $APK; installers that read META-INF/*.RSA will see no developer certificate."; exit 1; }
+            grep -q "jar verified" "$JARREPORT" \
+              || { echo "::error::jarsigner does not confirm a v1 signature in $APK."; exit 1; }
+            echo "jarsigner: jar verified" | tee -a sign-report.txt
             ACTUAL=$(echo "$REPORT" | grep -i "certificate SHA-256 digest" | head -1 | sed 's/.*digest: //' | tr -d ' ')
             if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
               echo "::error::$APK is signed with $ACTUAL, not the pinned $EXPECTED; it will not install over the previous release."
@@ -115,6 +154,7 @@ jobs:
           find app/build/outputs/apk/release -name "*.apk" -exec cp {} out/ \;
           sha256sum out/*.apk | sed 's# out/# #' > out/SHA256SUMS.txt
           cp sign-report.txt out/
+          cp jarsigner-*.txt out/
           ls -lh out
           cat out/SHA256SUMS.txt
 
@@ -132,4 +172,14 @@ jobs:
             out/*.apk
             out/SHA256SUMS.txt
             out/sign-report.txt
+            out/jarsigner-*.txt
+          body: |
+            APK ký bằng một chứng chỉ cố định (v1 JAR + v2 + v3), nên bản mới **cài đè** lên bản
+            trước mà không mất dữ liệu.
+
+            Nếu máy đang có bản **2.6.5 trở về trước** (chứng chỉ cũ), hãy **gỡ ứng dụng một lần**
+            rồi cài bản này — điện thoại sẽ báo "gói có vẻ không hợp lệ / thiếu chứng chỉ nhà phát
+            triển" khi cài đè. Từ bản này trở đi mọi bản cập nhật lại cài đè bình thường.
+
+            Chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.
           generate_release_notes: true

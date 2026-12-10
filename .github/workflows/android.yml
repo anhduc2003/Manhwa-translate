@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      bootstrap_signing_key:
+        description: "Create the signing key from scratch (rotates the certificate; set signing/expected-cert.sha256 to BOOTSTRAP first)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -21,27 +26,50 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Gradle makes a key per machine when it cannot find one, so every run used to sign its
-      # APK with a fresh certificate and Android refused to install it over the previous build. One key kept in the Actions cache is what makes an update install in place; the
-      # path is passed to Gradle explicitly because the runner's ANDROID_SDK_HOME moves the
-      # directory Gradle looks in by default.
+      # Gradle makes a key per machine when it cannot find one, so every run used to sign its APK
+      # with a fresh certificate and Android refused to install it over the previous build. One key
+      # restored from the Actions cache is what makes an update install in place; the path is
+      # passed to Gradle explicitly because the runner's ANDROID_SDK_HOME moves the directory
+      # Gradle looks in by default. A cold cache must never mint a replacement on its own: that
+      # rotates the certificate and every existing install then fails to update.
       - name: Restore the signing key
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .keystore/release.keystore
-          key: android-release-keystore-v1
+          key: android-release-keystore-v2
 
-      - name: Create the signing key when the cache is cold
+      - name: Create the signing key when bootstrapping
+        id: signing-key
+        env:
+          BOOTSTRAP: ${{ github.event.inputs.bootstrap_signing_key }}
         run: |
           mkdir -p .keystore
-          if [ ! -f .keystore/release.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore .keystore/release.keystore \
-              -storepass android -keypass android \
-              -alias manhwa \
-              -keyalg RSA -keysize 4096 -validity 10950 \
-              -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
+          if [ -f .keystore/release.keystore ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          PIN=$(tr -d '[:space:]' < signing/expected-cert.sha256)
+          if [ "$BOOTSTRAP" != "true" ] && [ "$PIN" != "BOOTSTRAP" ]; then
+            echo "::error::The signing key is missing (Actions cache android-release-keystore-v2). Minting a new one here would rotate the certificate and leave every existing install unable to update, so this run stops. Restore the cache entry from Actions > Caches, or start the workflow with bootstrap_signing_key after setting signing/expected-cert.sha256 to BOOTSTRAP."
+            exit 1
+          fi
+          keytool -genkeypair -v \
+            -keystore .keystore/release.keystore \
+            -storepass android -keypass android \
+            -alias manhwa \
+            -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 10950 \
+            -dname "CN=Manhwa Translate,OU=Mobile,O=AmodsubVN,L=Ha Noi,ST=Ha Noi,C=VN"
+          echo "generated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the new signing key
+        if: steps.signing-key.outputs.generated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .keystore/release.keystore
+          key: android-release-keystore-v2
+
+      - name: Point Gradle at the shared key
+        run: |
           echo "MT_DEBUG_KEYSTORE=$GITHUB_WORKSPACE/.keystore/release.keystore" >> "$GITHUB_ENV"
           echo "MT_DEBUG_KEY_ALIAS=manhwa" >> "$GITHUB_ENV"
           keytool -list -keystore .keystore/release.keystore -storepass android | tail -2
@@ -55,8 +83,11 @@ jobs:
             | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ' :' | tr 'A-F' 'a-f')
           echo "expected=$EXPECTED"
           echo "actual  =$ACTUAL"
+          echo "### Signing certificate" >> "$GITHUB_STEP_SUMMARY"
+          echo "- expected: \`$EXPECTED\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- actual: \`$ACTUAL\`" >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::The signing key rotated; installs over the previous build will be rejected. Restore the cached keystore (cache key android-release-keystore-v1) or update signing/expected-cert.sha256 deliberately."
+            echo "::error::The signing key rotated; installs over the previous build will be rejected. Restore the cached keystore (cache key android-release-keystore-v2) or update signing/expected-cert.sha256 deliberately."
             exit 1
           fi
 

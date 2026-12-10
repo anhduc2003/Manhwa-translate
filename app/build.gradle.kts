@@ -13,6 +13,11 @@ plugins {
 val sharedDebugKeystore: File? = System.getenv("MT_DEBUG_KEYSTORE")
     ?.takeIf { it.isNotBlank() }
     ?.let { file(it) }
+    ?.also {
+        // A stale path used to fall back to this machine's debug key without a word, and the APK
+        // that came out could not install over any published build. Stop at configuration time.
+        require(it.isFile) { "MT_DEBUG_KEYSTORE points at ${it.path}, which does not exist" }
+    }
 
 // A real distribution key, when one is supplied, outranks the shared CI key.
 val releaseKeystore = System.getenv("KEYSTORE_PATH")
@@ -31,8 +36,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 82
-        versionName = "2.6.5"
+        versionCode = 83
+        versionName = "2.6.6"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -86,6 +91,10 @@ android {
             signingConfig = when {
                 hasReleaseKeystore -> signingConfigs.getByName("release")
                 sharedDebugKeystore != null -> signingConfigs.getByName("sharedDebug")
+                System.getenv("CI") != null -> error(
+                    "release APK would be signed with this runner's own debug key, and no published APK can " +
+                        "install over that. Set MT_DEBUG_KEYSTORE to the shared keystore.",
+                )
                 else -> {
                     // A machine's own debug key is not the key the published APKs use, so the
                     // build cannot install over them; say so instead of failing on the phone.
