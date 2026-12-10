@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The app icon's own mark with the tile left out: the same bubble, lines and sparkle as
-  drawable/ic_launcher.xml, filled with the brand gradient so it still reads on the light and the
-  dark background. The viewport is cropped to the mark so it fills whatever box it is drawn into;
-  keep the paths in step with ic_launcher.xml.
+  The app's mark on its own: a bubble, lines and a sparkle filled with the brand gradient so it
+  reads on the light and the dark background. The viewport is cropped to the mark so it fills
+  whatever box it is drawn into.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -25,10 +24,10 @@
                     android:startY="30"
                     android:type="linear">
                     <item
-                        android:color="#FF8A5B4B"
+                        android:color="#FF6D17E2"
                         android:offset="0" />
                     <item
-                        android:color="#FF6B3FA0"
+                        android:color="#FFF42EE1"
                         android:offset="1" />
                 </gradient>
             </aapt:attr>
