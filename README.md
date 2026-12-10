@@ -46,7 +46,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 ## Cài đặt
 
 Tải APK từ **Releases** — chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.
-APK được ký cả v1 (JAR) lẫn v2, nên bộ cài của Vivo/Funtouch vẫn đọc được chứng chỉ nhà phát triển.
+APK được ký cả v1 (JAR), v2 lẫn v3, nên bộ cài của Vivo/Funtouch vẫn đọc được chứng chỉ nhà phát triển.
 
 ## Dùng model trên máy tính (magpie)
 
@@ -73,14 +73,23 @@ Mọi APK trên trang Releases (kể cả APK debug của CI) được ký bằn
 Actions cache, nên bản mới cài đè lên bản cũ mà không mất dữ liệu. Chứng chỉ hiện tại:
 
 ```
-SHA-256 51f57a2ada1450ada027224b2b93dcd1a89fb2a562d881329cb2c9abf057b249
-DN      CN=Android Debug, O=Android, C=US
+SHA-256 659f81fd0ecb6422963feb8a77825beada16bc7b23e9e549fd932207f4671290
+DN      CN=Manhwa Translate, OU=Mobile, O=AmodsubVN, L=Ha Noi, ST=Ha Noi, C=VN
 ```
 
-`signing/expected-cert.sha256` giữ đúng dấu vân tay này; workflow Release và CI đều kiểm tra
-APK ký ra phải khớp, nếu cache khoá bị trôi (Actions xoá cache) thì build **thất bại** thay vì
-âm thầm phát hành APK không cài đè được. Mỗi release còn kèm `SHA256SUMS.txt` và
-`sign-report.txt` để đối chiếu tệp tải về.
+Khoá là RSA 2048 tự ký bằng SHA-256, cùng dạng với khoá mà bộ cài Vivo/Funtouch đã cài được
+trước đây.
+
+**Nâng từ 2.6.5 trở về trước thì phải gỡ app một lần.** Các bản đó mang chứng chỉ khác — 2.6.5 là
+`2c30913e…`, 2.6.0–2.6.3 là `51f57a2a…` — nên điện thoại từ chối cài đè và báo "gói có vẻ không
+hợp lệ / APK thiếu chứng chỉ nhà phát triển". Từ 2.6.6 trở đi chứng chỉ đứng yên.
+
+`signing/expected-cert.sha256` giữ đúng dấu vân tay này; workflow Release và CI đều kiểm tra APK
+ký ra phải khớp. Thiếu khoá (Actions xoá cache) thì build **thất bại** chứ không tự sinh khoá
+mới — tự sinh khoá mới chính là cách chứng chỉ bị trôi. Muốn xoay khoá có chủ đích: đặt
+`signing/expected-cert.sha256` thành `BOOTSTRAP`, chạy workflow với `bootstrap_signing_key`, rồi
+ghim dấu vân tay mới và nhắc người dùng gỡ app một lần. Mỗi release kèm `SHA256SUMS.txt`,
+`sign-report.txt` và `jarsigner-*.txt` để đối chiếu tệp tải về.
 
 **Lưu ý khi tự build:** chạy `./gradlew assembleRelease` trên máy không có biến
 `MT_DEBUG_KEYSTORE` sẽ ký bằng khoá debug của chính máy đó — APK này **không cài đè** được lên
