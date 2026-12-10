@@ -869,6 +869,7 @@ internal fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
             Text(
                 text = "Chưa mở trang nào",
                 style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
                 text = "Dán link chương truyện để đọc và dịch ảnh ngay trên trang.",
