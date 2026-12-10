@@ -145,13 +145,20 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
             skippedCount = skippedCount,
         )
 
-        coroutineScope {
-            awaitAll(
-                async { imageStore.encodeJpeg(source, File(dir, page.fileNameSource), quality = 92) },
-                async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) },
-                async { writeThumbnail(cleaned, File(dir, page.fileNameThumb)) },
-                async { writeRecord(page) },
-            )
+        try {
+            coroutineScope {
+                awaitAll(
+                    async { imageStore.encodeJpeg(source, File(dir, page.fileNameSource), quality = 92) },
+                    async { imageStore.encodePng(cleaned, File(dir, page.fileNameCleaned)) },
+                    async { writeThumbnail(cleaned, File(dir, page.fileNameThumb)) },
+                    async { writeRecord(page) },
+                )
+            }
+        } catch (error: Throwable) {
+            // A page whose images could not be written is not a page: remove the folder so the
+            // library never shows a record whose files are half there.
+            dir.deleteRecursively()
+            throw error
         }
 
         awaitIndexLoaded()
@@ -169,7 +176,7 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 )
                 persistGroups(_groups.value)
             }
-            pruneOldPages(updated)
+            lastPrunedCount = pruneOldPages(updated)
         }
         page
     }
@@ -334,6 +341,13 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
 
     fun thumbnailFile(page: SavedPage): File = File(directoryOf(page.id), page.fileNameThumb)
 
+    /** Free bytes on the volume the pages live on, for an honest message when a page cannot be read. */
+    fun freeSpaceBytes(): Long = runCatching { root.usableSpace }.getOrDefault(0L)
+
+    /** Pages the last save removed because the library reached its limit; 0 on every other save. */
+    var lastPrunedCount: Int = 0
+        private set
+
     /** True when the page still has a file on disk for this image; an interrupted write is not. */
     fun hasImage(page: SavedPage, kind: PageImage): Boolean {
         val file = when (kind) {
@@ -431,14 +445,21 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         }
     }
 
-    private fun pruneOldPages(pages: List<SavedPage>) {
+    /**
+     * Keeps the library inside its page limit by removing the oldest pages.
+     *
+     * The count is reported to the caller so the translation summary can say how many pages left
+     * the library; deleting them silently is what made a page "disappear" with no explanation.
+     */
+    private fun pruneOldPages(pages: List<SavedPage>): Int {
         val limit = 120
-        if (pages.size <= limit) return
+        if (pages.size <= limit) return 0
         val removed = pages.drop(limit)
         removed.forEach { directoryOf(it.id).deleteRecursively() }
         val kept = pages.take(limit)
         persistIndex(kept)
         _pages.value = kept
+        return removed.size
     }
 }
 
