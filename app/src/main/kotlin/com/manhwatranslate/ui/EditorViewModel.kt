@@ -35,7 +35,6 @@ import com.manhwatranslate.core.layout.TextAlignment
 import com.manhwatranslate.core.model.PlateShape
 import com.manhwatranslate.core.model.RegionStyleOverride
 import com.manhwatranslate.core.model.RegionTranslation
-import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.pipeline.TranslationPipeline
@@ -1033,14 +1032,11 @@ class EditorViewModel(
                     memoryVariant = settings.translationVariant(),
                     maxParallelBatches = settings.provider.parallelBatches,
                 )
-                val specificScript = targets
-                    .map { it.script }
-                    .filter { it != SourceScript.AUTO }
-                    .distinct()
-                    .singleOrNull()
                 val batch = service.translate(
                     regions = targets,
-                    script = specificScript ?: settings.sourceScript,
+                    // The service already reads each block's own script and only falls back to the
+                    // page setting for AUTO ones, so a mixed selection keeps both behaviours.
+                    script = settings.sourceScript,
                     target = settings.target,
                     minLetterCount = 0,
                     context = TranslationContext(
