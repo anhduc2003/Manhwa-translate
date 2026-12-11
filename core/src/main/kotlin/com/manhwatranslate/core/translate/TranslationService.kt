@@ -87,9 +87,16 @@ class TranslationService(
         // characters and the same reading order instead of only its own chunk. A caller that reads
         // one block again passes the whole page here on purpose; its lines are kept, so the retried
         // block still sees the rest of the page instead of only itself.
+        val dominantScript = groups.maxByOrNull { (_, group) -> group.size }?.key ?: script
+        val pageLines = context?.sourceLines?.takeIf { it.isNotEmpty() }
+            ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() }
         val pageContext = (context ?: TranslationContext()).copy(
-            sourceLines = context?.sourceLines?.takeIf { it.isNotEmpty() }
-                ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() },
+            sourceLines = pageLines,
+            // The address terms a Korean/Japanese/Chinese page actually uses are the only hard
+            // evidence of who is talking to whom; they are read here so every batch and every
+            // provider sees them, whether or not the caller looked for them.
+            addressSignals = context?.addressSignals?.takeIf { it.isNotEmpty() }
+                ?: AddressTerms.signals(pageLines, dominantScript),
         )
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
         val resultMap = HashMap<Pair<SourceScript, String>, String>()
