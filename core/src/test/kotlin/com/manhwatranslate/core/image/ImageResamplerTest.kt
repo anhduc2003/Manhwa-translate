@@ -34,6 +34,19 @@ class ImageResamplerTest {
     }
 
     @Test
+    fun `a fractional downscale weights the part of each source pixel it covers`() {
+        // Four greys shrunk to three: the middle destination pixel takes two thirds of two
+        // neighbours, so the old whole-pixel buckets (which returned 255 there) were aliasing.
+        val row = intArrayOf(argb(255, 0, 0, 0), argb(255, 255, 255, 255), argb(255, 0, 0, 0), argb(255, 255, 255, 255))
+        val scaled = ImageResampler.resize(ArgbImage(4, 1, row), 3, 1)
+        val reds = scaled.pixels.map { (it shr 16) and 0xFF }
+        assertTrue(reds[0] in 1..254, "first pixel was ${reds[0]}: a fully black sample survived")
+        assertTrue(reds[1] in 100..150, "middle pixel was ${reds[1]}, expected the coverage mean ~127")
+        assertTrue(reds[2] in 1..254, "last pixel was ${reds[2]}: a fully white sample survived")
+        assertTrue(reds[0] < reds[1] && reds[1] < reds[2], "the gradient must stay monotonic: $reds")
+    }
+
+    @Test
     fun `a thin dark line still darkens the pixel it lands in after a downscale`() {
         val paper = argb(255, 250, 250, 250)
         val ink = argb(255, 20, 20, 20)

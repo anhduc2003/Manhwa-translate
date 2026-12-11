@@ -52,7 +52,14 @@ object ImageResampler {
         }
     }
 
-    /** Box filter: every destination pixel is the mean of the source rectangle it covers. */
+    /**
+     * Area filter: every destination pixel is the mean of the source rectangle it covers, weighted
+     * by how much of each source pixel that rectangle actually takes.
+     *
+     * A whole-pixel bucket is not enough for a fractional reduction — shrinking [0,255,0,255] to
+     * three pixels would keep a fully black and a fully white sample and alias the strokes it is
+     * supposed to protect. The coverage weights below are what make a 4→3 or 7→5 reduction smooth.
+     */
     private fun shrink(
         src: IntArray,
         srcWidth: Int,
@@ -62,44 +69,49 @@ object ImageResampler {
         dstHeight: Int,
         dstOffset: Int,
     ) {
-        val left = IntArray(dstWidth)
-        val right = IntArray(dstWidth)
+        val firstColumn = IntArray(dstWidth)
+        val afterColumn = IntArray(dstWidth)
         for (x in 0 until dstWidth) {
-            val from = x * srcWidth / dstWidth
-            var to = ((x + 1) * srcWidth) / dstWidth
-            if (to <= from) to = from + 1
-            left[x] = from
-            right[x] = minOf(to, srcWidth)
+            firstColumn[x] = (x.toLong() * srcWidth / dstWidth).toInt()
+            afterColumn[x] = (((x + 1L) * srcWidth + dstWidth - 1) / dstWidth).toInt().coerceAtMost(srcWidth)
         }
         for (y in 0 until dstHeight) {
-            val rowFrom = y * srcHeight / dstHeight
-            var rowTo = ((y + 1) * srcHeight) / dstHeight
-            if (rowTo <= rowFrom) rowTo = rowFrom + 1
-            val end = minOf(rowTo, srcHeight)
+            val ySpanStart = y.toLong() * srcHeight
+            val ySpanEnd = (y + 1L) * srcHeight
+            val firstRow = (ySpanStart / dstHeight).toInt()
+            val afterRow = ((ySpanEnd + dstHeight - 1) / dstHeight).toInt().coerceAtMost(srcHeight)
             val outRow = dstOffset + y * dstWidth
             for (x in 0 until dstWidth) {
-                var a = 0
-                var r = 0
-                var g = 0
-                var b = 0
-                var count = 0
-                for (sy in rowFrom until end) {
-                    var offset = sy * srcWidth + left[x]
-                    val stop = sy * srcWidth + right[x]
-                    while (offset < stop) {
-                        val argb = src[offset]
-                        a += argb ushr 24 and 0xFF
-                        r += argb ushr 16 and 0xFF
-                        g += argb ushr 8 and 0xFF
-                        b += argb and 0xFF
-                        offset++
-                        count++
+                val xSpanStart = x.toLong() * srcWidth
+                val xSpanEnd = (x + 1L) * srcWidth
+                var a = 0L
+                var r = 0L
+                var g = 0L
+                var b = 0L
+                var total = 0L
+                for (sy in firstRow until afterRow) {
+                    val rowStart = sy.toLong() * dstHeight
+                    val wy = minOf(ySpanEnd, rowStart + dstHeight) - maxOf(ySpanStart, rowStart)
+                    if (wy <= 0L) continue
+                    val rowOffset = sy * srcWidth
+                    for (sx in firstColumn[x] until afterColumn[x]) {
+                        val columnStart = sx.toLong() * dstWidth
+                        val wx = minOf(xSpanEnd, columnStart + dstWidth) - maxOf(xSpanStart, columnStart)
+                        if (wx <= 0L) continue
+                        val weight = wx * wy
+                        val argb = src[rowOffset + sx]
+                        a += (argb ushr 24 and 0xFF) * weight
+                        r += (argb ushr 16 and 0xFF) * weight
+                        g += (argb ushr 8 and 0xFF) * weight
+                        b += (argb and 0xFF) * weight
+                        total += weight
                     }
                 }
-                if (count == 0) {
-                    dst[outRow + x] = 0
+                dst[outRow + x] = if (total == 0L) {
+                    0
                 } else {
-                    dst[outRow + x] = (a / count shl 24) or (r / count shl 16) or (g / count shl 8) or (b / count)
+                    ((a / total).toInt() shl 24) or ((r / total).toInt() shl 16) or
+                        ((g / total).toInt() shl 8) or (b / total).toInt()
                 }
             }
         }

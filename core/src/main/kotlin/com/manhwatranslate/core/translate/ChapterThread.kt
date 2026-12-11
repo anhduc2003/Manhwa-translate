@@ -13,41 +13,49 @@ import com.manhwatranslate.core.model.SourceScript
  * This keeps a short, bounded record — the last few pages' source/translation pairs, the address
  * terms the chapter has shown, and the pronoun pair the translation has settled into — and hands it
  * to the next page's prompt as read-only context.
+ *
+ * The record is keyed by page, not by arrival: three strips are in flight at once, so page 4 can
+ * finish before page 3. A page only ever sees the lines of the pages before it (and, for a tall
+ * page cut into slices, the slices already finished above it), never dialogue from a later page.
  */
 class ChapterThread(
     private val pairLimit: Int = 16,
     private val noteLimit: Int = 8,
 ) {
 
-    private val pairs = ArrayDeque<TranslationPair>()
+    private val pages = LinkedHashMap<Int, MutableList<TranslationPair>>()
     private val notes = LinkedHashSet<String>()
     private var settledPronoun: String = ""
     private var key: String = ""
+    private var storedPairs = 0
 
     /** Starts a fresh chapter when the reader moves to another page of the site. */
     @Synchronized
     fun begin(chapterKey: String) {
         if (chapterKey == key) return
         key = chapterKey
-        pairs.clear()
+        pages.clear()
         notes.clear()
         settledPronoun = ""
+        storedPairs = 0
     }
 
     @Synchronized
     fun reset() {
         key = ""
-        pairs.clear()
+        pages.clear()
         notes.clear()
         settledPronoun = ""
+        storedPairs = 0
     }
 
     /**
-     * Adds one finished piece of the chapter — a page, or one slice of a tall page — in reading
-     * order. Called as each piece lands, so the next piece already sees its predecessor.
+     * Adds one finished piece of the chapter — a page, or one slice of a tall page — under the
+     * strip's own [stripIndex] (the reader's 0-based image index). Called as each piece lands, so the next piece already sees its
+     * predecessor; a piece that finishes early still waits its turn in the reading order.
      */
     @Synchronized
-    fun record(script: SourceScript, translated: List<TranslationPair>) {
+    fun record(stripIndex: Int, script: SourceScript, translated: List<TranslationPair>) {
         if (translated.isEmpty()) return
         val clean = translated.mapNotNull { pair ->
             val source = pair.source.replace('\n', ' ').trim()
@@ -55,10 +63,11 @@ class ChapterThread(
             if (source.isEmpty() || target.isEmpty() || source == target) null else TranslationPair(source, target)
         }
         if (clean.isEmpty()) return
-        clean.forEach { pair ->
-            pairs.addLast(pair)
-            while (pairs.size > pairLimit) pairs.removeFirst()
+        pages.getOrPut(stripIndex) { ArrayList() }.apply {
+            addAll(clean)
+            storedPairs += clean.size
         }
+        trimToLimit()
         val addressScript = if (script.isAuto) dominantScript(clean) else script
         AddressTerms.signals(clean.map { it.source }, addressScript, limit = noteLimit).forEach {
             notes.add(it.note())
@@ -70,32 +79,53 @@ class ChapterThread(
         pronounPairIn(clean.joinToString("\n") { it.translated })?.let { settledPronoun = it }
     }
 
-    /** The context the next page translates with: what came before, without this page's own lines. */
+    /**
+     * The context a piece at [stripIndex] translates with: every line of the pages before it, plus
+     * the slices of its own page that already finished, and never a later page's dialogue.
+     */
     @Synchronized
     fun context(
+        stripIndex: Int,
         pageUrl: String,
-        pageIndex: Int,
         pageCount: Int,
         chapterTitle: String = "",
         sourceLines: List<String> = emptyList(),
-    ): TranslationContext = TranslationContext(
-        pageUrl = pageUrl,
-        pageIndex = pageIndex,
-        pageCount = pageCount,
-        chapterTitle = chapterTitle,
-        sourceLines = sourceLines,
-        recentPairs = pairs.toList(),
-        continuityNotes = buildList {
-            if (settledPronoun.isNotBlank()) {
-                add(
-                    "Cặp xưng hô đã dùng từ các trang trước của chương: $settledPronoun — " +
-                        "giữ nguyên nếu vẫn cùng quan hệ, chỉ đổi khi cảnh đổi rõ rệt",
-                )
-            }
-            addAll(notes)
-        },
-        settledPronounPair = settledPronoun,
-    )
+    ): TranslationContext {
+        val earlier = ArrayList<TranslationPair>(storedPairs)
+        for ((index, pairs) in pages.toSortedMap()) {
+            if (index > stripIndex) break
+            earlier += pairs
+        }
+        return TranslationContext(
+            pageUrl = pageUrl,
+            pageIndex = stripIndex + 1,
+            pageCount = pageCount,
+            chapterTitle = chapterTitle,
+            sourceLines = sourceLines,
+            recentPairs = earlier.takeLast(pairLimit),
+            continuityNotes = buildList {
+                if (settledPronoun.isNotBlank()) {
+                    add(
+                        "Cặp xưng hô đã dùng từ các trang trước của chương: $settledPronoun — " +
+                            "giữ nguyên nếu vẫn cùng quan hệ, chỉ đổi khi cảnh đổi rõ rệt",
+                    )
+                }
+                addAll(notes)
+            },
+            settledPronounPair = settledPronoun,
+        )
+    }
+
+    private fun trimToLimit() {
+        while (storedPairs > pairLimit && pages.isNotEmpty()) {
+            val oldestIndex = pages.keys.minOrNull() ?: return
+            val oldest = pages[oldestIndex] ?: return
+            val dropped = oldest.size.coerceAtMost(storedPairs - pairLimit)
+            repeat(dropped) { oldest.removeAt(0) }
+            storedPairs -= dropped
+            if (oldest.isEmpty()) pages.remove(oldestIndex)
+        }
+    }
 
     private fun dominantScript(pairs: List<TranslationPair>): SourceScript =
         pairs.groupingBy { scriptOf(it.source) }.eachCount()
