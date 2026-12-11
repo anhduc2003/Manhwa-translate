@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.manhwatranslate.ai.AiProviderPreset
+import com.manhwatranslate.core.edit.EditorTool
 import com.manhwatranslate.ui.AiChatMessageUi
 import com.manhwatranslate.ui.EditorUiState
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
@@ -142,7 +143,7 @@ fun AiAssistantBottomSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Trợ lý AI · 150 Công cụ",
+                        "Trợ lý AI · ${EditorTool.entries.size} Công cụ",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -153,6 +154,15 @@ fun AiAssistantBottomSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (state.selectedRegionIds.isNotEmpty()) {
+                        Text(
+                            "Đang chọn ${state.selectedRegionIds.size} khung — lệnh không nêu vùng sẽ áp cho cả vùng chọn",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (activeTab == 0 && state.aiChatMessages.isNotEmpty()) {
                     IconButton(onClick = onClearChat, modifier = Modifier.size(34.dp)) {

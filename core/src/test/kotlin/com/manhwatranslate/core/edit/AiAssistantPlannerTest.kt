@@ -25,6 +25,28 @@ class AiAssistantPlannerTest {
     )
 
     @Test
+    fun `a marquee selection becomes the default target of commands without a region`() {
+        val snapshot = sampleSnapshot().copy(selectedRegionId = 0, selectedRegionIds = listOf(0, 2))
+        val plan = AiAssistantPlanParser.parse(
+            """{"reply":"Đã chọn xong","actions":[{"type":"run_tool","tool":23}]}""",
+            snapshot,
+        )
+        assertNotNull(plan)
+        val runTool = plan!!.actions.single() as AiCommandAction.RunTool
+        // Omitted targets stay open so the executor follows a select_region earlier in the plan.
+        assertEquals(null, runTool.regionIds)
+
+        val prompt = AiAssistantPromptBuilder.userPrompt(
+            snapshot = snapshot,
+            recentHistory = emptyList(),
+            userCommand = "làm đậm các khung đang chọn",
+            includeDiagnostics = false,
+        )
+        assertTrue(prompt.contains("2 khung"), "the prompt must tell the model the whole selection is in play")
+        assertTrue(prompt.contains("ids=0,2"))
+    }
+
+    @Test
     fun `parses fenced LLM JSON containing multiple tools styles and text edits`() {
         val raw = """
             <think>plan carefully</think>

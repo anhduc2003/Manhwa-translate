@@ -115,9 +115,15 @@ object CanvasRetouch {
         points: List<PointF2>,
         radiusPx: Float,
         hardness: Float = 0.85f,
+        clipTo: RectI? = null,
     ): ImagePatch? {
         if (source.width != target.width || source.height != target.height) return null
-        val bounds = strokeBounds(points, radiusPx, target.width, target.height) ?: return null
+        val strokeArea = strokeBounds(points, radiusPx, target.width, target.height) ?: return null
+        val bounds = if (clipTo == null) {
+            strokeArea
+        } else {
+            strokeArea.intersection(clipTo) ?: return null
+        }
         val before = snapshot(target, bounds)
         val aMask = FloatArray(bounds.width * bounds.height)
         stampStrokeCoverage(points, bounds, radiusPx.coerceAtLeast(1f), hardness.coerceIn(0.1f, 1f), aMask)

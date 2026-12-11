@@ -41,6 +41,9 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
 | **Thư viện** | Dịch một ảnh thì ảnh đó đứng riêng ở mục Ảnh lẻ; dịch từ hai ảnh trở lên mới thành nhóm có tên. Kéo ảnh lẻ thả lên nhóm để đưa vào nhóm, kéo nhóm lên nhóm để gộp, chọn tất cả để xoá, đổi tên và thêm ảnh vào nhóm có sẵn. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
+| **Khoanh & sửa hàng loạt** | Kéo khoanh như kéo chuột trên máy tính để chọn nhiều khung một lượt, kéo bên trong vùng chọn để dời cả nhóm, rồi xoá, nhân đôi, đổi style, dịch lại hoặc gọi AI xử lý cùng lúc. |
+| **Cắt · xoay · lật tự do** | Kéo khoanh một vùng ảnh gốc để cắt ra, xoay mọi góc, lật ngang/dọc rồi dán lại vào trang; khung chữ cũng cắt lại tự do theo vùng vừa kéo. |
+| **Vẽ lại nét bị xoá** | Nối lại nét vẽ bị mất khi tẩy chữ bằng một nút, hoặc quét cọ khôi phục trong đúng vùng khoanh để lấy lại phần bị xoá sai. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 
 ## Cài đặt

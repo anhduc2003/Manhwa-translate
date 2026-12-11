@@ -27,7 +27,7 @@ enum class ToolInteractionMode {
 }
 
 /**
- * Complete catalog of 150 canvas editing tools (#1..#150) for Manhwa translation, typesetting,
+ * Complete catalog of 160 canvas editing tools (#1..#160) for Manhwa translation, typesetting,
  * cleaning, redrawing, and fast studio editing.
  */
 enum class EditorTool(
@@ -38,8 +38,8 @@ enum class EditorTool(
     val interactionMode: ToolInteractionMode,
     val description: String,
 ) {
-    // ---- 1..10 & 51..58: REGION (18 tools) ----
-    SELECT_MOVE(1, "Chọn & Di chuyển", "Di chuyển", ToolCategory.REGION, ToolInteractionMode.REGION_MANIPULATION, "Chạm chọn và kéo khung chữ tới vị trí mới"),
+    // ---- 1..10, 51..58, 151..157 & 160: REGION (26 tools) ----
+    SELECT_MOVE(1, "Chọn & Di chuyển", "Di chuyển", ToolCategory.REGION, ToolInteractionMode.REGION_MANIPULATION, "Chạm chọn một khung, kéo khoanh nhiều khung như kéo chuột, rồi kéo cả nhóm tới vị trí mới"),
     RESIZE_BOX(2, "Đổi kích thước khung", "Cỡ khung", ToolCategory.REGION, ToolInteractionMode.REGION_MANIPULATION, "Kéo các góc để nới rộng hoặc thu gọn khung"),
     ADD_TEXT_BOX(3, "Thêm khung chữ mới", "Thêm khung", ToolCategory.REGION, ToolInteractionMode.DRAG_RECT, "Kéo vẽ khung mới trên trang để thêm lời thoại"),
     DUPLICATE_REGION(4, "Nhân đôi khung", "Nhân đôi", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Tạo bản sao của khung và định dạng đang chọn"),
@@ -218,7 +218,21 @@ enum class EditorTool(
     EXPORT_PNG_HQ(147, "Lưu ảnh PNG chất lượng gốc", "Lưu ảnh", ToolCategory.PAGE, ToolInteractionMode.INSTANT_OR_PANEL, "Xuất bản dịch hoàn chỉnh độ phân giải gốc vào thư viện"),
     SHARE_PAGE(148, "Chia sẻ nhanh trang truyện", "Chia sẻ", ToolCategory.PAGE, ToolInteractionMode.INSTANT_OR_PANEL, "Gửi ảnh đã dịch qua các ứng dụng khác"),
     PREV_PAGE(149, "Chuyển trang trước", "Trang trước", ToolCategory.PAGE, ToolInteractionMode.INSTANT_OR_PANEL, "Mở trang trước đó trong cùng chương"),
-    NEXT_PAGE(150, "Chuyển trang tiếp theo", "Trang sau", ToolCategory.PAGE, ToolInteractionMode.INSTANT_OR_PANEL, "Mở trang tiếp theo trong cùng chương");
+    NEXT_PAGE(150, "Chuyển trang tiếp theo", "Trang sau", ToolCategory.PAGE, ToolInteractionMode.INSTANT_OR_PANEL, "Mở trang tiếp theo trong cùng chương"),
+
+    // ---- 151..157: MARQUEE & FREE CROP (drag-select, group editing, free transform) ----
+    CROP_TRANSFORM(151, "Cắt vùng khoanh & biến đổi", "Cắt vùng", ToolCategory.REGION, ToolInteractionMode.DRAG_RECT, "Kéo khoanh tự do một vùng ảnh gốc rồi xoay, lật tuỳ ý trước khi dán lại"),
+    SELECT_ALL_REGIONS(152, "Chọn tất cả khung", "Chọn hết", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Chọn mọi khung chữ trên trang để xử lý hàng loạt"),
+    MARQUEE_ADDITIVE(153, "Khoanh cộng dồn vùng chọn", "Cộng vùng", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Bật để mỗi lần khoanh hoặc chạm là cộng thêm vào vùng đang chọn thay vì thay thế"),
+    ROTATE_CROP_LEFT(154, "Xoay vùng cắt 90° trái", "Xoay trái", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Xoay phần ảnh vừa cắt ngược chiều kim đồng hồ 90°"),
+    ROTATE_CROP_RIGHT(155, "Xoay vùng cắt 90° phải", "Xoay phải", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Xoay phần ảnh vừa cắt theo chiều kim đồng hồ 90°"),
+    FLIP_CROP_HORIZONTAL(156, "Lật ngang vùng cắt", "Lật ngang", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Soi gương phần ảnh vừa cắt theo trục dọc"),
+    FLIP_CROP_VERTICAL(157, "Lật dọc vùng cắt", "Lật dọc", ToolCategory.REGION, ToolInteractionMode.INSTANT_OR_PANEL, "Soi gương phần ảnh vừa cắt theo trục ngang"),
+
+    // ---- 158..159: ERASE REPAIR (redraw lost strokes, restore by hand) ----
+    AUTO_REDRAW_STROKES(158, "Vẽ lại nét vùng bị xoá", "Vẽ lại nét", ToolCategory.RETOUCH, ToolInteractionMode.INSTANT_OR_PANEL, "Tự động nối lại nét vẽ bị xoá nhầm khi tẩy chữ trong khung đang chọn"),
+    RESTORE_BRUSH_IN_SELECTION(159, "Cọ khôi phục trong vùng khoanh", "Khôi phục vùng", ToolCategory.RETOUCH, ToolInteractionMode.BRUSH_STROKE, "Quét trong vùng đang chọn để lấy lại nét gốc bị xoá sai, không lan ra ngoài vùng"),
+    CROP_REGION_FRAME(160, "Cắt lại khung chữ tự do", "Cắt khung", ToolCategory.REGION, ToolInteractionMode.DRAG_RECT, "Kéo một khung bất kỳ trên ảnh để đặt lại khung chữ đang chọn — cắt xén tự do mọi hướng");
 
     companion object {
         fun byCategory(category: ToolCategory): List<EditorTool> =

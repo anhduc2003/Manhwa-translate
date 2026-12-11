@@ -45,21 +45,27 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Healing
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -69,6 +75,7 @@ import androidx.compose.material.icons.outlined.Redo
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -112,6 +119,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
@@ -230,6 +238,7 @@ internal fun EditorContent(
                 subtitle = page?.let {
                     listOfNotNull(
                         "${it.regions.size} vùng",
+                        "chọn ${state.selectedRegionIds.size}".takeIf { _ -> state.selectedRegionIds.size > 1 },
                         "#${state.activeTool.number} ${state.activeTool.shortLabel}",
                         state.faceLabel.takeIf { label -> label.isNotBlank() },
                     ).joinToString(" · ")
@@ -379,6 +388,9 @@ internal fun EditorContent(
                     bitmap = bitmap,
                     regions = page.regions,
                     selectedRegionId = state.selectedRegionId,
+                    selectedRegionIds = state.selectedRegionIds,
+                    cropTransform = state.cropTransform,
+                    multiSelectAdditive = state.multiSelectAdditive,
                     pendingMergeSourceId = state.pendingMergeSourceId,
                     showBoxes = state.showBoxes && !state.showOriginal && !state.peekCleanedOnly,
                     showGrid = state.showGrid,
@@ -389,6 +401,8 @@ internal fun EditorContent(
                     cloneAnchor = state.cloneAnchor,
                     zoomCommand = state.zoomCommand,
                     onSelectRegion = { viewModel.selectRegion(it) },
+                    onToggleRegion = { viewModel.toggleRegionSelection(it) },
+                    onMarqueeSelect = { viewModel.selectRegionsInRect(it) },
                     onMoveRegion = { dx, dy -> viewModel.moveSelectedRegionBy(dx, dy) },
                     onResizeRegion = { box -> viewModel.resizeSelectedRegion(box) },
                     onDragLine = { start, end -> viewModel.applyRetouchLine(start, end) },
@@ -402,12 +416,33 @@ internal fun EditorContent(
                             EditorTool.DRAW_ROUNDED_BOX_CLEAN,
                             EditorTool.CLEAN_RESIDUAL_INK_RECT,
                             EditorTool.RESTORE_RECT_ORIGINAL -> viewModel.applyRetouchRect(rect)
+                            EditorTool.CROP_TRANSFORM -> viewModel.beginCropTransform(rect)
+                            EditorTool.CROP_REGION_FRAME -> viewModel.reframeSelectedRegion(rect)
                             else -> Unit
                         }
                     },
                     onBrushStroke = { points -> viewModel.applyRetouchStroke(points) },
                     onSetCloneAnchor = { pt -> viewModel.setCloneAnchor(pt) },
                     onTapPointTool = { x, y -> viewModel.handleCanvasTapEyedropperOrBucket(x, y) },
+                    onMoveCrop = { dx, dy -> viewModel.moveCropBy(dx, dy) },
+                )
+            }
+
+            if (!state.loading && page != null && state.selectedRegionIds.size > 1) {
+                SelectionActionBar(
+                    count = state.selectedRegionIds.size,
+                    additive = state.multiSelectAdditive,
+                    onToggleAdditive = { viewModel.setMultiSelectAdditive(!state.multiSelectAdditive) },
+                    onAi = { viewModel.openAiForSelection() },
+                    onRetranslate = { viewModel.retranslateSelected() },
+                    onRedraw = { viewModel.autoRedrawStrokes() },
+                    onRestoreBrush = { viewModel.activateTool(EditorTool.RESTORE_BRUSH_IN_SELECTION) },
+                    onDuplicate = { viewModel.duplicateSelected() },
+                    onDelete = { viewModel.deleteSelected() },
+                    onClear = { viewModel.clearRegionSelection() },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, end = 10.dp, top = 54.dp),
                 )
             }
 
@@ -511,7 +546,7 @@ internal fun EditorContent(
 
             // Floating quick pill when a region is selected (fast 1-tap restore/edit/delete without opening full dock)
             val selRegion = state.selectedRegion
-            if (selRegion != null && !state.showOriginal) {
+            if (selRegion != null && !state.showOriginal && state.selectedRegionIds.size <= 1) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -716,11 +751,14 @@ internal fun EditorContent(
 private enum class DragCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
 @Composable
-private fun InteractiveCanvasViewport(
+internal fun InteractiveCanvasViewport(
     pageId: String,
     bitmap: ImageBitmap,
     regions: List<TextRegion>,
     selectedRegionId: Int?,
+    selectedRegionIds: Set<Int>,
+    cropTransform: CropTransformUi?,
+    multiSelectAdditive: Boolean,
     pendingMergeSourceId: Int?,
     showBoxes: Boolean,
     showGrid: Boolean,
@@ -731,6 +769,8 @@ private fun InteractiveCanvasViewport(
     cloneAnchor: PointF2?,
     zoomCommand: ZoomCommand?,
     onSelectRegion: (Int?) -> Unit,
+    onToggleRegion: (Int) -> Unit,
+    onMarqueeSelect: (RectI) -> Unit,
     onMoveRegion: (Int, Int) -> Unit,
     onResizeRegion: (RectI) -> Unit,
     onDragLine: (PointF2, PointF2) -> Unit,
@@ -738,6 +778,7 @@ private fun InteractiveCanvasViewport(
     onBrushStroke: (List<PointF2>) -> Unit,
     onSetCloneAnchor: (PointF2) -> Unit,
     onTapPointTool: (Int, Int) -> Unit,
+    onMoveCrop: (Int, Int) -> Unit,
 ) {
     var canvasSize by remember { mutableStateOf(Size.Zero) }
     var lastCanvasSize by remember(pageId) { mutableStateOf(Size.Zero) }
@@ -754,6 +795,9 @@ private fun InteractiveCanvasViewport(
     val accents = LocalAccents.current
     val currentRegions by rememberUpdatedState(regions)
     val currentSelectedId by rememberUpdatedState(selectedRegionId)
+    val currentSelectedIds by rememberUpdatedState(selectedRegionIds)
+    val currentCrop by rememberUpdatedState(cropTransform)
+    val currentAdditive by rememberUpdatedState(multiSelectAdditive)
     val currentTool by rememberUpdatedState(activeTool)
     val currentCloneAnchor by rememberUpdatedState(cloneAnchor)
     val currentLockPan by rememberUpdatedState(lockSingleFingerPan)
@@ -825,7 +869,11 @@ private fun InteractiveCanvasViewport(
                 scale = next
             }
             ZoomAction.ZOOM_TO_SELECTED -> {
-                val sel = currentRegions.firstOrNull { it.id == currentSelectedId } ?: return@LaunchedEffect
+                val selectedIds = currentSelectedIds.ifEmpty { setOfNotNull(currentSelectedId) }
+                val sel = currentRegions
+                    .filter { it.id in selectedIds }
+                    .reduceOrNull { a, b -> if (a.box.area >= b.box.area) a else b }
+                    ?: return@LaunchedEffect
                 val targetScale = min(
                     canvasSize.width / (sel.box.width * 1.8f).coerceAtLeast(80f),
                     canvasSize.height / (sel.box.height * 2.2f).coerceAtLeast(80f),
@@ -856,6 +904,18 @@ private fun InteractiveCanvasViewport(
             ?.first
     }
 
+    fun regionAt(imgPos: Offset, candidates: List<TextRegion>): TextRegion? {
+        val ix = imgPos.x.roundToInt()
+        val iy = imgPos.y.roundToInt()
+        return candidates
+            .filter { it.box.expanded(12).contains(ix, iy) }
+            .sortedWith(
+                compareByDescending<TextRegion> { it.styleOverride?.zOrder ?: 0 }
+                    .thenBy { it.box.area },
+            )
+            .firstOrNull()
+    }
+
     val isSegmentTool = activeTool == EditorTool.LINE_BRUSH || activeTool == EditorTool.DRAW_SPEECH_TAIL
 
     Box(
@@ -868,31 +928,56 @@ private fun InteractiveCanvasViewport(
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     val mode = if (currentLockPan) ToolInteractionMode.INSTANT_OR_PANEL else currentTool.interactionMode
                     val startImg = screenToImage(firstDown.position)
-                    val selected = currentRegions.firstOrNull { it.id == currentSelectedId }
-                    val locked = selected?.styleOverride?.locked == true
+                    val selectionSet = currentSelectedIds.ifEmpty { setOfNotNull(currentSelectedId) }
+                    val selectedRegions = currentRegions.filter { it.id in selectionSet }
+                    val primary = selectedRegions.firstOrNull { it.id == currentSelectedId }
+                        ?: selectedRegions.firstOrNull()
+                    val cropSession = currentCrop
 
                     var dragCorner: DragCorner? = null
                     var draggingMove = false
-                    if (mode == ToolInteractionMode.REGION_MANIPULATION && selected != null && !locked) {
-                        dragCorner = hitCorner(selected, startImg)
-                        if (dragCorner == null && selected.box.expanded(8).contains(startImg.x.roundToInt(), startImg.y.roundToInt())) {
-                            draggingMove = true
+                    var draggingMarquee = false
+                    var pendingSelectId: Int? = null
+                    if (cropSession == null && mode == ToolInteractionMode.REGION_MANIPULATION) {
+                        if (selectedRegions.size == 1 && primary != null && primary.styleOverride?.locked != true) {
+                            dragCorner = hitCorner(primary, startImg)
+                        }
+                        if (dragCorner == null) {
+                            val ix = startImg.x.roundToInt()
+                            val iy = startImg.y.roundToInt()
+                            val onSelection = selectedRegions.any { it.box.expanded(8).contains(ix, iy) }
+                            val hit = regionAt(startImg, currentRegions)
+                            when {
+                                // Dragging inside the selection moves the whole group at once.
+                                onSelection -> draggingMove = true
+                                hit != null && hit.styleOverride?.locked != true -> {
+                                    draggingMove = true
+                                    pendingSelectId = hit.id
+                                }
+                                // Dragging on empty canvas draws the marquee that catches blocks.
+                                else -> {
+                                    draggingMarquee = true
+                                    previewRectStart = startImg
+                                    previewRectEnd = startImg
+                                }
+                            }
                         }
                     }
 
                     val strokeBuf = ArrayList<PointF2>()
-                    if (mode == ToolInteractionMode.BRUSH_STROKE) {
+                    if (cropSession == null && mode == ToolInteractionMode.BRUSH_STROKE) {
                         val pt = PointF2(startImg.x, startImg.y)
                         strokeBuf += pt
                         previewStroke.clear()
                         previewStroke.add(pt)
-                    } else if (mode == ToolInteractionMode.DRAG_RECT) {
+                    } else if (cropSession == null && mode == ToolInteractionMode.DRAG_RECT) {
                         previewRectStart = startImg
                         previewRectEnd = startImg
                     }
 
                     var multiTouchUsed = false
                     var movedPx = 0f
+                    var cropDrag = Offset.Zero
                     var lastScreen = firstDown.position
 
                     while (true) {
@@ -926,6 +1011,14 @@ private fun InteractiveCanvasViewport(
                         movedPx += hypot(deltaScreen.x, deltaScreen.y)
                         val curImg = screenToImage(change.position)
 
+                        if (cropSession != null) {
+                            // The floating crop follows the finger, in page pixels, so its centre
+                            // matches what the reader sees at any zoom level.
+                            cropDrag += Offset(deltaScreen.x / scale, deltaScreen.y / scale)
+                            change.consume()
+                            continue
+                        }
+
                         when (mode) {
                             ToolInteractionMode.BRUSH_STROKE -> {
                                 val pt = PointF2(curImg.x, curImg.y)
@@ -939,8 +1032,8 @@ private fun InteractiveCanvasViewport(
                             }
                             ToolInteractionMode.EYEDROPPER -> change.consume()
                             ToolInteractionMode.REGION_MANIPULATION -> {
-                                if (dragCorner != null && selected != null) {
-                                    val b = selected.box
+                                if (dragCorner != null && primary != null) {
+                                    val b = primary.box
                                     val ix = curImg.x.roundToInt()
                                     val iy = curImg.y.roundToInt()
                                     previewResizeBox = when (dragCorner) {
@@ -951,7 +1044,15 @@ private fun InteractiveCanvasViewport(
                                     }
                                     change.consume()
                                 } else if (draggingMove) {
+                                    if (pendingSelectId != null && movedPx > 6f) {
+                                        // Dragging a block that was not selected picks it first.
+                                        onSelectRegion(pendingSelectId)
+                                        pendingSelectId = null
+                                    }
                                     previewMoveDelta = Offset(curImg.x - startImg.x, curImg.y - startImg.y)
+                                    change.consume()
+                                } else if (draggingMarquee) {
+                                    previewRectEnd = curImg
                                     change.consume()
                                 } else if (movedPx > 6f) {
                                     offset += deltaScreen
@@ -965,6 +1066,13 @@ private fun InteractiveCanvasViewport(
                                 }
                             }
                         }
+                    }
+
+                    if (!multiTouchUsed && cropSession != null) {
+                        if (movedPx >= 6f && (cropDrag.x != 0f || cropDrag.y != 0f)) {
+                            onMoveCrop(cropDrag.x.roundToInt(), cropDrag.y.roundToInt())
+                        }
+                        return@awaitEachGesture
                     }
 
                     if (!multiTouchUsed) {
@@ -1001,22 +1109,28 @@ private fun InteractiveCanvasViewport(
                             ToolInteractionMode.REGION_MANIPULATION, ToolInteractionMode.INSTANT_OR_PANEL -> {
                                 val resized = previewResizeBox
                                 val moved = previewMoveDelta
+                                val marqueeStart = previewRectStart
+                                val marqueeEnd = previewRectEnd
                                 previewResizeBox = null
                                 previewMoveDelta = Offset.Zero
+                                previewRectStart = null
+                                previewRectEnd = null
                                 when {
                                     resized != null -> onResizeRegion(resized)
                                     draggingMove && !wasTap -> onMoveRegion(moved.x.roundToInt(), moved.y.roundToInt())
+                                    draggingMarquee && !wasTap && marqueeStart != null && marqueeEnd != null -> {
+                                        onMarqueeSelect(
+                                            RectI(
+                                                min(marqueeStart.x, marqueeEnd.x).roundToInt(),
+                                                min(marqueeStart.y, marqueeEnd.y).roundToInt(),
+                                                max(marqueeStart.x, marqueeEnd.x).roundToInt(),
+                                                max(marqueeStart.y, marqueeEnd.y).roundToInt(),
+                                            ),
+                                        )
+                                    }
                                     wasTap && !currentLockPan -> {
-                                        val ix = startImg.x.roundToInt()
-                                        val iy = startImg.y.roundToInt()
-                                        val hit = currentRegions
-                                            .filter { it.box.expanded(12).contains(ix, iy) }
-                                            .sortedWith(
-                                                compareByDescending<TextRegion> { it.styleOverride?.zOrder ?: 0 }
-                                                    .thenBy { it.box.area },
-                                            )
-                                            .firstOrNull()
-                                        onSelectRegion(hit?.id)
+                                        val hit = regionAt(startImg, currentRegions)
+                                        if (hit != null && currentAdditive) onToggleRegion(hit.id) else onSelectRegion(hit?.id)
                                     }
                                 }
                             }
@@ -1064,10 +1178,13 @@ private fun InteractiveCanvasViewport(
                     )
                 }
 
+                val activeSelection = selectedRegionIds.ifEmpty { setOfNotNull(selectedRegionId) }
+
                 if (showBoxes) {
                     val strokeWidth = max(1.5f, 2.2f / scale)
+                    val selectedDisplayBoxes = ArrayList<RectI>(activeSelection.size)
                     regions.forEach { region ->
-                        val selected = region.id == selectedRegionId
+                        val selected = region.id in activeSelection
                         val override = region.styleOverride
                         val isHidden = override?.hidden == true
                         val isLocked = override?.locked == true
@@ -1079,6 +1196,7 @@ private fun InteractiveCanvasViewport(
                             )
                             else -> region.box
                         }
+                        if (selected) selectedDisplayBoxes += displayBox
                         val color = when {
                             region.id == pendingMergeSourceId -> Color(0xFFF04CB8)
                             selected -> accents.selection
@@ -1100,7 +1218,13 @@ private fun InteractiveCanvasViewport(
                                 pathEffect = if (isHidden) PathEffect.dashPathEffect(floatArrayOf(10f / scale, 6f / scale)) else null,
                             ),
                         )
-                        if (selected && !isLocked && activeTool.interactionMode == ToolInteractionMode.REGION_MANIPULATION) {
+                        // Handles belong to a single block; a group is dragged as a whole instead.
+                        if (
+                            selected &&
+                            activeSelection.size == 1 &&
+                            !isLocked &&
+                            activeTool.interactionMode == ToolInteractionMode.REGION_MANIPULATION
+                        ) {
                             val handleR = max(6f, 8f / scale)
                             listOf(
                                 Offset(displayBox.left.toFloat(), displayBox.top.toFloat()),
@@ -1112,6 +1236,18 @@ private fun InteractiveCanvasViewport(
                                 drawCircle(color, radius = handleR, center = corner, style = Stroke(width = strokeWidth * 1.4f))
                             }
                         }
+                    }
+                    if (selectedDisplayBoxes.size > 1) {
+                        val union = selectedDisplayBoxes.reduce { a, b -> a.union(b) }
+                        drawRect(
+                            color = accents.selection.copy(alpha = 0.9f),
+                            topLeft = Offset(union.left.toFloat(), union.top.toFloat()),
+                            size = Size(union.width.toFloat(), union.height.toFloat()),
+                            style = Stroke(
+                                width = max(1.2f, 1.8f / scale),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f / scale, 8f / scale)),
+                            ),
+                        )
                     }
                 }
 
@@ -1165,7 +1301,19 @@ private fun InteractiveCanvasViewport(
                             }
                             else -> {
                                 drawRect(accents.selection.copy(alpha = 0.16f), topLeft = topLeft, size = size)
-                                drawRect(accents.selection, topLeft = topLeft, size = size, style = Stroke(width = max(1.8f, 2.5f / scale)))
+                                drawRect(
+                                    accents.selection,
+                                    topLeft = topLeft,
+                                    size = size,
+                                    style = Stroke(
+                                        width = max(1.8f, 2.5f / scale),
+                                        pathEffect = if (activeTool.interactionMode == ToolInteractionMode.REGION_MANIPULATION) {
+                                            PathEffect.dashPathEffect(floatArrayOf(12f / scale, 7f / scale))
+                                        } else {
+                                            null
+                                        },
+                                    ),
+                                )
                             }
                         }
                     }
@@ -1180,6 +1328,7 @@ private fun InteractiveCanvasViewport(
                         EditorTool.BRUSH_PAINT -> Color(brushColorArgb).copy(alpha = 0.7f)
                         EditorTool.SMART_INPAINT_BRUSH -> Color(0x88F04CB8)
                         EditorTool.RESTORE_ORIGINAL_BRUSH -> Color(0x8822C55E)
+                        EditorTool.RESTORE_BRUSH_IN_SELECTION -> Color(0x8822C55E)
                         EditorTool.PIXELATE_BRUSH -> Color(0x88D9A441)
                         else -> Color(0x88B66CFF)
                     }
@@ -1205,6 +1354,47 @@ private fun InteractiveCanvasViewport(
                     drawCircle(Color(0xFFF04CB8), radius = r, center = Offset(cx, cy), style = Stroke(width = w))
                     drawLine(Color(0xFFF04CB8), Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
                     drawLine(Color(0xFFF04CB8), Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
+                }
+
+                val crop = cropTransform
+                if (crop != null) {
+                    val frameStroke = max(1.4f, 2f / scale)
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(9f / scale, 6f / scale))
+                    // Where the patch was cut from, so the reader can see how far it has moved.
+                    drawRect(
+                        color = Color(0x99F04CB8),
+                        topLeft = Offset(crop.frame.left.toFloat(), crop.frame.top.toFloat()),
+                        size = Size(crop.frame.width.toFloat(), crop.frame.height.toFloat()),
+                        style = Stroke(width = frameStroke, pathEffect = dash),
+                    )
+                    val center = Offset(crop.centerX.toFloat(), crop.centerY.toFloat())
+                    val halfWidth = crop.patchWidth / 2f
+                    val halfHeight = crop.patchHeight / 2f
+                    withTransform({
+                        rotate(crop.rotationDegrees, center)
+                        if (crop.flipHorizontal || crop.flipVertical) {
+                            scale(
+                                if (crop.flipHorizontal) -1f else 1f,
+                                if (crop.flipVertical) -1f else 1f,
+                                center,
+                            )
+                        }
+                    }) {
+                        drawImage(
+                            image = crop.preview,
+                            dstOffset = IntOffset(
+                                (center.x - halfWidth).roundToInt(),
+                                (center.y - halfHeight).roundToInt(),
+                            ),
+                            dstSize = IntSize(crop.patchWidth, crop.patchHeight),
+                        )
+                    }
+                    drawRect(
+                        color = accents.selection,
+                        topLeft = Offset(center.x - halfWidth, center.y - halfHeight),
+                        size = Size(crop.patchWidth.toFloat(), crop.patchHeight.toFloat()),
+                        style = Stroke(width = frameStroke, pathEffect = dash),
+                    )
                 }
             }
         }
@@ -1296,14 +1486,20 @@ private fun CanvasEditorDock(
                     ) {
                         items(page.regions, key = { it.id }) { region ->
                             val translation = page.translations.firstOrNull { it.regionId == region.id }
-                            val selected = region.id == state.selectedRegionId
+                            val selected = region.id in state.selectedRegionIds || region.id == state.selectedRegionId
                             RegionChip(
                                 label = "#${region.id + 1}",
                                 text = translation?.translatedText.orEmpty().ifBlank { region.text },
                                 selected = selected,
                                 locked = region.styleOverride?.locked == true,
                                 hidden = region.styleOverride?.hidden == true,
-                                onClick = { viewModel.selectRegion(if (selected) null else region.id) },
+                                onClick = {
+                                    when {
+                                        state.multiSelectAdditive -> viewModel.toggleRegionSelection(region.id)
+                                        selected -> viewModel.selectRegion(null)
+                                        else -> viewModel.selectRegion(region.id)
+                                    }
+                                },
                             )
                         }
                     }
@@ -1368,10 +1564,109 @@ private fun CanvasEditorDock(
                             onCancelMerge = { viewModel.cancelMerge() },
                             onClearCloneAnchor = { viewModel.clearCloneAnchor() },
                             onDoneInteractiveMode = { viewModel.activateTool(EditorTool.SELECT_MOVE) },
+                            onCropRotation = { viewModel.setCropRotation(it) },
+                            onCropRotateBy = { viewModel.rotateCropBy(it) },
+                            onCropFlip = { viewModel.flipCrop(horizontal = it) },
+                            onCropSource = { viewModel.setCropUseSource(it) },
+                            onCropApply = { viewModel.applyCropTransform() },
+                            onCropCancel = { viewModel.cancelCropTransform() },
+                            onSelectAllRegions = { viewModel.selectAllRegions() },
+                            onToggleAdditive = { viewModel.setMultiSelectAdditive(!state.multiSelectAdditive) },
+                            onAutoRedraw = { viewModel.autoRedrawStrokes() },
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SelectionActionBar(
+    count: Int,
+    additive: Boolean,
+    onToggleAdditive: () -> Unit,
+    onAi: () -> Unit,
+    onRetranslate: () -> Unit,
+    onRedraw: () -> Unit,
+    onRestoreBrush: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accents = LocalAccents.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, accents.selection.copy(alpha = 0.55f)),
+        shadowElevation = 3.dp,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accents.selection.copy(alpha = 0.18f),
+            ) {
+                Text(
+                    text = "$count khung",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accents.selection,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+            SelectionActionChip("AI", Icons.Outlined.AutoAwesome, onAi)
+            SelectionActionChip("Dịch lại", Icons.Outlined.Translate, onRetranslate)
+            SelectionActionChip("Nhân đôi", Icons.Outlined.ContentCopy, onDuplicate)
+            SelectionActionChip("Xoá", Icons.Outlined.DeleteOutline, onDelete)
+            SelectionActionChip("Vẽ lại nét", Icons.Outlined.Healing, onRedraw)
+            SelectionActionChip("Khôi phục cọ", Icons.Outlined.Brush, onRestoreBrush)
+            SelectionActionChip("Bỏ chọn", Icons.Outlined.Close, onClear)
+            SelectionActionChip(
+                label = if (additive) "Cộng dồn: bật" else "Cộng dồn",
+                icon = Icons.Outlined.Add,
+                onClick = onToggleAdditive,
+                highlighted = additive,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionChip(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    highlighted: Boolean = false,
+) {
+    val accents = LocalAccents.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) accents.selection.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = if (highlighted) accents.selection else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (highlighted) accents.selection else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
