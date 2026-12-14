@@ -1,11 +1,6 @@
 package com.manhwatranslate.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.manhwatranslate.R
 import com.manhwatranslate.ui.theme.LocalAccents
+import com.manhwatranslate.ui.theme.Motion
 
 @Composable
 fun SplashScreen(modifier: Modifier = Modifier) {
@@ -41,31 +37,22 @@ fun SplashScreen(modifier: Modifier = Modifier) {
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { started = true }
 
+    // Một lần vào, không lặp: splash chỉ sống khoảng 350ms, còn vòng lặp vô hạn ở đây
+    // giữ VSync bận đúng lúc Home đang dựng frame đầu tiên.
     val logoScale by animateFloatAsState(
-        targetValue = if (started) 1f else 0.65f,
-        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        targetValue = if (started) 1f else 0.72f,
+        animationSpec = tween(durationMillis = 620, easing = Motion.Emphasized),
         label = "logoScale",
     )
     val logoAlpha by animateFloatAsState(
         targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 650),
+        animationSpec = tween(durationMillis = 420, easing = Motion.Standard),
         label = "logoAlpha",
     )
     val textAlpha by animateFloatAsState(
         targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 650, delayMillis = 220),
+        animationSpec = tween(durationMillis = 400, delayMillis = 120, easing = Motion.Standard),
         label = "textAlpha",
-    )
-
-    val infinite = rememberInfiniteTransition(label = "splashPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
     )
 
     Box(
@@ -74,15 +61,15 @@ fun SplashScreen(modifier: Modifier = Modifier) {
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center,
     ) {
-        // Quầng ánh sáng tím-hồng mềm phía sau logo
+        // Quầng ánh sáng tím-hồng mềm phía sau logo — hằng số, không nhấp nháy.
         Box(
             modifier = Modifier
                 .size(300.dp)
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            accents.heroMiddle.copy(alpha = 0.34f * pulse),
-                            accents.heroStart.copy(alpha = 0.14f),
+                            accents.heroMiddle.copy(alpha = 0.16f),
+                            accents.heroStart.copy(alpha = 0.07f),
                             Color.Transparent,
                         ),
                     ),
@@ -117,7 +104,7 @@ fun SplashScreen(modifier: Modifier = Modifier) {
 private fun SplashArt(scale: Float, alpha: Float) {
     Image(
         painter = painterResource(R.drawable.splash_art),
-        contentDescription = null,
+        contentDescription = "Biểu tượng Manhwa Translate",
         modifier = Modifier
             .size(244.dp)
             .graphicsLayer {
