@@ -1,5 +1,10 @@
 package com.manhwatranslate.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,9 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -32,9 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.ellipse
+import androidx.compose.ui.draw.fill
+import androidx.compose.ui.draw.rectangle
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -43,21 +45,15 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 
-/**
- * Bộ thông số tuỳ biến riêng cho Hero Card.
- * Có thể tạo nhiều preset (Tím-San hô, Xanh-Tím, Đỏ-Đen...) rồi truyền vào CustomManhwaHeroCard.
- */
+/** Bộ thông số tuỳ biến riêng cho Hero Card. */
 @Immutable
 data class HeroStyleConfig(
     val cornerRadius: Dp = 28.dp,
@@ -78,9 +74,9 @@ data class HeroStyleConfig(
     val secondaryBtnBg: Color = Color(0x663B1768),
     val secondaryBtnBorder: Color = Color(0x99E8C9FF),
     val secondaryBtnContent: Color = Color(0xFFFFFFFF),
-    /** Độ rõ của ảnh truyện nền bên phải (0f = ẩn, 0.35f..0.55f = đẹp nhất). */
+    /** Độ rõ của ảnh truyện nền phải (0f = ẩn, 0.35f..0.55f = đẹp nhất). */
     val artAlpha: Float = 0.42f,
-    /** Chuyển ảnh truyện về đơn sắc trước khi phủ màu để không bị chỏi màu nền. */
+    /** Chuyển ảnh truyện về đơn sắc trước khi phủ màu để không bị chội màu nền. */
     val monochromeArt: Boolean = true,
     /** Chiếm tỷ lệ chiều ngang bên phải của thẻ (0.55f..0.75f). */
     val artWidthFraction: Float = 0.65f,
@@ -95,15 +91,11 @@ fun CustomManhwaHeroCard(
     onCapture: () -> Unit,
     modifier: Modifier = Modifier,
     title: String = "Dịch truyện\ntrong một chạm",
-    subtitle: String = "Bản dịch được vẽ thẳng vào bong bóng thoại.",
-    /**
-     * Truyền R.drawable.bg_manhwa_collage, File, Uri hoặc URL ảnh.
-     * Nếu null, thẻ sẽ tự vẽ họa tiết khung truyện mờ mặc định.
-     */
+    subtitle: String = "Bản dịch được vẽ thẳng vào bong thoại.",
     artModel: Any? = null,
     style: HeroStyleConfig = HeroStyleConfig(),
 ) {
-    val shape = RoundedCornerShape(style.cornerRadius)
+    val shape = RoundedCornerStyle(style.cornerRadius)
     val grayscaleFilter = remember(style.monochromeArt) {
         if (style.monochromeArt) {
             ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
@@ -129,12 +121,11 @@ fun CustomManhwaHeroCard(
                 shape = shape,
             ),
     ) {
-        // 1. Lớp ảnh nền Manhwa bên phải (hòa mờ dần từ trái sang phải)
+        // 1. Lớp ảnh truyện nền bên phải (hòa mờ dần từ trái sang phải)
         if (artModel != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
                         // Mặt nạ fade mượt từ trong suốt (bên trái) sang hiện rõ (bên phải)
@@ -163,7 +154,8 @@ fun CustomManhwaHeroCard(
                 )
             }
 
-            // Lớp phủ tint ấm đồng bộ ảnh truyện với nền hồng san hô
+            // Lớp phủ tint ấm đồng bộ ảnh truyện với nền hồng san hô — gộp vào layer
+            // này thay vì 2 Box riêng lẻ để giảm recomposition cost
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -179,15 +171,16 @@ fun CustomManhwaHeroCard(
             FallbackManhwaPanels(modifier = Modifier.matchParentSize())
         }
 
-        // 2. Ánh sáng ấm nhẹ góc phải trên (tạo chiều sâu như bản mẫu)
+        // 2. Ánh sáng ấm nhẹ góc phải trên (tạo chiều sâu như bản mẫu) — bớt kích thước
+        // để giảm pixel render mà vẫn giữ cảm giác depth
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(
                     Brush.radialGradient(
                         colors = listOf(Color(0x55E879D4), Color.Transparent),
-                        center = Offset(900f, 80f),
-                        radius = 520f,
+                        center = Offset(600f, 60f),
+                        radius = 400f,
                     ),
                 ),
         )
