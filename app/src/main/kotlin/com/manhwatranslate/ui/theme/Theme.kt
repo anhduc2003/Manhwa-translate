@@ -31,44 +31,33 @@ val MutedInk = Color(0xFF6F625C)
  */
 @Immutable
 data class AccentColors(
-    // --- Hero section ---
     val heroStart: Color,
     val heroMiddle: Color,
     val heroEnd: Color,
     val onHero: Color,
     val onHeroMuted: Color,
-    // --- Buttons / interactive ---
     val heroButton: Color,
     val onHeroButton: Color,
-    // --- Selection / highlights ---
     val selection: Color,
-    // --- Image overlays ---
     val imageScrim: Color,
-    // --- Glow effects ---
     val glowStart: Color,
     val glowEnd: Color,
-    // --- Accent pills ---
     val accentStart: Color,
     val accentEnd: Color,
     val accentPink: Color,
-    // --- Status badges ---
     val statusSuccessBg: Color,
     val statusSuccessText: Color,
     val statusWarningBg: Color,
     val statusWarningText: Color,
-    // --- Navigation ---
     val navBarBg: Color,
     val navIndicator: Color,
-    // --- Sheets / bottom panels ---
     val sheetBg: Color,
     val hairline: Color,
-    // --- Icon tiles ---
     val iconTileBg: Color,
     val iconTint: Color,
 )
 
 private val LightAccents = AccentColors(
-    // Hero
     heroStart = Color(0xFF4E2D87),
     heroMiddle = Color(0xFF7B2C66),
     heroEnd = Color(0xFFA93C66),
@@ -83,24 +72,19 @@ private val LightAccents = AccentColors(
     accentStart = Color(0xFF7C3AED),
     accentEnd = Color(0xFFA855F7),
     accentPink = Color(0xFFDB2777),
-    // Status
     statusSuccessBg = Color(0xFFDCFCE7),
     statusSuccessText = Color(0xFF15803D),
     statusWarningBg = Color(0xFFFEF3C7),
     statusWarningText = Color(0xFFB45309),
-    // Nav
     navBarBg = Color(0xFAFFFDFB),
     navIndicator = Color(0xFFEDE2FF),
-    // Sheets
     sheetBg = Color(0xFFFFFDFB),
     hairline = Color(0xFFEEE6F2),
-    // Icons
     iconTileBg = Color(0xFFF3ECFA),
     iconTint = Color(0xFF4A2574),
 )
 
 private val DarkAccents = AccentColors(
-    // Hero
     heroStart = Color(0xFF350C99),
     heroMiddle = Color(0xFF4A12A8),
     heroEnd = Color(0xFFF42EE1),
@@ -115,18 +99,14 @@ private val DarkAccents = AccentColors(
     accentStart = Color(0xFF6D17E2),
     accentEnd = Color(0xFFC34AF0),
     accentPink = Color(0xFFF42EE1),
-    // Status
     statusSuccessBg = Color(0xFF10281F),
     statusSuccessText = Color(0xFF4ADE80),
     statusWarningBg = Color(0xFF2E2013),
     statusWarningText = Color(0xFFFBBF24),
-    // Nav
     navBarBg = Color(0xF2150B3A),
     navIndicator = Color(0xFF6D17E2),
-    // Sheets
     sheetBg = Color(0xFF0D0824),
     hairline = Color(0x26B98CFF),
-    // Icons
     iconTileBg = Color(0xFF1B1250),
     iconTint = Color(0xFFF0E6FF),
 )
@@ -203,22 +183,16 @@ private val DarkColors = darkColorScheme(
     scrim = Color(0xFF000000),
 )
 
-/**
- * Token góc bo tròn dùng chung cho toàn app.
- * Giá trị nhỏ hơn ban đầu để border/thumbnail nhẹ hơn, ít gây tải layout.
- */
-@Immutable
-val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(20.dp),
+private val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 private val Sans = FontFamily.SansSerif
 
-@Immutable
 private val AppTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = Sans,
