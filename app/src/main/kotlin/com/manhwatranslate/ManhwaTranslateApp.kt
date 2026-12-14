@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
-import coil.decode.GifDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
@@ -44,7 +43,6 @@ class ManhwaTranslateApp : Application(), ImageLoaderFactory {
             // chỉ đáng đánh đổi trên máy RAM thấp, nơi giữ được ảnh trong cache quan trọng hơn.
             .allowRgb565(lowRam)
             .crossfade(180)
-            .components { add(GifDecoder.Factory()) }
             .respectCacheHeaders(false)
             .build()
     }
