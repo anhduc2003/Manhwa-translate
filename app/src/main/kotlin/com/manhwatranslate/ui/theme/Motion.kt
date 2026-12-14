@@ -4,6 +4,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,22 +22,37 @@ import androidx.compose.animation.togetherWith
  * - Chuyển màn hình NavHost dùng shared-axis slide đồng nhất.
  * - Chuyển tab, danh mục công cụ và sub-sheet dùng [horizontalTabSlide] theo hướng tiến/lùi.
  * - Dock, thanh thông báo, panel dùng [panelVerticalEnter] / [panelVerticalExit].
+ *
+ * Mọi thời lượng đi qua object này để một màn hình mới không tự đặt nhịp riêng và làm
+ * cảm giác chuyển cảnh bị lệch.
  */
 object Motion {
-    /** Thời lượng chuyển màn hình chính. */
-    const val Screen = 300
+    /** Thời lượng chuyển màn hình chính (đi tới). */
+    const val Screen = 280
+
+    /** Thời lượng chuyển màn hình khi quay lại; pop ngắn hơn vì người dùng đã biết đích. */
+    const val ScreenPop = 220
 
     /** Thời lượng chuyển bảng, tab, danh mục, hộp thoại. */
-    const val Panel = 240
+    const val Panel = 220
 
     /** Thời lượng chuyển màu, icon, toggle. */
-    const val Fast = 160
+    const val Fast = 140
 
     /** Thời lượng thêm/xoá item trong danh sách. */
-    const val Item = 220
+    const val Item = 200
 
-    /** Đường cong giảm tốc mượt cho thành phần đi vào hoặc trượt trên màn hình. */
+    /**
+     * Đường cong giảm tốc mạnh: thành phần vào màn nhanh rồi chậm dần.
+     * Dùng cho mọi thứ di chuyển vào từ ngoài.
+     */
     val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    /**
+     * Đường cong cho thành phần rời màn: rời nhanh, không kéo lê.
+     * Ngắn hơn [Emphasized] ở phần đầu nên exit cảm giác dứt khoát.
+     */
+    val Decelerate = FastOutLinearInEasing
 
     /** Đường cong chuẩn cho độ mờ và màu sắc. */
     val Standard = FastOutSlowInEasing
@@ -46,31 +62,31 @@ object Motion {
     fun fade(durationMillis: Int = Fast) = tween<Float>(durationMillis, easing = Standard)
 
     fun screenEnter(): EnterTransition =
-        slideInHorizontally(tween(Screen, easing = Emphasized)) { it / 3 } +
+        slideInHorizontally(tween(Screen, easing = Emphasized)) { it / 4 } +
             fadeIn(tween(Panel, easing = Standard))
 
     fun screenExit(): ExitTransition =
-        slideOutHorizontally(tween(Screen, easing = Emphasized)) { -it / 5 } +
+        slideOutHorizontally(tween(Screen, easing = Decelerate)) { -it / 6 } +
             fadeOut(tween(Fast, easing = Standard))
 
     fun screenPopEnter(): EnterTransition =
-        slideInHorizontally(tween(Screen, easing = Emphasized)) { -it / 5 } +
+        slideInHorizontally(tween(ScreenPop, easing = Emphasized)) { -it / 6 } +
             fadeIn(tween(Panel, easing = Standard))
 
     fun screenPopExit(): ExitTransition =
-        slideOutHorizontally(tween(Screen, easing = Emphasized)) { it / 3 } +
+        slideOutHorizontally(tween(ScreenPop, easing = Decelerate)) { it / 4 } +
             fadeOut(tween(Fast, easing = Standard))
 
     fun horizontalTabSlide(forward: Boolean): ContentTransform =
         if (forward) {
             (slideInHorizontally(tween(Panel, easing = Emphasized)) { it / 4 } +
                 fadeIn(tween(Panel, easing = Standard))) togetherWith
-                (slideOutHorizontally(tween(Panel, easing = Emphasized)) { -it / 6 } +
+                (slideOutHorizontally(tween(Panel, easing = Decelerate)) { -it / 6 } +
                     fadeOut(tween(Fast, easing = Standard)))
         } else {
             (slideInHorizontally(tween(Panel, easing = Emphasized)) { -it / 4 } +
                 fadeIn(tween(Panel, easing = Standard))) togetherWith
-                (slideOutHorizontally(tween(Panel, easing = Emphasized)) { it / 6 } +
+                (slideOutHorizontally(tween(Panel, easing = Decelerate)) { it / 6 } +
                     fadeOut(tween(Fast, easing = Standard)))
         }
 
@@ -79,7 +95,7 @@ object Motion {
             fadeIn(tween(Panel, easing = Standard))
 
     fun panelVerticalExit(): ExitTransition =
-        slideOutVertically(tween(Fast, easing = Standard)) { it / 5 } +
+        slideOutVertically(tween(Fast, easing = Decelerate)) { it / 5 } +
             fadeOut(tween(Fast, easing = Standard))
 
     fun dialogEnter(): EnterTransition =
@@ -88,5 +104,5 @@ object Motion {
 
     fun dialogExit(): ExitTransition =
         fadeOut(tween(Fast, easing = Standard)) +
-            scaleOut(tween(Fast, easing = Standard), targetScale = 0.96f)
+            scaleOut(tween(Fast, easing = Decelerate), targetScale = 0.96f)
 }
