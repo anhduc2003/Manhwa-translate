@@ -207,7 +207,6 @@ private val DarkColors = darkColorScheme(
  * Token góc bo tròn dùng chung cho toàn app.
  * Giá trị nhỏ hơn ban đầu để border/thumbnail nhẹ hơn, ít gây tải layout.
  */
-@Immutable
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(10.dp),
@@ -218,7 +217,6 @@ val AppShapes = Shapes(
 
 private val Sans = FontFamily.SansSerif
 
-@Immutable
 private val AppTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = Sans,
