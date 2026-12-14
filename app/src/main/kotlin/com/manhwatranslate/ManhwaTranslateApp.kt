@@ -1,10 +1,14 @@
 package com.manhwatranslate
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import com.manhwatranslate.di.AppContainer
 
 class ManhwaTranslateApp : Application(), ImageLoaderFactory {
@@ -17,20 +21,37 @@ class ManhwaTranslateApp : Application(), ImageLoaderFactory {
         container = AppContainer(this)
     }
 
-    override fun newImageLoader(): ImageLoader =
-        ImageLoader.Builder(this)
+    /**
+     * Ảnh trang truyện có hai kiểu dùng: lưới thumbnail trong thư viện (nhỏ, lặp lại nhiều lần
+     * khi cuộn) và ảnh full-size khi mở trang. Cache lớn hơn giữ thumbnail nằm trong RAM nên
+     * cuộn lên xuống không đọc lại đĩa; ảnh full-size nhanh chóng bị đẩy ra bởi LRU, đúng ý.
+     */
+    override fun newImageLoader(): ImageLoader {
+        val lowRam = isLowRamDevice()
+        return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(if (lowRam) 0.16 else 0.25)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_image_cache"))
-                    .maxSizePercent(0.03)
+                    .maxSizePercent(if (lowRam) 0.04 else 0.08)
                     .build()
             }
-            .allowRgb565(true)
-            .crossfade(140)
+            // RGB565 tiết kiệm một nửa RAM mỗi bitmap nhưng làm ảnh truyện màu gradient bị dải;
+            // chỉ đáng đánh đổi trên máy RAM thấp, nơi giữ được ảnh trong cache quan trọng hơn.
+            .allowRgb565(lowRam)
+            .crossfade(180)
+            .components { add(GifDecoder.Factory()) }
+            .respectCacheHeaders(false)
             .build()
+    }
+
+    private fun isLowRamDevice(): Boolean {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return false
+        return activityManager.isLowRamDevice
+    }
 }
