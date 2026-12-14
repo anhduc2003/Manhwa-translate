@@ -273,18 +273,16 @@ internal fun HomeContent(
                                     File(context.filesDir, "pages/${page.id}/${page.fileNameThumb}")
                                 }
                             }
-                            ThumbnailFrame(modifier = Modifier) {
-                                CustomManhwaHeroCard(
-                                    onPickImages = onPickImages,
-                                    onCapture = onCapture,
-                                    artModel = latestThumb,
-                                    style = heroStyle,
-                                )
-                            }
+                            CustomManhwaHeroCard(
+                                onPickImages = onPickImages,
+                                onCapture = onCapture,
+                                artModel = latestThumb,
+                                style = heroStyle,
+                            )
                         }
 
                         item(key = "config") {
-                            // Config row giữ nguyên
+                            ConfigRow(settings = state.settings, onOpenSettings = onOpenSettings)
                         }
 
                         item(key = "historyTitle") {
