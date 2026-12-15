@@ -169,7 +169,7 @@ class WebImageBridge(
     private val pixelBudget = PixelBudget(
         PageMemory.budgetMb(WebAutoTools.buildPolicy().pixelBudgetUnits, heapBytes),
     )
-    private val pageGate = Semaphore(MAX_CONCURRENT_PAGES)
+    private val pageGate = PagePriorityGate(MAX_CONCURRENT_PAGES)
     private val downloadGate = Semaphore(MAX_DOWNLOADS)
     private val rateLimitedGate = Semaphore(3)
     private val scriptBootstrapLock = Any()
@@ -208,6 +208,9 @@ class WebImageBridge(
     /** Pages already translated for [chapterUrl], by source URL, ready to be served again. */
     private val storedPages = ConcurrentHashMap<String, WebChapterPage>()
 
+    /** Strips the reader is looking at, promoted ahead of pages queued earlier. */
+    private val focusedSources = ConcurrentHashMap.newKeySet<String>()
+
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
         if (url != pageUrl) {
@@ -220,6 +223,7 @@ class WebImageBridge(
         if (chapter != chapterUrl) {
             chapterUrl = chapter
             storedPages.clear()
+            focusedSources.clear()
             if (chapter.isNotEmpty()) {
                 runCatching { chapterStore.allPages(chapter) }
                     .getOrDefault(emptyList())
@@ -229,6 +233,33 @@ class WebImageBridge(
                     }
             }
         }
+    }
+
+    /**
+     * The strip(s) currently in the viewport. Called on scroll: a waiting page whose source is
+     * here moves to the front of the gate, and a page found later is queued with top priority.
+     */
+    fun focusImages(sources: List<String>) {
+        val next = sources.filter { it.isNotBlank() }.toSet()
+        val dropped = focusedSources - next
+        focusedSources.clear()
+        focusedSources.addAll(next)
+        if (dropped.isNotEmpty()) pageGate.reprioritize(dropped, 1)
+        prioritize(next)
+    }
+
+    /** Adds viewport strips without dropping the last focus, for a scan that just found them. */
+    fun prioritize(sources: Collection<String>) {
+        val usable = sources.filter { it.isNotBlank() }.toSet()
+        if (usable.isEmpty()) return
+        focusedSources.addAll(usable)
+        pageGate.reprioritize(usable, 0)
+    }
+
+    private fun priorityOf(image: PageImage): Int = when {
+        image.src in focusedSources || image.visible -> 0
+        image.top >= 0 -> 1
+        else -> 2
     }
 
     /** Identity the chapter is filed under in the history; the reader knows it after load. */
@@ -314,10 +345,11 @@ class WebImageBridge(
                 // The permit is taken before the download so the pages that are still waiting their
                 // turn hold nothing: a chapter queues every strip at once, and holding each strip's
                 // bytes while it waits would keep the whole chapter in memory for no gain.
-                pageGate.withPermit {
+                pageGate.acquire(image.src, priorityOf(image))
+                try {
                     onActivity("Đang tải ảnh ${image.index + 1}")
                     val fetched = download(image.src, policy)
-                    if (sessionGeneration.get() != generation) return@withPermit
+                    if (sessionGeneration.get() != generation) return@launch
                     val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
                     onActivity("Đang đọc ảnh ${image.index + 1}")
                     val pageBudgetMb = minOf(
@@ -392,7 +424,7 @@ class WebImageBridge(
                     pixelBudget.resize(pageBudgetMb)
                     held = pixelBudget.acquire(readingMb)
                     try {
-                        if (sessionGeneration.get() != generation) return@withPermit
+                        if (sessionGeneration.get() != generation) return@launch
                         val translationContext = TranslationContext(
                             pageUrl = pageUrl,
                             pageIndex = image.index + 1,
@@ -415,7 +447,7 @@ class WebImageBridge(
                                     publishBitmap(image.index, image.src, bitmap, quality, generation)
                                 },
                             )
-                            if (sliced) return@withPermit
+                            if (sliced) return@launch
                             // The native-width slices could not be built on this image; fall
                             // back to the one-page path with its smaller reservation.
                             pixelBudget.release(held)
@@ -423,7 +455,7 @@ class WebImageBridge(
                             readingMb = PageMemory.readingMb(plan.pixels)
                             waitingMb = PageMemory.waitingMb(plan.pixels)
                             held = pixelBudget.acquire(readingMb)
-                            if (sessionGeneration.get() != generation) return@withPermit
+                            if (sessionGeneration.get() != generation) return@launch
                         }
                         val page = decode(bytes, plan)
                             ?: throw IOException("ảnh không đọc được (${bytes.size / 1024} KB)")
@@ -457,7 +489,7 @@ class WebImageBridge(
                             onProgress = { progress -> clock.onProgress(progress) },
                             translationContext = translationContext,
                         )
-                        if (sessionGeneration.get() != generation) return@withPermit
+                        if (sessionGeneration.get() != generation) return@launch
                         clock.finish()
                         result.warnings.forEach { warnings.add(it) }
                         android.util.Log.d(
@@ -488,6 +520,8 @@ class WebImageBridge(
                         }
                         pixelBudget.release(held)
                     }
+                } finally {
+                    pageGate.release()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -870,6 +904,8 @@ class WebImageBridge(
             scriptBootstrapDeferred?.complete(Unit)
             scriptBootstrapDeferred = null
         }
+        pageGate.abandonWaiting()
+        focusedSources.clear()
         cache.clear()
         pending.set(0)
         completed.set(0)

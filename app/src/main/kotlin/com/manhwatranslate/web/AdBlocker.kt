@@ -688,6 +688,30 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             }
             return JSON.stringify(found);
           };
+          // The page image nearest the middle of the viewport that still needs work. The reader
+          // calls this on scroll so the strip being looked at is queued, and promoted, at once.
+          window.__mtFocusImage = function () {
+            var best = '';
+            var bestScore = Infinity;
+            var vh = window.innerHeight ||
+              (document.documentElement && document.documentElement.clientHeight) || 0;
+            var images = document.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var img = images[i];
+              if (img.__mtTranslated) continue;
+              var pick = mtPickSource(img);
+              if (!pick) continue;
+              if (window.__mtDoneFor && window.__mtDoneFor(pick.url)) continue;
+              var box = img.getBoundingClientRect();
+              if (box.bottom <= 0 || box.top >= vh) continue;
+              var score = Math.abs((box.top + box.bottom) / 2 - vh / 2);
+              if (score < bestScore) {
+                bestScore = score;
+                best = pick.url;
+              }
+            }
+            return best;
+          };
           // A site can replace a lazy image node or rewrite its src after the swap. Waiting for
           // the next full scan made the translated page appear seconds later; reassert completed
           // translations against both the old node and any replacement that has the same source.

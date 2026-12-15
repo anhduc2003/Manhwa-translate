@@ -297,6 +297,23 @@ fun WebReaderScreen(
         webView?.loadUrl(url)
     }
 
+    /**
+     * The strip at the middle of the screen is what the reader wants next. The periodic scan can
+     * be a second away, so a scroll asks for that strip immediately and lets the bridge promote
+     * it over the pages that were already waiting.
+     */
+    fun scanVisible(target: WebView? = webView) {
+        val view = target ?: return
+        if (!viewModel.state.value.autoTranslate) return
+        view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
+            val focused = unwrapJavascriptJson(raw)
+            if (focused.startsWith("http")) viewModel.focusImage(focused)
+            view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { found ->
+                viewModel.translatePageImages(parseScannedImages(found), view.url.orEmpty(), focus = true)
+            }
+        }
+    }
+
     fun pasteAndOpen() {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         val text = clipboard?.primaryClip
@@ -718,8 +735,14 @@ fun WebReaderScreen(
                         }
 
                         webView = this
+                        var scrollScanToken = 0
                         setOnScrollChangeListener { _, _, scrollY, _, _ ->
                             viewModel.onScroll(scrollY)
+                            scrollScanToken++
+                            val token = scrollScanToken
+                            postDelayed({
+                                if (token == scrollScanToken) scanVisible(this)
+                            }, 140L)
                         }
                         val initial = startUrl?.takeIf { it.isNotBlank() }
                             ?: viewModel.lastSessionUrl()

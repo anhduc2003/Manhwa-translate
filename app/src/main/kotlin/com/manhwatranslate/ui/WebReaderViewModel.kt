@@ -356,6 +356,12 @@ class WebReaderViewModel(
         lastScrollY = position.coerceAtLeast(0)
     }
 
+    /** Promotes the strip under the viewport ahead of pages that were queued earlier. */
+    fun focusImage(src: String?) {
+        val usable = src?.trim().orEmpty()
+        bridge.focusImages(if (usable.startsWith("http")) listOf(usable) else emptyList())
+    }
+
     /** Saves the reading position before the WebView navigates away or the reader closes. */
     fun persistProgress(scrollY: Int = lastScrollY) {
         val url = activeUrl
@@ -626,7 +632,7 @@ class WebReaderViewModel(
      * A scan that runs while the chapter is still being translated only adds to the batch — the
      * counters come from the bridge, so the bar keeps moving instead of restarting.
      */
-    fun translatePageImages(images: List<PageImage>, pageUrl: String) {
+    fun translatePageImages(images: List<PageImage>, pageUrl: String, focus: Boolean = false) {
         if (images.isEmpty()) {
             if (!_state.value.translating && _state.value.totalImages == 0) {
                 _state.value = _state.value.copy(
@@ -636,6 +642,7 @@ class WebReaderViewModel(
             return
         }
         bridge.setPageUrl(pageUrl)
+        if (focus) bridge.prioritize(images.filter { it.visible }.map { it.src })
         _state.value = _state.value.copy(translating = true)
         bridge.translate(images)
     }
