@@ -43,12 +43,52 @@ enum class SourceLanguage(
 
     val isAuto: Boolean get() = this == AUTO
 
-    /** Distinctive words that usually appear on a page of this language. */
+    /**
+     * Marks that only this language prints. One inverted question mark or one tilde over an n is
+     * already a decision, and a page of short shouts often holds nothing else — which is how a
+     * Spanish raw was read as English and announced to the model as English.
+     */
+    private val strongMarks: List<String> get() = when (this) {
+        SPANISH -> listOf("¿", "¡", "ñ", "ción")
+        PORTUGUESE -> listOf("ã", "õ", "ção")
+        else -> emptyList()
+    }
+
+    /**
+     * Words that separate this language from the other Latin ones: "ahora" against "agora",
+     * "también" against "também". They are worth two, so one is enough to name the page.
+     */
+    private val strongHints: List<String> get() = when (this) {
+        SPANISH -> listOf(
+            "usted", "ustedes", "vosotros", "vosotras", "está", "estás", "estoy", "estamos",
+            "quiero", "tengo", "puedo", "hacer", "ahora", "también", "después", "entonces",
+            "aquí", "quién", "cómo", "dónde", "cuándo", "muy", "más", "así", "gracias",
+            "trabajo", "dinero", "chico", "chica", "señor", "señora", "tío", "tía", "verdad",
+            "oiga", "deporte", "deportes", "entrenador", "entrenadora", "voleibol", "baloncesto",
+            "fútbol", "continuará", "dije", "dijo", "hice", "hizo", "eres", "soy", "tienes",
+            "sabes", "quieres", "puedes", "tiene",
+        )
+        PORTUGUESE -> listOf(
+            "não", "você", "vocês", "uma", "isso", "obrigado", "obrigada", "muito",
+            "também", "depois", "então", "agora", "trabalho", "dinheiro", "nós", "eles", "elas",
+        )
+        FRENCH -> listOf(
+            "vous", "nous", "avec", "dans", "très", "être", "beaucoup", "toujours",
+            "merci", "bonjour", "monsieur", "madame", "est", "pas", "une",
+        )
+        INDONESIAN -> listOf(
+            "yang", "tidak", "aku", "kamu", "dengan", "untuk", "saya", "kita", "kami", "sudah",
+            "belum", "tapi", "karena", "mereka", "banget", "kepada",
+        )
+        else -> emptyList()
+    }
+
+    /** Ordinary words that are common but not unique to this language. */
     private val hints: List<String> get() = when (this) {
-        SPANISH -> listOf(" el ", " la ", " los ", " las ", " que ", " de ", "¿", "¡", "ñ", "ción", " del ")
-        INDONESIAN -> listOf(" yang ", " dan ", " tidak ", " aku ", " kamu ", " dengan ", " untuk ", " ini ", " itu ")
-        PORTUGUESE -> listOf(" não ", " você ", " uma ", " para ", " com ", " isso ", "ção", "ã", "õ")
-        FRENCH -> listOf(" les ", " des ", " une ", " est ", " pas ", " que ", " avec ", " pour ", "é ", "ç")
+        SPANISH -> listOf("el", "la", "los", "las", "que", "de", "del", "un", "una", "es", "en")
+        INDONESIAN -> listOf("dan", "ini", "itu")
+        PORTUGUESE -> listOf("para", "mas", "mais", "como", "com")
+        FRENCH -> listOf("que", "qui", "quoi", "ce", "cette", "mon", "ton", "son", "pour", "les", "des")
         else -> emptyList()
     }
 
@@ -78,13 +118,38 @@ enum class SourceLanguage(
         }
 
         fun sniffLatin(texts: List<String>): SourceLanguage {
-            val sample = " " + texts.joinToString(" ") { it.lowercase() } + " "
-            if (sample.isBlank()) return ENGLISH
-            val scores = listOf(SPANISH, INDONESIAN, PORTUGUESE, FRENCH).map { language ->
-                language to language.hints.count { sample.contains(it) }
+            val joined = texts.joinToString(" ").lowercase().replace(WHITESPACE, " ")
+            if (joined.isBlank()) return ENGLISH
+            // Punctuation stays in one sample so the inverted marks survive; words are read from a
+            // second sample with punctuation turned into spaces, so "¿Qué," still counts "qué".
+            val marks = " $joined "
+            val words = " " + joined.replace(NON_WORD, " ").replace(WHITESPACE, " ").trim() + " "
+            val ranked = listOf(SPANISH, INDONESIAN, PORTUGUESE, FRENCH).map { language ->
+                language to language.evidence(marks, words)
             }
-            val best = scores.maxByOrNull { it.second }
-            return if (best != null && best.second >= 2) best.first else ENGLISH
+            val best = ranked.maxByOrNull { it.second.score } ?: return ENGLISH
+            // Ordinary function words ("que", "les", "com") are shared by several of these
+            // languages; on their own they say nothing. Only a marker of the language's own can
+            // name the page.
+            return if (best.second.score >= 2 && best.second.strong > 0) best.first else ENGLISH
+        }
+
+        private val WHITESPACE = Regex("""\s+""")
+        private val NON_WORD = Regex("""[^\p{L}\p{M}\s]+""")
+
+        private data class Evidence(val score: Int, val strong: Int)
+
+        /**
+         * One inverted mark or one language-only word is already a decision; ordinary function
+         * words only add up to one, so a page of English cannot be talked into another language
+         * by a stray "la" or "de". [Evidence.strong] is kept apart because a language with only
+         * shared words must not win.
+         */
+        private fun SourceLanguage.evidence(marks: String, words: String): Evidence {
+            val strong = strongMarks.count { marks.contains(it) } +
+                strongHints.count { words.contains(" $it ") }
+            val weak = hints.count { words.contains(" $it ") }
+            return Evidence(score = strong * 2 + weak, strong = strong)
         }
     }
 }

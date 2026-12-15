@@ -12,6 +12,7 @@ import com.manhwatranslate.core.model.TranslationTuning
 object ComicStyleLocalizer {
 
     private val MULTI_SPACE = Regex("""\s{2,}""")
+    private val SENTENCE_END = charArrayOf('.', '!', '?', '…')
     private val SPACE_BEFORE_PUNCT = Regex("""\s+([!?.,:;]+)""")
 
     private val CALQUE_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
@@ -116,6 +117,8 @@ object ComicStyleLocalizer {
         if (out.isEmpty()) return out
         if (target != TranslationLanguage.VIETNAMESE) return out
 
+        out = undoScreamingCaps(out, source)
+
         if (tuning.comicStyle != ComicTranslationStyle.LITERAL && applyComicStyle) {
             out = applyCalqueFixes(out)
             out = applyPronouns(out, tuning.comicStyle)
@@ -165,6 +168,44 @@ object ComicStyleLocalizer {
             SECOND_PERSON_CAU_OR_BAN.replace(out) { match -> preserveCase(match.value, "anh") }
         }
         ComicTranslationStyle.LITERAL -> text
+    }
+
+    /**
+     * Scan lettering is usually set in full caps, and a model (or a machine-translation API) that
+     * mirrors it answers a whole Spanish raw in caps: "VẪN CHƯA QUYẾT ĐỊNH~" in every bubble
+     * reads as shouting, takes more room than the bubble has, and is not how Vietnamese is
+     * written. The prompt asks for sentence case; this makes sure a backend that ignored the ask
+     * still reaches the reader cased correctly. Only a line that is caps on both sides is
+     * touched, so an ordinary translation and every acronym survive.
+     */
+    private fun undoScreamingCaps(translated: String, source: String): String {
+        if (!isAllCapsLatin(source, minLetters = 6)) return translated
+        if (!isAllCapsLatin(translated, minLetters = 8)) return translated
+        // A name that came back untouched is not a sentence to re-case.
+        if (source.filter(Char::isLetter).lowercase() == translated.filter(Char::isLetter).lowercase()) {
+            return translated
+        }
+        val chars = translated.lowercase().toCharArray()
+        var capitalize = true
+        for (index in chars.indices) {
+            val char = chars[index]
+            if (capitalize && char.isLetter()) {
+                chars[index] = char.uppercaseChar()
+                capitalize = false
+            }
+            if (char in SENTENCE_END) capitalize = true
+        }
+        return String(chars)
+    }
+
+    private fun isAllCapsLatin(text: String, minLetters: Int): Boolean {
+        var letters = 0
+        for (char in text) {
+            if (!char.isLetter()) continue
+            if (!char.isUpperCase()) return false
+            letters++
+        }
+        return letters >= minLetters
     }
 
     private fun polishVietnameseSpacing(text: String, source: String): String {

@@ -52,6 +52,43 @@ class LlmPromptTest {
     }
 
     @Test
+    fun `a Latin source is told not to keep the scan's all-caps lettering`() {
+        val spanish = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            source = SourceScript.LATIN,
+            language = SourceLanguage.SPANISH,
+        )
+        assertTrue(spanish.contains("không giữ kiểu in hoa cả câu"), spanish)
+
+        val autoLatin = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            source = SourceScript.LATIN,
+        )
+        assertTrue(autoLatin.contains("không giữ kiểu in hoa cả câu"), autoLatin)
+
+        val korean = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(),
+            source = SourceScript.KOREAN,
+            language = SourceLanguage.KOREAN,
+        )
+        assertFalse(korean.contains("không giữ kiểu in hoa cả câu"), korean)
+    }
+
+    @Test
+    fun `a non-Vietnamese target gets the same all-caps rule`() {
+        val prompt = LlmPrompt.system(
+            TranslationLanguage.ENGLISH,
+            TranslationTuning(),
+            source = SourceScript.LATIN,
+            language = SourceLanguage.SPANISH,
+        )
+        assertTrue(prompt.contains("không giữ kiểu in hoa cả câu"), prompt)
+    }
+
+    @Test
     fun `ordinary think blocks are stripped before parsing`() {
         assertEquals(
             listOf("Xin chào"),
