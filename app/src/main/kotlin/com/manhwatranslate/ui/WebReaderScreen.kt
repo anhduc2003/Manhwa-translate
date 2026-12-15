@@ -304,12 +304,15 @@ fun WebReaderScreen(
      */
     fun scanVisible(target: WebView? = webView) {
         val view = target ?: return
-        if (!viewModel.state.value.autoTranslate) return
+        if (!pageLoaded || !viewModel.state.value.autoTranslate) return
         view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
             val focused = unwrapJavascriptJson(raw)
             if (focused.startsWith("http")) viewModel.focusImage(focused)
             view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { found ->
-                viewModel.translatePageImages(parseScannedImages(found), view.url.orEmpty(), focus = true)
+                val images = parseScannedImages(found)
+                if (images.isNotEmpty()) {
+                    viewModel.translatePageImages(images, view.url.orEmpty(), focus = true)
+                }
             }
         }
     }
