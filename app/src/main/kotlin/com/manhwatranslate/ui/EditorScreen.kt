@@ -229,6 +229,7 @@ internal fun EditorContent(
                 },
                 subtitle = page?.let {
                     listOfNotNull(
+                        "${it.width}×${it.height}",
                         "${it.regions.size} vùng",
                         "#${state.activeTool.number} ${state.activeTool.shortLabel}",
                         state.faceLabel.takeIf { label -> label.isNotBlank() },

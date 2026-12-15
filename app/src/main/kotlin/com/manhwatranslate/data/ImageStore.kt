@@ -54,6 +54,45 @@ class ImageStore(private val context: Context) {
         throw IOException("Không đọc được ảnh")
     }
 
+    /**
+     * Decodes [file] at exactly [targetWidth] (preserving aspect), for a thumbnail rewrite: the
+     * decoder samples during the decode, so a 12 MP strip costs a 720 px buffer instead of the
+     * whole page and the old 360 px thumbnails can be rebuilt without the page's memory.
+     */
+    fun decodeFileWidth(file: File, targetWidth: Int): ArgbImage {
+        if (!file.isFile || file.length() == 0L) throw IOException("Không đọc được ảnh")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                if (info.size.width > targetWidth && targetWidth > 0) {
+                    val height = (info.size.height.toLong() * targetWidth / info.size.width)
+                        .toInt()
+                        .coerceAtLeast(1)
+                    decoder.setTargetSize(targetWidth, height)
+                }
+            }
+            return decodeBitmapToArgb(bitmap)
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth > 0 && bounds.outWidth / (sample * 2) >= targetWidth) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: throw IOException("Không đọc được ảnh")
+        if (bitmap.width == targetWidth) return decodeBitmapToArgb(bitmap)
+        val height = (bitmap.height.toLong() * targetWidth / bitmap.width).toInt().coerceAtLeast(1)
+        val scaled = com.manhwatranslate.core.image.ImageResampler.resize(
+            decodeBitmapToArgb(bitmap),
+            targetWidth,
+            height,
+        )
+        bitmap.recycle()
+        return scaled
+    }
+
     fun decodeFile(file: File, maxPixels: Int = DEFAULT_MAX_PIXELS): ArgbImage {
         if (!file.isFile || file.length() == 0L) throw IOException("Không đọc được ảnh")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
