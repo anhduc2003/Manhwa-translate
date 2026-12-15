@@ -66,6 +66,20 @@ class ChapterDraftStore(context: Context) {
         }
     }
 
+    /** Restores a chapter's stored pages into a fresh draft when the reader reopens it. */
+    @Synchronized
+    fun seed(files: List<DraftPage>) {
+        files.forEach { page ->
+            val target = File(sessionDir, "%04d.jpg".format(page.index + 1))
+            if (target.isFile && target.length() > 0) return@forEach
+            runCatching {
+                Os.link(page.file.absolutePath, target.absolutePath)
+            }.recoverCatching {
+                page.file.copyTo(target, overwrite = true)
+            }
+        }
+    }
+
     fun reset() {
         val previous: File
         synchronized(this) {

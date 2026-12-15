@@ -173,6 +173,7 @@ fun WebReaderScreen(
     viewModel: WebReaderViewModel,
     onBack: () -> Unit,
     onOpenEditor: (String) -> Unit = {},
+    startUrl: String? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -371,6 +372,20 @@ fun WebReaderScreen(
                 if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
                 else currentPolicy.rescanIntervalMs,
             )
+        }
+    }
+
+    // Once the chapter's images are done, read the page's own links and offer the next chapter
+    // for a background pass. Waiting for the batch keeps the scan off every intermediate load.
+    LaunchedEffect(state.translating, state.translatedCount, state.prefetchEnabled, pageLoadTick) {
+        if (state.translating || state.translatedCount <= 0 || !state.prefetchEnabled) return@LaunchedEffect
+        val view = webView ?: return@LaunchedEffect
+        delay(700)
+        val pageUrl = view.url.orEmpty()
+        view.evaluateJavascript("window.__mtLinks ? window.__mtLinks() : '[]'") { raw ->
+            if (view.url.orEmpty() == pageUrl) {
+                viewModel.onPageLinks(unwrapJavascriptJson(raw), pageUrl)
+            }
         }
     }
 
@@ -661,6 +676,12 @@ fun WebReaderScreen(
                                 viewModel.onPageUrl(loadedUrl)
                                 viewModel.onPageTitle(view.title.orEmpty())
                                 injectReaderScripts(view, loadedUrl, viewModel, blocker, darkPage)
+                                val saved = viewModel.savedScroll(loadedUrl)
+                                if (saved > 0) {
+                                    view.postDelayed({
+                                        if (view.url == loadedUrl) view.scrollTo(0, saved)
+                                    }, 450L)
+                                }
                                 pageLoadTick += 1
                             }
 
@@ -697,6 +718,15 @@ fun WebReaderScreen(
                         }
 
                         webView = this
+                        setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                            viewModel.onScroll(scrollY)
+                        }
+                        val initial = startUrl?.takeIf { it.isNotBlank() }
+                            ?: viewModel.lastSessionUrl()
+                        if (!initial.isNullOrBlank()) {
+                            addressBar = initial
+                            post { loadUrl(initial) }
+                        }
                     }
                 },
                 update = { view ->
@@ -713,6 +743,86 @@ fun WebReaderScreen(
                     onPaste = { pasteAndOpen() },
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                state.prefetch?.takeIf { it.running && it.total > 0 }?.let { prefetch ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                text = "Đang dịch trước · ${prefetch.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { prefetch.done.toFloat() / prefetch.total.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${prefetch.done}/${prefetch.total} ảnh",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                state.nextChapter?.let { suggestion ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Dịch trước chương tiếp theo?",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = suggestion.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { viewModel.dismissNextChapter() }) {
+                                    Text("Để sau")
+                                }
+                                Button(onClick = { viewModel.acceptNextChapter() }) {
+                                    Text("Dịch trước")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -742,6 +852,7 @@ fun WebReaderScreen(
                         onToggleReader = { viewModel.setReaderMode(it) },
                         onToggleDesktop = { viewModel.setDesktopMode(it) },
                         onToggleKeepAwake = { viewModel.setKeepAwake(it) },
+                        onTogglePrefetch = { viewModel.setPrefetchEnabled(it) },
                         onClearTranslations = { viewModel.clearTranslated() },
                         onClearCookies = { viewModel.clearCookies() },
                         onOpenExternal = {
@@ -761,6 +872,7 @@ fun WebReaderScreen(
                         onToggleReader = { viewModel.setReaderMode(it) },
                         onToggleDesktop = { viewModel.setDesktopMode(it) },
                         onToggleKeepAwake = { viewModel.setKeepAwake(it) },
+                        onTogglePrefetch = { viewModel.setPrefetchEnabled(it) },
                         onInspectAllTools = { skillsDialogOpen = true },
                         onAllSettings = { showAllSettings = true },
                     )
@@ -771,6 +883,7 @@ fun WebReaderScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel.persistProgress()
             viewModel.onApplyImage = null
             viewModel.onApplyFailed = null
             webView?.let {
@@ -823,6 +936,18 @@ private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancella
     view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { raw ->
         continuation.resume(parseScannedImages(raw))
     }
+}
+
+/** evaluateJavascript returns a JSON-encoded string; the page's JSON is inside it. */
+private fun unwrapJavascriptJson(raw: String?): String {
+    if (raw.isNullOrBlank() || raw == "null") return "[]"
+    return runCatching {
+        when (val value = JSONTokener(raw).nextValue()) {
+            is String -> value
+            is JSONArray -> value.toString()
+            else -> "[]"
+        }
+    }.getOrDefault("[]")
 }
 
 private fun parseScannedImages(raw: String?): List<PageImage> {
@@ -1027,6 +1152,7 @@ private fun ReaderQuickPanel(
     onToggleReader: (Boolean) -> Unit,
     onToggleDesktop: (Boolean) -> Unit,
     onToggleKeepAwake: (Boolean) -> Unit,
+    onTogglePrefetch: (Boolean) -> Unit,
     onInspectAllTools: () -> Unit,
     onAllSettings: () -> Unit,
 ) {
@@ -1074,6 +1200,9 @@ private fun ReaderQuickPanel(
             QuickTile("Chặn quảng cáo", Icons.Rounded.Shield, state.adBlockEnabled) { onToggleAds() },
             QuickTile("Máy tính", Icons.Rounded.Computer, state.desktopMode) { onToggleDesktop(!state.desktopMode) },
             QuickTile("Sáng màn hình", Icons.Rounded.WbSunny, state.keepAwake) { onToggleKeepAwake(!state.keepAwake) },
+            QuickTile("Dịch trước chương sau", Icons.Rounded.Translate, state.prefetchEnabled) {
+                onTogglePrefetch(!state.prefetchEnabled)
+            },
             QuickTile(
                 "${state.autoPolicy.activeToolCount}/50 Công cụ",
                 Icons.Rounded.AutoAwesome,
@@ -1163,6 +1292,7 @@ private fun WebSettingsSheet(
     onToggleReader: (Boolean) -> Unit,
     onToggleDesktop: (Boolean) -> Unit,
     onToggleKeepAwake: (Boolean) -> Unit,
+    onTogglePrefetch: (Boolean) -> Unit,
     onClearTranslations: () -> Unit,
     onClearCookies: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -1262,6 +1392,14 @@ private fun WebSettingsSheet(
                 subtitle = "Không tự động tắt màn hình khi đang đọc",
                 checked = state.keepAwake,
                 onCheckedChange = onToggleKeepAwake,
+            )
+            ReaderSettingsInsetDivider()
+            ReaderSettingsSwitchRow(
+                icon = Icons.Rounded.Translate,
+                title = "Dịch trước chương tiếp theo",
+                subtitle = "Dịch ngầm khi đọc xong chương, mở chương sau là đọc ngay",
+                checked = state.prefetchEnabled,
+                onCheckedChange = onTogglePrefetch,
             )
         }
 
@@ -1694,6 +1832,7 @@ private fun injectReaderScripts(
     val configJson = viewModel.domConfigJson()
     view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
     view.evaluateJavascript(blocker.imageBridgeScript, null)
+    viewModel.primeScript(url)?.let { prime -> view.evaluateJavascript(prime, null) }
     if (state.adBlockEnabled) {
         val css = JSONObject.quote(blocker.cssFor(url))
         view.evaluateJavascript(

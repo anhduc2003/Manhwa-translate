@@ -137,6 +137,7 @@ private fun AppRoot(
                     onOpenGroup = { groupId -> navController.navigate("group/$groupId") },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenWebReader = { navController.navigate("web") },
+                    onOpenChapter = { url -> navController.navigate("web?url=" + Uri.encode(url)) },
                 )
             }
 
@@ -193,7 +194,13 @@ private fun AppRoot(
                 )
             }
 
-            composable("web") {
+            composable(
+                route = "web?url={url}",
+                arguments = listOf(navArgument("url") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                }),
+            ) { entry ->
                 val factory = remember(container) {
                     viewModelFactory { initializer { WebReaderViewModel(application, container) } }
                 }
@@ -202,6 +209,7 @@ private fun AppRoot(
                     viewModel = webViewModel,
                     onBack = { navController.popBackStack() },
                     onOpenEditor = { pageId -> navController.navigate("canvas/$pageId") },
+                    startUrl = entry.arguments?.getString("url")?.takeIf { it.isNotBlank() },
                 )
             }
 

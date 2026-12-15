@@ -14,6 +14,7 @@ import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.data.ProjectStore
 import com.manhwatranslate.data.SecretsStore
 import com.manhwatranslate.data.SettingsRepository
+import com.manhwatranslate.data.WebChapterStore
 import com.manhwatranslate.pipeline.TranslationEngine
 import com.manhwatranslate.render.AndroidTextMeasurer
 import com.manhwatranslate.render.CanvasPageCompositor
@@ -53,6 +54,7 @@ class AppContainer(context: Context) {
     val secretsStore = SecretsStore(appContext)
     val imageStore = ImageStore(appContext)
     val projectStore = ProjectStore(appContext, imageStore)
+    val webChapterStore = WebChapterStore(appContext)
     val fontStore = FontStore(appContext)
     val measurer = AndroidTextMeasurer(appContext.assets)
 

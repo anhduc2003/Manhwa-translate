@@ -98,6 +98,7 @@ import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.SavedPage
+import com.manhwatranslate.data.WebChapterRecord
 import com.manhwatranslate.ui.components.AccentPill
 import com.manhwatranslate.ui.components.AppLogo
 import com.manhwatranslate.ui.components.CustomManhwaHeroCard
@@ -122,6 +123,7 @@ fun HomeScreen(
     onOpenGroup: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
+    onOpenChapter: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -195,7 +197,56 @@ fun HomeScreen(
             addToGroup.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         },
         onCancelProcessing = { viewModel.cancel() },
+        onOpenChapter = onOpenChapter,
+        onDeleteWebChapter = { viewModel.deleteWebChapter(it) },
     )
+}
+
+@Composable
+private fun WebChapterHistoryRow(
+    record: WebChapterRecord,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accents = LocalAccents.current
+    Surface(
+        onClick = onOpen,
+        modifier = modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            IconTile(icon = Icons.Outlined.Layers, tint = accents.accentStart)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = record.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${record.pages.size}/${record.total.coerceAtLeast(record.pages.size)} ảnh · " +
+                        SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+                            .format(Date(record.lastReadAt.coerceAtLeast(record.updatedAt))),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = "Xoá khỏi lịch sử",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -219,6 +270,8 @@ internal fun HomeContent(
     onMovePagesToGroup: (Set<String>, String) -> Unit = { _, _ -> },
     onDetachPages: (Set<String>) -> Unit = {},
     onCancelProcessing: () -> Unit,
+    onOpenChapter: (String) -> Unit = {},
+    onDeleteWebChapter: (String) -> Unit = {},
 ) {
     // 0 = Trang chủ, 2 = Thư viện (Tab 1 mở Đọc web, Tab 3 mở Cài đặt)
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
@@ -326,6 +379,24 @@ internal fun HomeContent(
 
                             item(key = "config") {
                                 ConfigRow(settings = state.settings, onOpenSettings = onOpenSettings)
+                            }
+
+                            if (state.webHistory.isNotEmpty()) {
+                                item(key = "webHistoryTitle") {
+                                    SectionTitle(
+                                        text = "Chương web đã dịch",
+                                        trailing = "${state.webHistory.size} chương",
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+                                items(state.webHistory, key = { "web-" + it.key }) { record ->
+                                    WebChapterHistoryRow(
+                                        record = record,
+                                        onOpen = { onOpenChapter(record.url) },
+                                        onDelete = { onDeleteWebChapter(record.url) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
                             }
 
                             item(key = "historyTitle") {

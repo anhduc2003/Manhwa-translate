@@ -20,7 +20,10 @@ import com.manhwatranslate.core.web.PageSlicer
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoTools
+import com.manhwatranslate.core.web.WebChapterIndex
 import com.manhwatranslate.data.AppSettings
+import com.manhwatranslate.data.WebChapterPage
+import com.manhwatranslate.data.WebChapterStore
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
 import kotlinx.coroutines.CancellationException
@@ -28,10 +31,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -96,6 +101,7 @@ class WebImageBridge(
     private val onFailed: (index: Int, reason: String) -> Unit,
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onFinished: (PageTranslationReport) -> Unit = {},
+    private val chapterStore: WebChapterStore,
     cacheDir: File,
 ) {
 
@@ -187,6 +193,21 @@ class WebImageBridge(
     @Volatile
     private var pageUrl: String = ""
 
+    @Volatile
+    private var chapterUrl: String = ""
+
+    @Volatile
+    private var chapterTitle: String = ""
+
+    @Volatile
+    private var chapterSeries: String = ""
+
+    @Volatile
+    private var chapterNumber: String = ""
+
+    /** Pages already translated for [chapterUrl], by source URL, ready to be served again. */
+    private val storedPages = ConcurrentHashMap<String, WebChapterPage>()
+
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
         if (url != pageUrl) {
@@ -194,6 +215,25 @@ class WebImageBridge(
             scriptBootstrapDone = false
         }
         pageUrl = url
+        val normalized = WebChapterIndex.normalizeUrl(url)
+        val chapter = normalized?.takeIf { WebChapterIndex.looksLikeChapter(it) }.orEmpty()
+        if (chapter != chapterUrl) {
+            chapterUrl = chapter
+            storedPages.clear()
+            if (chapter.isNotEmpty()) {
+                val variant = runCatching { settingsProvider().translationVariant() }.getOrDefault("")
+                runCatching { chapterStore.reusablePages(chapter, variant) }
+                    .getOrDefault(emptyList())
+                    .forEach { page -> storedPages[page.src] = page }
+            }
+        }
+    }
+
+    /** Identity the chapter is filed under in the history; the reader knows it after load. */
+    fun setChapterInfo(title: String, series: String, chapter: String) {
+        chapterTitle = title
+        chapterSeries = series
+        chapterNumber = chapter
     }
 
     /** Whole seconds the current batch has been running, for the reader's status line. */
@@ -263,9 +303,10 @@ class WebImageBridge(
         allowBudgetRetry: Boolean = true,
     ) {
         scope.launch(Dispatchers.Default) {
+            if (sessionGeneration.get() != generation) return@launch
+            if (serveStored(image, generation)) return@launch
             var retryBudgetMb: Int? = null
             try {
-                if (sessionGeneration.get() != generation) return@launch
                 val policy = policyProvider()
                 var held = 0
                 // The permit is taken before the download so the pages that are still waiting their
@@ -368,6 +409,9 @@ class WebImageBridge(
                                 policy = policy,
                                 isScriptLeader = isScriptLeader,
                                 scriptGate = scriptGate,
+                                publish = { bitmap, quality ->
+                                    publishBitmap(image.index, image.src, bitmap, quality, generation)
+                                },
                             )
                             if (sliced) return@withPermit
                             // The native-width slices could not be built on this image; fall
@@ -433,7 +477,7 @@ class WebImageBridge(
                         noteResolution(image, page, plan)
                         if (!policy.enableSafeOriginalPreserve || translated > 0) {
                             onActivity("Đang áp dụng ảnh ${image.index + 1}")
-                            publish(image.index, result.image, policy.jpegQuality, generation)
+                            publish(image, result.image, policy.jpegQuality, generation)
                         }
                     } finally {
                         if (isScriptLeader) {
@@ -504,15 +548,59 @@ class WebImageBridge(
             .map { (index, text) -> "Ảnh ${index + 1}: $text" },
     )
 
-    /** Hands one rendered page to the WebView under a fresh token. */
-    private suspend fun publish(index: Int, image: ArgbImage, jpegQuality: Int, session: Long) {
-        val token = "$index-${System.currentTimeMillis()}.jpg"
-        val jpeg = encodeJpeg(image, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
+    /** Hands one rendered page to the WebView under a stable token. */
+    private suspend fun publish(image: PageImage, page: ArgbImage, jpegQuality: Int, session: Long) {
+        val jpeg = encodeJpeg(page, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
         if (sessionGeneration.get() != session) return
+        val stored = withContext(Dispatchers.IO) { persist(image.index, image.src, jpeg) }
+        val token = stored?.token ?: "${image.index}-${System.currentTimeMillis()}.jpg"
         withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
-            if (sessionGeneration.get() == session) onTranslated(index, token, session, jpeg)
+            if (sessionGeneration.get() == session) onTranslated(image.index, token, session, jpeg)
         }
+    }
+
+    /**
+     * Writes a finished JPEG into the chapter history. The token only depends on the chapter,
+     * the strip's index and its source URL, so reopening the chapter resolves the same file even
+     * after the process was killed.
+     */
+    private fun persist(index: Int, src: String, jpeg: ByteArray): WebChapterPage? {
+        val chapter = chapterUrl
+        if (chapter.isBlank()) return null
+        val page = chapterStore.putPage(
+            url = chapter,
+            index = index,
+            src = src,
+            jpeg = jpeg,
+            total = pending.get(),
+            title = chapterTitle,
+            series = chapterSeries,
+            chapter = chapterNumber,
+            variant = settingsProvider().translationVariant(),
+        ) ?: return null
+        storedPages[src] = page
+        return page
+    }
+
+    /** Serves a page from the history without downloading or translating it again. */
+    private suspend fun serveStored(image: PageImage, generation: Long): Boolean {
+        val stored = storedPages[image.src] ?: return false
+        val bytes = withContext(Dispatchers.IO) { chapterStore.pageBytes(stored.token) }
+        if (bytes == null) {
+            storedPages.remove(image.src)
+            return false
+        }
+        if (sessionGeneration.get() != generation) return false
+        withContext(Dispatchers.Main) {
+            if (sessionGeneration.get() == generation) {
+                onTranslated(image.index, stored.token, generation, bytes)
+            }
+        }
+        val done = completed.incrementAndGet()
+        onProgress(done, pending.get())
+        if (done >= pending.get()) onFinished(report())
+        return true
     }
 
     /**
@@ -539,6 +627,7 @@ class WebImageBridge(
         policy: WebAutoExecutionPolicy,
         isScriptLeader: Boolean,
         scriptGate: CompletableDeferred<Unit>?,
+        publish: suspend (Bitmap, Int) -> Unit,
     ): Boolean {
         val maxSliceHeight = slicePixels / plan.sourceWidth
         if (maxSliceHeight < PageSlicer.MIN_SLICE_HEIGHT) return false
@@ -632,7 +721,7 @@ class WebImageBridge(
             describeCounts(index, regions, translated, skipped, unerased)
             if (!policy.enableSafeOriginalPreserve || translated > 0) {
                 onActivity("Đang áp dụng ảnh ${index + 1}")
-                publishBitmap(index, full, policy.jpegQuality, generation)
+                publish(full, policy.jpegQuality)
             }
             return true
         } catch (error: OutOfMemoryError) {
@@ -685,9 +774,8 @@ class WebImageBridge(
         }
     }
 
-    /** Encodes one stitched native bitmap and hands it to the WebView under a fresh token. */
-    private suspend fun publishBitmap(index: Int, bitmap: Bitmap, jpegQuality: Int, session: Long) {
-        val token = "$index-${System.currentTimeMillis()}.jpg"
+    /** Encodes one stitched native bitmap and hands it to the WebView under a stable token. */
+    private suspend fun publishBitmap(index: Int, src: String, bitmap: Bitmap, jpegQuality: Int, session: Long) {
         val jpeg = withContext(Dispatchers.Default) {
             try {
                 ByteArrayOutputStream().use { out ->
@@ -701,6 +789,8 @@ class WebImageBridge(
             }
         }
         if (sessionGeneration.get() != session) return
+        val stored = withContext(Dispatchers.IO) { persist(index, src, jpeg) }
+        val token = stored?.token ?: "$index-${System.currentTimeMillis()}.jpg"
         withContext(Dispatchers.IO) { cache.put(token, jpeg) }
         withContext(Dispatchers.Main) {
             if (sessionGeneration.get() == session) onTranslated(index, token, session, jpeg)
@@ -764,7 +854,7 @@ class WebImageBridge(
         if (kept.isEmpty()) reports.remove(index) else reports[index] = kept.joinToString(", ")
     }
 
-    fun serve(token: String): ByteArray? = cache.get(token)
+    fun serve(token: String): ByteArray? = cache.get(token) ?: chapterStore.pageBytes(token)
 
     fun isCurrentSession(session: Long): Boolean = sessionGeneration.get() == session
 
@@ -803,7 +893,135 @@ class WebImageBridge(
         }
     }
 
-    private suspend fun download(url: String, policy: WebAutoExecutionPolicy): Fetched {
+    /** What one background prefetch produced: pages kept, pages that failed and the total. */
+    data class PrefetchReport(val stored: Int, val failed: Int, val total: Int)
+
+    /**
+     * Translates the next chapter while the reader is still on this one and files every page in
+     * the history, so opening it later swaps the finished strips in without a queue.
+     *
+     * The pages are fetched from their own chapter URL rather than scraped from a hidden WebView:
+     * the sites only serve the referer they expect, and a background tab would cost a second
+     * browser process for the whole session. A page that fails is skipped and translated again
+     * when the reader actually opens the chapter.
+     */
+    suspend fun prefetchChapter(
+        chapterUrl: String,
+        title: String = "",
+        series: String = "",
+        chapter: String = "",
+        variant: String = "",
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): PrefetchReport {
+        val normalized = WebChapterIndex.normalizeUrl(chapterUrl) ?: return PrefetchReport(0, 0, 0)
+        if (!WebChapterIndex.looksLikeChapter(normalized)) return PrefetchReport(0, 0, 0)
+        val images = fetchChapterImages(normalized).mapIndexed { index, src -> PageImage(index, src, 0, 0) }
+        if (images.isEmpty()) return PrefetchReport(0, 0, 0)
+        val policy = policyProvider()
+        val reused = runCatching { chapterStore.reusablePages(normalized, variant) }
+            .getOrDefault(emptyList())
+        val existing = reused.map { it.src }.toHashSet()
+        var done = 0
+        var stored = 0
+        var failed = 0
+        onProgress(done, images.size)
+        for (image in images) {
+            coroutineContext.ensureActive()
+            if (image.src in existing) {
+                stored++
+                done++
+                onProgress(done, images.size)
+                continue
+            }
+            val ok = runCatching { prefetchOne(normalized, image, images.size, title, series, chapter, variant, policy) }
+                .getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    false
+                }
+            if (ok) stored++ else failed++
+            done = (done + 1).coerceAtMost(images.size)
+            onProgress(done, images.size)
+        }
+        return PrefetchReport(stored = stored, failed = failed, total = images.size)
+    }
+
+    private suspend fun prefetchOne(
+        chapter: String,
+        image: PageImage,
+        total: Int,
+        title: String,
+        series: String,
+        chapterNumber: String,
+        variant: String,
+        policy: WebAutoExecutionPolicy,
+    ): Boolean {
+        val fetched = download(image.src, policy, referer = chapter)
+        val bytes = fetched.bytes ?: return false
+        coroutineContext.ensureActive()
+        val budgetMb = PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes).coerceAtLeast(1)
+        val budget = PageMemory.pagePixels(
+            caps = minOf(settingsProvider().maxPagePixels, policy.maxPagePixels, MAX_IMAGE_PIXELS),
+            budgetMb = budgetMb,
+        )
+        val plan = plan(bytes, budget) ?: return false
+        val page = decode(bytes, plan) ?: return false
+        val rawSettings = settingsProvider()
+        val locked = if (rawSettings.sourceScript.isAuto) chapterScript else null
+        val effectiveSettings = if (locked != null) rawSettings.copy(sourceScript = locked) else rawSettings
+        val result = engine.processPage(
+            page,
+            effectiveSettings,
+            options = engine.webOptions(effectiveSettings, page.height),
+            translationContext = TranslationContext(
+                pageUrl = chapter,
+                pageIndex = image.index + 1,
+                pageCount = total,
+            ),
+        )
+        coroutineContext.ensureActive()
+        val jpeg = encodeJpeg(result.image, policy.jpegQuality) ?: return false
+        return withContext(Dispatchers.IO) {
+            chapterStore.putPage(
+                url = chapter,
+                index = image.index,
+                src = image.src,
+                jpeg = jpeg,
+                total = total,
+                title = title,
+                series = series,
+                chapter = chapterNumber,
+                variant = variant,
+            ) != null
+        }
+    }
+
+    /** The images a chapter page carries, read natively with the site's cookies. */
+    suspend fun fetchChapterImages(chapterUrl: String): List<String> {
+        val html = fetchHtml(chapterUrl) ?: return emptyList()
+        return WebChapterIndex.imageUrls(html, chapterUrl)
+    }
+
+    private suspend fun fetchHtml(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml")
+            if (pageUrl.isNotBlank()) builder.header("Referer", pageUrl)
+            cookie?.let { builder.header("Cookie", it) }
+            client.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun download(
+        url: String,
+        policy: WebAutoExecutionPolicy,
+        referer: String? = null,
+    ): Fetched {
         val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
         val gate = if (policy.maxConcurrentDownloads <= 3) rateLimitedGate else downloadGate
         return gate.withPermit {
@@ -811,7 +1029,7 @@ class WebImageBridge(
             for (step in policy.retryAttempts) {
                 if (step.delayMs > 0L) delay(step.delayMs)
                 val agent = if (step.useDesktopAgent) DESKTOP_USER_AGENT else USER_AGENT
-                val result = withContext(Dispatchers.IO) { fetch(url, cookie, step.includeReferer, agent) }
+                val result = withContext(Dispatchers.IO) { fetch(url, cookie, step.includeReferer, agent, referer) }
                 if (result.bytes != null) return@withPermit result
                 lastFailure = result
             }
@@ -832,9 +1050,11 @@ class WebImageBridge(
         cookie: String?,
         referer: Boolean,
         agent: String,
+        refererUrl: String? = null,
     ): Fetched = runCatching {
         val builder = Request.Builder().url(url).header("User-Agent", agent)
-        if (referer && pageUrl.isNotBlank()) builder.header("Referer", pageUrl)
+        val page = refererUrl ?: pageUrl
+        if (referer && page.isNotBlank()) builder.header("Referer", page)
         cookie?.let { builder.header("Cookie", it) }
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
