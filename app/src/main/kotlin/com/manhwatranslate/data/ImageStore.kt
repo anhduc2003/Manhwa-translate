@@ -3,6 +3,7 @@ package com.manhwatranslate.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
@@ -52,6 +53,43 @@ class ImageStore(private val context: Context) {
             attempt *= 2
         }
         throw IOException("Không đọc được ảnh")
+    }
+
+    /**
+     * Decodes only the band of [file] that a card of [aspect] shows, at [targetWidth]: a tall
+     * strip is read with [BitmapRegionDecoder] instead of decoded whole, so rebuilding a 720 px
+     * cover for an 11 MP page costs a 720x973 buffer rather than the page itself.
+     */
+    fun decodeFileCover(file: File, targetWidth: Int, aspect: Float): ArgbImage {
+        if (!file.isFile || file.length() == 0L) throw IOException("Không đọc được ảnh")
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) throw IOException("Không đọc được ảnh")
+        val outWidth = minOf(width, targetWidth)
+        val outHeight = (outWidth / aspect).toInt().coerceAtLeast(1)
+        if (height <= outHeight) {
+            return decodeFileWidth(file, outWidth)
+        }
+        val bandHeight = (outHeight.toLong() * width / outWidth).toInt().coerceIn(1, height)
+        val top = (height - bandHeight) / 2
+        var sample = 1
+        while (width / (sample * 2) >= outWidth) sample *= 2
+        @Suppress("DEPRECATION")
+        val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            ?: throw IOException("Không đọc được ảnh")
+        val bitmap = try {
+            decoder.decodeRegion(
+                android.graphics.Rect(0, top, width, top + bandHeight),
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        } finally {
+            decoder.recycle()
+        } ?: throw IOException("Không đọc được ảnh")
+        val band = decodeBitmapToArgb(bitmap)
+        if (band.width == outWidth && band.height == outHeight) return band
+        return com.manhwatranslate.core.image.ImageResampler.resize(band, outWidth, outHeight)
     }
 
     /**

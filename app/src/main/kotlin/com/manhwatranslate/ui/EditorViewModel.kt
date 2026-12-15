@@ -257,7 +257,11 @@ class EditorViewModel(
             }
             loaded.onSuccess { cleanedImage ->
                 cleaned = cleanedImage
-                initialCleanedBackup = cleanedImage.copy()
+                // The only reader of this copy is "restore the original plate" when source.jpg is
+                // missing; keeping 46 MB of it next to the page, the composed page and the display
+                // bitmap is what pushed a 720x15917 page into the decoder's half-resolution
+                // fallback on a mid-range heap.
+                initialCleanedBackup = if (sourceUsable) null else cleanedImage.copy()
                 history.clear()
                 val result = withContext(Dispatchers.Default) { composeResult(page, cleanedImage) }
                 composed = result.image

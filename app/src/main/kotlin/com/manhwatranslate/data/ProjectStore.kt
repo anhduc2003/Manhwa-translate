@@ -419,18 +419,25 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         // The card crops with ContentScale.Crop, so only the centre band of the page is ever
         // visible; storing that band keeps a 720x15917 strip from becoming an 11 MP thumbnail.
         val targetWidth = minOf(image.width, THUMB_WIDTH)
-        val page = if (image.width > targetWidth) {
-            val height = (image.height.toLong() * targetWidth / image.width).toInt().coerceAtLeast(1)
-            com.manhwatranslate.core.image.ImageResampler.resize(image, targetWidth, height)
-        } else {
-            image
-        }
         val targetHeight = (targetWidth / CARD_ASPECT).toInt().coerceAtLeast(1)
-        val thumb = if (page.height > targetHeight) {
-            val top = (page.height - targetHeight) / 2
-            page.crop(com.manhwatranslate.core.geometry.RectI(0, top, page.width, top + targetHeight))
+        val scaledHeight = (image.height.toLong() * targetWidth / image.width).toInt().coerceAtLeast(1)
+        // Crop the card band in source pixels first: a 720x15917 page shrinks a 720x973 band
+        // instead of box-filtering all 11.5 MP on every canvas save.
+        val thumb = if (scaledHeight > targetHeight) {
+            val bandHeight = (targetHeight.toLong() * image.width / targetWidth).toInt().coerceIn(1, image.height)
+            val top = (image.height - bandHeight) / 2
+            val band = image.crop(
+                com.manhwatranslate.core.geometry.RectI(0, top, image.width, top + bandHeight),
+            )
+            if (band.width == targetWidth && band.height == targetHeight) {
+                band
+            } else {
+                com.manhwatranslate.core.image.ImageResampler.resize(band, targetWidth, targetHeight)
+            }
+        } else if (image.width == targetWidth) {
+            image
         } else {
-            page
+            com.manhwatranslate.core.image.ImageResampler.resize(image, targetWidth, scaledHeight)
         }
         imageStore.encodeJpeg(thumb, file, quality = 82)
     }
@@ -459,8 +466,10 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 PageImage.SOURCE -> File(dir, page.fileNameSource)
                 PageImage.THUMBNAIL -> File(dir, page.fileNameThumb)
             }
-            val image = runCatching { imageStore.decodeFileWidth(sourceFile, THUMB_WIDTH) }.getOrNull() ?: continue
-            runCatching { writeThumbnail(image, file) }
+            val cover = runCatching {
+                imageStore.decodeFileCover(sourceFile, THUMB_WIDTH, CARD_ASPECT)
+            }.getOrNull() ?: continue
+            runCatching { imageStore.encodeJpeg(cover, file, quality = 82) }
         }
         runCatching { marker.writeText("1") }
     }
