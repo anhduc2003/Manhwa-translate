@@ -41,7 +41,16 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
 | **Thư viện** | Dịch một ảnh thì ảnh đó đứng riêng ở mục Ảnh lẻ; dịch từ hai ảnh trở lên mới thành nhóm có tên. Kéo ảnh lẻ thả lên nhóm để đưa vào nhóm, kéo nhóm lên nhóm để gộp, chọn tất cả để xoá, đổi tên và thêm ảnh vào nhóm có sẵn. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
+| **Ảnh sắc nét như gốc** | Ảnh chương được giữ đúng chiều rộng mà màn hình vẽ ra: trang dài được cắt thành dải cùng độ phân giải gốc, phần thu nhỏ dùng lọc vùng thay vì lấy mẫu bilinear. |
+| **Dịch nối mạch cả chương** | Mỗi ảnh nhận mạch truyện và cách xưng hô của những ảnh trước trong chương, nên câu thoại tiếp nối và cặp đại từ (em–anh, tao–mày, ta–ngươi…) giữ nguyên tới cuối chương. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
+
+### Dịch web bằng model AI
+
+Trong trình đọc, mở **Cài đặt → Chất lượng bản dịch → Model dịch cho trình đọc** để chọn riêng
+backend cho web (OpenAI-compatible, Gemini hoặc nguồn miễn phí). Model AI nhận
+thêm các dòng đã dịch của ảnh trước, tên nhân vật và tín hiệu xưng hô đọc từ bản gốc (오빠, さん,
+先輩, 您, 陛下…) nên bản dịch đọc như một chương liền mạch thay vì từng ảnh rời.
 
 ## Cài đặt
 

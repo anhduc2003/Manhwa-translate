@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.manhwatranslate.core.export.ChapterNaming
+import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoSkillSummary
@@ -42,6 +43,8 @@ data class WebReaderUiState(
     val blockerCounts: Map<String, Int> = emptyMap(),
     val blockerReady: Boolean = false,
     val autoTranslate: Boolean = true,
+    /** Reader-only backend; null means it follows the app-wide setting. */
+    val webProvider: TranslationProviderType? = null,
     val readerMode: Boolean = true,
     val desktopMode: Boolean = false,
     val keepAwake: Boolean = true,
@@ -95,6 +98,12 @@ class WebReaderViewModel(
 
     private var settings: AppSettings = AppSettings()
 
+    /**
+     * The settings the image bridge runs with: the reader's own backend on top of the app-wide
+     * ones, so a chapter can be translated by the AI model while the editor keeps the free source.
+     */
+    private var bridgeSettings: AppSettings = AppSettings()
+
     /** Set by the screen so the bridge can push a translated page back into the WebView. */
     var onApplyImage: ((index: Int, url: String) -> Unit)? = null
 
@@ -105,7 +114,7 @@ class WebReaderViewModel(
         scope = viewModelScope,
         imageStore = container.imageStore,
         engine = container.engine,
-        settingsProvider = { settings },
+        settingsProvider = { bridgeSettings },
         policyProvider = { processingPolicy(_state.value) },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
         onActivity = { text -> _state.update { it.copy(activity = text) } },
@@ -194,6 +203,7 @@ class WebReaderViewModel(
         viewModelScope.launch {
             container.settingsRepository.settings.collect { value ->
                 settings = value
+                bridgeSettings = value.withWebProvider()
                 // Warm the OCR clients and start any optional graph fetch while the WebView is
                 // still loading the page, instead of making the first strip pay for both.
                 viewModelScope.launch(Dispatchers.Default) { container.engine.prepare(value) }
@@ -202,6 +212,7 @@ class WebReaderViewModel(
                     rebuildPolicy(
                         current.copy(
                             autoTranslate = value.webAutoTranslate,
+                            webProvider = value.webProvider,
                             adBlockEnabled = value.webBlockAds,
                             blockerSources = value.webBlockerSources,
                             enabledAutoSkills = value.webAutoSkills
@@ -274,6 +285,9 @@ class WebReaderViewModel(
 
     fun onPageTitle(title: String) {
         _state.value = _state.value.copy(pageTitle = title)
+        // The chapter's title names the series for the prompt, so a model weighs a fantasy
+        // isekai's honorifics differently from a modern office romance.
+        bridge.setChapterTitle(title)
     }
 
     /** The identity the export sheet starts with; the user can edit every field before writing. */
@@ -522,6 +536,18 @@ class WebReaderViewModel(
         viewModelScope.launch { container.settingsRepository.update { it.copy(webKeepAwake = enabled) } }
         _state.value = _state.value.copy(keepAwake = enabled)
     }
+
+    /** Picks the backend the reader translates with; null follows the app-wide setting. */
+    fun setWebProvider(provider: TranslationProviderType?) {
+        _state.update { it.copy(webProvider = provider) }
+        bridgeSettings = settings.copy(webProvider = provider).withWebProvider()
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(webProvider = provider) }
+        }
+    }
+
+    private fun AppSettings.withWebProvider(): AppSettings =
+        webProvider?.let { copy(provider = it) } ?: this
 
     fun clearCookies() {
         android.webkit.CookieManager.getInstance().removeAllCookies(null)
