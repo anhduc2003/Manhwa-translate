@@ -1,6 +1,7 @@
 package com.manhwatranslate.data
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextRegion
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+
+/** Width of the library card image; 720 px covers a half-screen card on a 3x phone. */
+private const val THUMB_WIDTH = 720
+
+/** Aspect ratio of the library card the thumbnail is cropped for. */
+private const val CARD_ASPECT = 0.74f
 
 @Serializable
 data class SavedPage(
@@ -108,6 +115,7 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 loosenSingleImageGroups(loadGroups())
             }
             indexReady.complete(Unit)
+            refreshThumbnails()
         }
     }
 
@@ -346,13 +354,17 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     fun groupOf(groupId: String): List<SavedPage> =
         _pages.value.filter { it.groupId == groupId }.sortedBy { it.pageIndex }
 
-    fun loadImage(page: SavedPage, kind: PageImage): com.manhwatranslate.core.image.ArgbImage {
+    fun loadImage(
+        page: SavedPage,
+        kind: PageImage,
+        maxPixels: Int = com.manhwatranslate.data.ImageStore.DEFAULT_MAX_PIXELS,
+    ): com.manhwatranslate.core.image.ArgbImage {
         val file = when (kind) {
             PageImage.SOURCE -> File(directoryOf(page.id), page.fileNameSource)
             PageImage.CLEANED -> File(directoryOf(page.id), page.fileNameCleaned)
             PageImage.THUMBNAIL -> File(directoryOf(page.id), page.fileNameThumb)
         }
-        return imageStore.decodeFile(file)
+        return imageStore.decodeFile(file, maxPixels)
     }
 
     fun thumbnailFile(page: SavedPage): File = File(directoryOf(page.id), page.fileNameThumb)
@@ -402,21 +414,55 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     }
 
     private fun writeThumbnail(image: com.manhwatranslate.core.image.ArgbImage, file: File) {
-        val maxWidth = 360
-        if (image.width <= maxWidth) {
-            imageStore.encodeJpeg(image, file, quality = 80)
-            return
+        // A card is half the screen wide on a 3x phone, so 720 px keeps it sharp instead of
+        // stretched from a 360 px copy; the box filter keeps hair lines from turning into steps.
+        // The card crops with ContentScale.Crop, so only the centre band of the page is ever
+        // visible; storing that band keeps a 720x15917 strip from becoming an 11 MP thumbnail.
+        val targetWidth = minOf(image.width, THUMB_WIDTH)
+        val page = if (image.width > targetWidth) {
+            val height = (image.height.toLong() * targetWidth / image.width).toInt().coerceAtLeast(1)
+            com.manhwatranslate.core.image.ImageResampler.resize(image, targetWidth, height)
+        } else {
+            image
         }
-        val targetHeight = (image.height.toLong() * maxWidth / image.width).toInt().coerceAtLeast(1)
-        val scaled = com.manhwatranslate.core.image.ArgbImage.filled(maxWidth, targetHeight, 0xFF000000.toInt())
-        for (y in 0 until targetHeight) {
-            val sourceY = (y.toLong() * image.height / targetHeight).toInt().coerceIn(0, image.height - 1)
-            for (x in 0 until maxWidth) {
-                val sourceX = (x.toLong() * image.width / maxWidth).toInt().coerceIn(0, image.width - 1)
-                scaled.set(x, y, image.get(sourceX, sourceY))
+        val targetHeight = (targetWidth / CARD_ASPECT).toInt().coerceAtLeast(1)
+        val thumb = if (page.height > targetHeight) {
+            val top = (page.height - targetHeight) / 2
+            page.crop(com.manhwatranslate.core.geometry.RectI(0, top, page.width, top + targetHeight))
+        } else {
+            page
+        }
+        imageStore.encodeJpeg(thumb, file, quality = 82)
+    }
+
+    /**
+     * Rewrites the thumbnails written before [THUMB_WIDTH] existed. Runs once per library after
+     * the index is up: old 360 px thumbs made every card soft, and a card cannot be sharper than
+     * the file behind it. Decoding stops at 8 MP because only 720 px of width is needed.
+     */
+    private suspend fun refreshThumbnails() = withContext(Dispatchers.IO) {
+        val marker = File(root, "thumbs-${THUMB_WIDTH}.done")
+        if (marker.exists()) return@withContext
+        for (page in _pages.value) {
+            val dir = directoryOf(page.id)
+            val file = File(dir, page.fileNameThumb)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (file.isFile) BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth >= THUMB_WIDTH - 20) continue
+            val kind = when {
+                File(dir, page.fileNameCleaned).isFile -> PageImage.CLEANED
+                File(dir, page.fileNameSource).isFile -> PageImage.SOURCE
+                else -> continue
             }
+            val sourceFile = when (kind) {
+                PageImage.CLEANED -> File(dir, page.fileNameCleaned)
+                PageImage.SOURCE -> File(dir, page.fileNameSource)
+                PageImage.THUMBNAIL -> File(dir, page.fileNameThumb)
+            }
+            val image = runCatching { imageStore.decodeFileWidth(sourceFile, THUMB_WIDTH) }.getOrNull() ?: continue
+            runCatching { writeThumbnail(image, file) }
         }
-        imageStore.encodeJpeg(scaled, file, quality = 80)
+        runCatching { marker.writeText("1") }
     }
 
     private fun loadIndex(): List<SavedPage> {
