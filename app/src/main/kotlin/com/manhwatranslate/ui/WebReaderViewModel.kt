@@ -194,6 +194,22 @@ class WebReaderViewModel(
                 jobs.joinAll()
                 val pages = draftStore.pages().size
                 val draftFailures = draftWriteFailures.get()
+                val chapter = activeUrl
+                var savedCount = 0
+                if (chapter.isNotBlank()) {
+                    val identity = ChapterNaming.from(chapter, _state.value.pageTitle)
+                    chapterStore.touch(
+                        url = chapter,
+                        title = _state.value.pageTitle,
+                        series = identity.series,
+                        chapter = identity.chapter,
+                        total = _state.value.totalImages,
+                        variant = settings.translationVariant(),
+                        read = true,
+                    )
+                    chapterStore.prune()
+                    savedCount = chapterStore.allPages(chapter).size
+                }
                 _state.update { current ->
                     val base = if (current.failedCount > 0) {
                         "Đã dịch ${current.translatedCount} ảnh trong ${report.seconds}s, " +
@@ -212,23 +228,10 @@ class WebReaderViewModel(
                             append(base)
                             if (pages > 0) append(" · sẵn sàng xuất ZIP")
                             if (draftFailures > 0) append(" · $draftFailures trang không lưu được")
+                            if (savedCount > 0) append(" · đã lưu $savedCount ảnh vào lịch sử")
                             if (report.warnings.isNotBlank()) append(" — ").append(report.warnings)
                         },
                     )
-                }
-                val chapter = activeUrl
-                if (chapter.isNotBlank() && WebChapterIndex.looksLikeChapter(chapter)) {
-                    val identity = ChapterNaming.from(chapter, _state.value.pageTitle)
-                    chapterStore.touch(
-                        url = chapter,
-                        title = _state.value.pageTitle,
-                        series = identity.series,
-                        chapter = identity.chapter,
-                        total = _state.value.totalImages,
-                        variant = settings.translationVariant(),
-                        read = true,
-                    )
-                    chapterStore.prune()
                 }
             }
         },
@@ -324,7 +327,8 @@ class WebReaderViewModel(
     fun onPageTitle(title: String) {
         _state.value = _state.value.copy(pageTitle = title)
         val url = activeUrl
-        if (url.isBlank() || !WebChapterIndex.looksLikeChapter(url)) return
+        if (url.isBlank()) return
+        if (!WebChapterIndex.looksLikeChapter(url) && chapterStore.load(url) == null) return
         val identity = ChapterNaming.from(url, title)
         bridge.setChapterInfo(
             title = identity.chapterTitle.ifBlank { identity.series },
@@ -355,7 +359,7 @@ class WebReaderViewModel(
     /** Saves the reading position before the WebView navigates away or the reader closes. */
     fun persistProgress(scrollY: Int = lastScrollY) {
         val url = activeUrl
-        if (url.isBlank() || !WebChapterIndex.looksLikeChapter(url)) return
+        if (url.isBlank()) return
         val record = chapterStore.load(url) ?: return
         if (record.pages.isEmpty()) return
         chapterStore.saveScroll(url, scrollY)
@@ -374,7 +378,7 @@ class WebReaderViewModel(
     /** Puts a chapter's saved translation back into the draft, so export keeps working. */
     private fun restoreChapter(url: String) {
         val record = chapterStore.load(url) ?: return
-        val pages = chapterStore.reusablePages(url, record.variant)
+        val pages = chapterStore.allPages(url)
         if (pages.isEmpty()) return
         val files = pages.mapNotNull { page ->
             chapterStore.pageFile(page.token)?.let { DraftPage(page.index, it) }
@@ -389,6 +393,7 @@ class WebReaderViewModel(
                 totalImages = maxOf(current.totalImages, record.total, files.size),
                 draftPageCount = files.size,
                 exportReady = true,
+                message = "Đã khôi phục ${files.size} ảnh đã dịch của chương này",
             )
         }
     }
@@ -398,12 +403,16 @@ class WebReaderViewModel(
      * while the document is still parsing, before the first translation round trip.
      */
     fun primeScript(url: String): String? {
-        val record = chapterStore.load(url) ?: return null
-        val pages = chapterStore.reusablePages(url, record.variant)
+        val pages = chapterStore.allPages(url)
         if (pages.isEmpty()) return null
         val map = JSONObject()
         pages.forEach { page ->
-            map.put(page.src, "https://${WebImageBridge.LOCAL_HOST}/page/${page.token}")
+            val local = "https://${WebImageBridge.LOCAL_HOST}/page/${page.token}"
+            map.put(page.src, local)
+            // A CDN may re-sign its links with a new query between visits; the path is the
+            // image's identity, so priming it too keeps a restored chapter from reloading.
+            val path = page.src.substringBefore('#').substringBefore('?')
+            if (path != page.src) map.put(path, local)
         }
         return "(function(){window.__mtDoneSrc=Object.assign(window.__mtDoneSrc||{},$map);" +
             "if(window.__mtReapply)window.__mtReapply();})()"

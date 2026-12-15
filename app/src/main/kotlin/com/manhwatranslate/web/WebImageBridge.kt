@@ -216,15 +216,17 @@ class WebImageBridge(
         }
         pageUrl = url
         val normalized = WebChapterIndex.normalizeUrl(url)
-        val chapter = normalized?.takeIf { WebChapterIndex.looksLikeChapter(it) }.orEmpty()
+        val chapter = normalized.orEmpty()
         if (chapter != chapterUrl) {
             chapterUrl = chapter
             storedPages.clear()
             if (chapter.isNotEmpty()) {
-                val variant = runCatching { settingsProvider().translationVariant() }.getOrDefault("")
-                runCatching { chapterStore.reusablePages(chapter, variant) }
+                runCatching { chapterStore.allPages(chapter) }
                     .getOrDefault(emptyList())
-                    .forEach { page -> storedPages[page.src] = page }
+                    .forEach { page ->
+                        storedPages[page.src] = page
+                        storedPages[sourceKey(page.src)] = page
+                    }
             }
         }
     }
@@ -580,12 +582,13 @@ class WebImageBridge(
             variant = settingsProvider().translationVariant(),
         ) ?: return null
         storedPages[src] = page
+        storedPages[sourceKey(src)] = page
         return page
     }
 
     /** Serves a page from the history without downloading or translating it again. */
     private suspend fun serveStored(image: PageImage, generation: Long): Boolean {
-        val stored = storedPages[image.src] ?: return false
+        val stored = storedPages[image.src] ?: storedPages[sourceKey(image.src)] ?: return false
         val bytes = withContext(Dispatchers.IO) { chapterStore.pageBytes(stored.token) }
         if (bytes == null) {
             storedPages.remove(image.src)
@@ -914,20 +917,19 @@ class WebImageBridge(
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): PrefetchReport {
         val normalized = WebChapterIndex.normalizeUrl(chapterUrl) ?: return PrefetchReport(0, 0, 0)
-        if (!WebChapterIndex.looksLikeChapter(normalized)) return PrefetchReport(0, 0, 0)
         val images = fetchChapterImages(normalized).mapIndexed { index, src -> PageImage(index, src, 0, 0) }
         if (images.isEmpty()) return PrefetchReport(0, 0, 0)
         val policy = policyProvider()
-        val reused = runCatching { chapterStore.reusablePages(normalized, variant) }
+        val reused = runCatching { chapterStore.allPages(normalized) }
             .getOrDefault(emptyList())
-        val existing = reused.map { it.src }.toHashSet()
+        val existing = reused.flatMap { setOf(it.src, sourceKey(it.src)) }.toHashSet()
         var done = 0
         var stored = 0
         var failed = 0
         onProgress(done, images.size)
         for (image in images) {
             coroutineContext.ensureActive()
-            if (image.src in existing) {
+            if (image.src in existing || sourceKey(image.src) in existing) {
                 stored++
                 done++
                 onProgress(done, images.size)
@@ -994,6 +996,9 @@ class WebImageBridge(
             ) != null
         }
     }
+
+    /** An image URL without its query or fragment, so re-signed links still find their page. */
+    private fun sourceKey(url: String): String = url.substringBefore('#').substringBefore('?')
 
     /** The images a chapter page carries, read natively with the site's cookies. */
     suspend fun fetchChapterImages(chapterUrl: String): List<String> {

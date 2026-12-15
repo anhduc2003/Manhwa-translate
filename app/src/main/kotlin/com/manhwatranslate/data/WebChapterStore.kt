@@ -76,17 +76,50 @@ class WebChapterStore(context: Context) {
     /** Recent translated chapters, kept current for the home screen. */
     val historyFlow: StateFlow<List<WebChapterRecord>> = _history
 
-    /** The record for [url], whether or not its pages were produced with the current settings. */
+    /**
+     * The record for [url], whether or not its pages were produced with the current settings.
+     *
+     * The exact key is tried first. A site that appends a fresh query token to the same chapter,
+     * or redirects a link to a canonical form, would otherwise look like a new chapter even
+     * though its translated pages are already on disk; the series and chapter number (or, when
+     * the chapter lives in the query, the path alone and only if unambiguous) identify it.
+     */
     fun load(url: String): WebChapterRecord? {
         val normalized = WebChapterIndex.normalizeUrl(url) ?: return null
         val key = WebChapterIndex.keyOf(normalized)
-        return readRecord(key)
+        readRecord(key)?.let { return it }
+        val series = WebChapterIndex.seriesKey(normalized)
+        val chapter = WebChapterIndex.chapterNumber(normalized)
+        val records = root.listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .mapNotNull { dir -> readRecord(dir.name) }
+        if (chapter != null) {
+            records.firstOrNull {
+                WebChapterIndex.chapterNumber(it.url) == chapter &&
+                    WebChapterIndex.seriesKey(it.url) == series
+            }?.let { return it }
+        }
+        val path = normalized.substringBefore('?').substringBefore('#')
+        val byPath = records.filter {
+            it.url.substringBefore('?').substringBefore('#') == path
+        }
+        return byPath.singleOrNull()
     }
 
     /** The pages that can be reused for [url] under [variant], in index order. */
     fun reusablePages(url: String, variant: String): List<WebChapterPage> {
         val record = load(url) ?: return emptyList()
         if (record.variant != variant) return emptyList()
+        return allPages(url)
+    }
+
+    /**
+     * Every stored page of [url], whatever settings produced it. The reader restores these when
+     * the chapter is reopened; the variant is informational (a settings change can leave the old
+     * wording, but losing the whole translation is worse than reading it until the user clears).
+     */
+    fun allPages(url: String): List<WebChapterPage> {
+        val record = load(url) ?: return emptyList()
         return record.pages.filter { it.token.isNotBlank() && pageFile(it.token)?.isFile == true }
             .sortedBy { it.index }
     }
@@ -107,7 +140,7 @@ class WebChapterStore(context: Context) {
         variant: String = "",
     ): WebChapterPage? {
         val normalized = WebChapterIndex.normalizeUrl(url) ?: return null
-        val key = WebChapterIndex.keyOf(normalized)
+        val key = load(normalized)?.key ?: WebChapterIndex.keyOf(normalized)
         val token = tokenFor(key, index, src)
         val dir = File(root, key).apply { mkdirs() }
         val target = File(dir, token)
@@ -141,6 +174,9 @@ class WebChapterStore(context: Context) {
                 variant = variant.ifBlank { existing?.variant.orEmpty() },
             )
             writeRecord(record)
+            // A page on disk is already a resumable session, even if the process dies before the
+            // batch finishes.
+            writeSession(normalized)
         }
         refreshHistory()
         return page
@@ -201,8 +237,7 @@ class WebChapterStore(context: Context) {
         if (!sessionFile.isFile) return@runCatching null
         val url = json.decodeFromString(SessionFile.serializer(), sessionFile.readText()).url
         val normalized = WebChapterIndex.normalizeUrl(url) ?: return@runCatching null
-        val key = WebChapterIndex.keyOf(normalized)
-        if (readRecord(key) == null && !File(root, key).isDirectory) {
+        if (load(normalized) == null) {
             sessionFile.delete()
             return@runCatching null
         }
@@ -257,7 +292,7 @@ class WebChapterStore(context: Context) {
             val chapters = root.listFiles().orEmpty().filter { it.isDirectory }
                 .mapNotNull { dir -> readRecord(dir.name)?.let { it to dir } }
                 .sortedByDescending { it.first.lastReadAt }
-            val lastKey = lastSessionUrl()?.let { WebChapterIndex.keyOf(it) }
+            val lastKey = lastSessionUrl()?.let { load(it)?.key ?: WebChapterIndex.keyOf(it) }
             var total = chapters.sumOf { (_, dir) -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
             val removed = HashSet<String>()
             for ((index, entry) in chapters.withIndex()) {

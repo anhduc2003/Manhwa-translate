@@ -52,6 +52,27 @@ class WebChapterIndexTest {
     }
 
     @Test
+    fun `a Spanish chapter URL is read like an English one`() {
+        val url = "https://lectormanga.example/ver/el-ace/capitulo-12"
+        assertEquals(12.0, WebChapterIndex.chapterNumber(url))
+        assertTrue(WebChapterIndex.looksLikeChapter(url))
+        assertEquals(
+            WebChapterIndex.seriesKey(url),
+            WebChapterIndex.seriesKey("https://lectormanga.example/ver/el-ace/capitulo-13"),
+        )
+        assertEquals(
+            "https://lectormanga.example/ver/el-ace/capitulo-13",
+            WebChapterIndex.pickNextChapter(
+                url,
+                listOf(
+                    WebChapterIndex.ChapterLink(url, "Capítulo 12"),
+                    WebChapterIndex.ChapterLink("https://lectormanga.example/ver/el-ace/capitulo-13", "Capítulo 13"),
+                ),
+            )?.url,
+        )
+    }
+
+    @Test
     fun `a site that labels next without a number is still followed`() {
         val current = "https://example.test/read/series/3"
         val links = listOf(

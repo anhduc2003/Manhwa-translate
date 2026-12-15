@@ -32,13 +32,13 @@ object WebChapterIndex {
         "fbclid", "gclid", "yclid", "msclkid", "ref", "referrer", "_ga", "_gl",
     )
     private val CHAPTER_SEGMENT = Regex(
-        """(?i)^(?:chapter|chương|chuong|chap|ch|episode|tap)[-_ ]?([0-9]+(?:\.[0-9]+)?)$""",
+        """(?i)^(?:chapter|chương|chuong|chap|ch|capitulo|capítulo|capitolo|cap|episodio|episode|ep|part|parte|tap)[-_ ]?([0-9]+(?:\.[0-9]+)?)$""",
     )
     private val CHAPTER_IN_PATH = Regex(
-        """(?i)/(?:chapter|chương|chuong|chap|ch)[-_ ]?([0-9]+(?:\.[0-9]+)?)/?$""",
+        """(?i)/(?:chapter|chương|chuong|chap|ch|capitulo|capítulo|capitolo|cap|episodio|episode|ep|part|parte)[-_ ]?([0-9]+(?:\.[0-9]+)?)/?$""",
     )
     private val CHAPTER_IN_TEXT = Regex(
-        """(?i)\b(?:chapter|chương|chuong|chap|ch\.)\s*#?\s*([0-9]+(?:\.[0-9]+)?)\b""",
+        """(?i)\b(?:chapter|chương|chuong|chap|ch\.|capitulo|capítulo|capitolo|episodio|episode|parte)\s*#?\s*([0-9]+(?:\.[0-9]+)?)\b""",
     )
     private val NEXT_TEXT = Regex(
         """(?i)(?:^|\b)(?:next|sau|tiếp|tiep|kế tiếp|ke tiep|次の|次へ|下一|下章)(?:\b|$)|»""",
