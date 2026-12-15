@@ -26,6 +26,9 @@ import java.util.UUID
 /** Width of the library card image; 720 px covers a half-screen card on a 3x phone. */
 private const val THUMB_WIDTH = 720
 
+/** Aspect ratio of the library card the thumbnail is cropped for. */
+private const val CARD_ASPECT = 0.74f
+
 @Serializable
 data class SavedPage(
     val id: String,
@@ -413,14 +416,23 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
     private fun writeThumbnail(image: com.manhwatranslate.core.image.ArgbImage, file: File) {
         // A card is half the screen wide on a 3x phone, so 720 px keeps it sharp instead of
         // stretched from a 360 px copy; the box filter keeps hair lines from turning into steps.
-        val maxWidth = THUMB_WIDTH
-        if (image.width <= maxWidth) {
-            imageStore.encodeJpeg(image, file, quality = 82)
-            return
+        // The card crops with ContentScale.Crop, so only the centre band of the page is ever
+        // visible; storing that band keeps a 720x15917 strip from becoming an 11 MP thumbnail.
+        val targetWidth = minOf(image.width, THUMB_WIDTH)
+        val page = if (image.width > targetWidth) {
+            val height = (image.height.toLong() * targetWidth / image.width).toInt().coerceAtLeast(1)
+            com.manhwatranslate.core.image.ImageResampler.resize(image, targetWidth, height)
+        } else {
+            image
         }
-        val targetHeight = (image.height.toLong() * maxWidth / image.width).toInt().coerceAtLeast(1)
-        val scaled = com.manhwatranslate.core.image.ImageResampler.resize(image, maxWidth, targetHeight)
-        imageStore.encodeJpeg(scaled, file, quality = 82)
+        val targetHeight = (targetWidth / CARD_ASPECT).toInt().coerceAtLeast(1)
+        val thumb = if (page.height > targetHeight) {
+            val top = (page.height - targetHeight) / 2
+            page.crop(com.manhwatranslate.core.geometry.RectI(0, top, page.width, top + targetHeight))
+        } else {
+            page
+        }
+        imageStore.encodeJpeg(thumb, file, quality = 82)
     }
 
     /**
