@@ -21,6 +21,10 @@ object RegionGrouper {
     private const val BAND_INSET_RATIO = 0.12f
     private const val BAND_INSET_MIN = 2
     private const val BAND_INSET_MAX = 6
+    /** Luminance spread of one sheet of bubble paper. */
+    private const val PAPER_TOLERANCE = 26f
+    /** Share of a band that must be paper before the gap counts as empty despite a few ink pixels. */
+    private const val PAPER_SHARE = 0.86f
 
     data class Options(
         /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
@@ -88,22 +92,33 @@ object RegionGrouper {
         if (bottom - top <= inset * 2) return true
         val sampleTop = (top + inset).coerceIn(0, image.height - 1)
         val sampleBottom = (bottom - inset).coerceIn(sampleTop + 1, image.height)
+        val luminances = ArrayList<Float>((sampleBottom - sampleTop) * (right - left))
         var sum = 0.0
         var sumSquares = 0.0
-        var count = 0
         for (y in sampleTop until sampleBottom) {
             for (x in left.coerceAtLeast(0) until right.coerceAtMost(image.width)) {
-                val luminance = Colors.luminance(image.get(x, y)).toDouble()
+                val luminance = Colors.luminance(image.get(x, y))
+                luminances += luminance
                 sum += luminance
                 sumSquares += luminance * luminance
-                count++
             }
         }
+        val count = luminances.size
         if (count < 8) return true
         val mean = sum / count
         val variance = sumSquares / count - mean * mean
         if (variance <= 0.0) return true
-        return kotlin.math.sqrt(variance) <= limit
+        if (kotlin.math.sqrt(variance) <= limit) return true
+        // A few ink pixels are not artwork. The accent of an accented capital, the tail of a Q and
+        // the descender of the line above reach into the gap, and their share of a band that is
+        // otherwise bubble paper is still small — but variance counts each of them, so two lines
+        // of one Spanish or all-caps bubble stayed separate and were translated as fragments. When
+        // most of the band sits within a paper-thin spread of the band's own median the gap is
+        // paper; a bubble wall or artwork crossing it leaves far less than that.
+        val sorted = luminances.sorted()
+        val paper = sorted[count / 2]
+        val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / count.toFloat()
+        return paperShare >= PAPER_SHARE
     }
 
     private fun mergedHeight(first: RectI, second: RectI): Int =

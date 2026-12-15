@@ -88,6 +88,27 @@ class RegionGrouperTest {
     }
 
     @Test
+    fun `accented capitals whose ink reaches the gap still join`() {
+        val image = whitePage()
+        // Spanish lettering is set in all caps, and its accents (Á, É, Í, Ó, Ú, Ñ) and the tail of
+        // Q reach past a tight detector box into the gap. A few percent of ink made the band look
+        // like artwork, so one bubble became one region per line and every line was translated as
+        // a sentence of its own.
+        for (y in 130..143) {
+            for (x in 80 until 300 step 9) {
+                if ((x + y) % 2 == 0) image.set(x, y, Colors.opaque(35, 35, 35))
+            }
+        }
+        val upper = block(RectI(80, 100, 300, 130), "AUN ASÍ, CON ESTE")
+        val lower = block(RectI(80, 144, 300, 174), "TALENTO Y UN BUEN")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(1, grouped.size, "accent ink in the gap split one bubble into fragments")
+        assertEquals("AUN ASÍ, CON ESTE TALENTO Y UN BUEN", grouped.first().text)
+    }
+
+    @Test
     fun `a bubble edge between two tight boxes still keeps them apart`() {
         val image = whitePage()
         for (y in 130..133) for (x in 80 until 300 step 4) image.set(x, y, Colors.opaque(60, 60, 60))

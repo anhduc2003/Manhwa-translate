@@ -55,6 +55,11 @@ object LlmPrompt {
             ?.let { "\n- Thuật ngữ & tên riêng bắt buộc giữ đúng:\n${it.lines().filter { l -> l.isNotBlank() }.take(12).joinToString("\n") { l -> "  * $l" }}" }
             .orEmpty()
 
+        // Scan lettering is set in full caps far more often than it is shouted, and a model told
+        // nothing mirrors the source and answers a Spanish raw with VIETNAMESE IN ALL CAPS. The
+        // rule only applies where the source can be written in Latin capitals.
+        val capsRule = capsNote(language, source)
+
         // A Korean page needs the Korean rules; an English scanlation read off a Latin page
         // needs to be told so, or the model keeps looking for particles that are not there.
         // An explicitly picked language wins: a Spanish or Indonesian page told it is English
@@ -80,7 +85,7 @@ object LlmPrompt {
                 - $styleRule
                 - Giữ nhất quán cách xưng hô, tên riêng và thuật ngữ trong cả trang.
                 - Câu thoại ngắn gọn để vừa bong bóng thoại; không thêm chú thích, giải thích hay giữ nguyên văn bản gốc.
-                - Từ tượng thanh chuyển sang từ tương đương trong ${target.label}.$uncensoredRule$customSection$glossarySection
+                - Từ tượng thanh chuyển sang từ tương đương trong ${target.label}.$capsRule$uncensoredRule$customSection$glossarySection
                 - Chỉ xuất ra các dòng đã dịch, không thêm lời dẫn.
             """.trimIndent()
             return genericRules
@@ -102,7 +107,7 @@ object LlmPrompt {
                 Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
                 $styleRule
-                Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$uncensoredRule$customSection$glossarySection
+                Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$capsRule$uncensoredRule$customSection$glossarySection
             """.trimIndent()
         }
 
@@ -135,7 +140,7 @@ object LlmPrompt {
             - Giữ đúng mức độ chửi thề/thô tục của nguyên văn; không làm nhẹ hay nặng hơn.
             - Từ tượng thanh chuyển thành từ tương đương tiếng Việt.
             - Không thêm chú thích, giải thích, không giữ nguyên câu gốc.
-            - Câu thoại phải vừa bong bóng; không lan man.
+            - Câu thoại phải vừa bong bóng; không lan man.$capsRule
 
             TỰ KIỂM TRA trước khi xuất: cùng một cặp nhân vật phải dùng cùng một cặp đại từ trong mọi dòng; nếu thấy đổi, sửa lại. Chỉ xuất các dòng [[n]] đã dịch, không xuất lại bối cảnh hay lời dẫn.
 
@@ -167,6 +172,21 @@ object LlmPrompt {
         SourceLanguage.JAPANESE ->
             "\n  * Tiếng Nhật: kính ngữ さん/様/先輩 quyết định vai vế; chọn đại từ Việt theo đó."
         SourceLanguage.ENGLISH, SourceLanguage.THAI, SourceLanguage.AUTO -> ""
+    }
+
+    /**
+     * Scan lettering is usually set in full caps whether or not anyone is shouting, and a model
+     * reading it mirrors the case: a Spanish raw came back as "VẪN CHƯA QUYẾT ĐỊNH~" in every
+     * bubble. The translation has to be cased the way the target language is written, whatever
+     * the artwork did to the source.
+     */
+    private fun capsNote(language: SourceLanguage, source: SourceScript): String {
+        val latin = (language != SourceLanguage.AUTO && language.script == SourceScript.LATIN) ||
+            (language == SourceLanguage.AUTO && source == SourceScript.LATIN)
+        if (!latin) return ""
+        return "\n- Chữ trên ảnh scan thường in HOA toàn bộ (kể cả khi nhân vật không hét). Hãy viết " +
+            "bản dịch bằng chữ hoa/thường đúng chuẩn, chỉ viết hoa đầu câu và tên riêng; tuyệt đối " +
+            "không giữ kiểu in hoa cả câu."
     }
 
     /**
