@@ -51,12 +51,18 @@ data class SavedPage(
  * group" only because its `groupId` happened to be unique, which left no place to keep a name, no
  * way to move a page into it and no way to merge two of them. The record fixes that: the group is
  * a thing the user owns, not a side effect of how the pages arrived.
+ *
+ * [userNamed] is what keeps a group of one page from being read as an old auto-made group: a group
+ * the user created or renamed keeps existing even when it holds a single image, while the records
+ * written by an import still follow the page count. Records written before the flag existed decode
+ * as true, so an upgrade never dissolves a group someone made.
  */
 @Serializable
 data class PageGroup(
     val id: String,
     val title: String,
     val createdAt: Long = 0L,
+    val userNamed: Boolean = true,
 )
 
 /**
@@ -173,6 +179,9 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                     id = groupId,
                     title = defaultGroupTitle(updated.filter { it.groupId == groupId }),
                     createdAt = page.createdAt,
+                    // Written by the import itself: if the group later falls to a single page it
+                    // becomes a loose image again, exactly as it did before records existed.
+                    userNamed = false,
                 )
                 persistGroups(_groups.value)
             }
@@ -245,7 +254,11 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
         if (clean.isBlank()) return@withContext
         awaitIndexLoaded()
         storeMutex.withLock {
-            _groups.value = _groups.value.map { if (it.id == groupId) it.copy(title = clean) else it }
+            // A name the user typed is an explicit group, even when it happens to equal the name
+            // the library would have invented from the page inside it.
+            _groups.value = _groups.value.map {
+                if (it.id == groupId) it.copy(title = clean, userNamed = true) else it
+            }
             persistGroups(_groups.value)
         }
     }
@@ -277,6 +290,9 @@ class ProjectStore(private val context: Context, private val imageStore: ImageSt
                 id = targetGroupId,
                 title = existingGroup?.title?.takeIf { it.isNotBlank() } ?: defaultGroupTitle(targetPages),
                 createdAt = existingGroup?.createdAt ?: System.currentTimeMillis(),
+                // Moving pages into a group is a decision that the group exists, whether or not the
+                // library had a record for it.
+                userNamed = existingGroup?.userNamed ?: true,
             )
             commit(normalized, groups.filter { group -> normalized.any { it.groupId == group.id } })
         }

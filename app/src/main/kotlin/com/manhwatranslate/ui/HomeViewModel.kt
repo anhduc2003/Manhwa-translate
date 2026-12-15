@@ -13,6 +13,7 @@ import com.manhwatranslate.data.PageGroup
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.TranslationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,6 +47,26 @@ sealed interface HomeEvent {
     data class Message(val text: String) : HomeEvent
 }
 
+/**
+ * Hands each import a token and takes it back when the user cancels.
+ *
+ * Cancelling a coroutine is not enough on its own: the save that is already running keeps going
+ * until it returns, and the old code let it report "lỗi xử lý ảnh" for every remaining image and
+ * then open the page it had saved. A run only touches the dialog and the navigation while its
+ * token is still the current one.
+ */
+internal class ImportRuns {
+    private var current = 0
+
+    fun begin(): Int = ++current
+
+    fun cancel() {
+        current++
+    }
+
+    fun owns(token: Int): Boolean = token == current
+}
+
 /** Per-region erase and detection measurements: kept for the page record, never the page's outcome. */
 private val QUALITY_DIAGNOSTIC_PREFIXES = listOf(
     "Kiểm tra mask vùng",
@@ -65,6 +86,15 @@ class HomeViewModel(
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
     private var job: Job? = null
+
+    /**
+     * Which import is allowed to write the dialog state.
+     *
+     * A cancelled job can still be inside a save that does not answer cancellation until it
+     * returns, so it must not close the dialog of the run that replaced it or open a page nobody
+     * asked for any more.
+     */
+    private val runs = ImportRuns()
 
     init {
         viewModelScope.launch {
@@ -94,87 +124,101 @@ class HomeViewModel(
             _events.tryEmit(HomeEvent.Message("Đang dịch trang khác, vui lòng đợi"))
             return
         }
+        val token = runs.begin()
         job = viewModelScope.launch {
-            val settings = container.settingsRepository.current()
-            if (settings.provider.requiresApiKey && container.secretsStore.apiKey(settings.provider).isBlank()) {
-                _events.tryEmit(
-                    HomeEvent.Message("Chưa nhập API key cho ${settings.provider.label}. Vào Cài đặt để thêm hoặc chọn dịch trên máy."),
-                )
-                return@launch
-            }
-            // One image is a loose page the library shows on its own; a batch is a group with a
-            // name. Adding images to an open group keeps its name and appends after its last page.
-            val loose = intoGroupId == null && uris.size == 1
-            val groupId = intoGroupId ?: if (loose) "" else UUID.randomUUID().toString()
-            val alreadyInGroup = intoGroupId?.let { id ->
-                container.projectStore.pages.value.count { it.groupId == id }
-            } ?: 0
             var firstPageId: String? = null
-            // Every save can prune, and only the last save's summary reaches the user, so the
-            // count has to be carried across the whole import.
-            var prunedTotal = 0
-            val total = uris.size
-            for ((index, uri) in uris.withIndex()) {
-                val title = displayName(uri)
-                updateProgress(
-                    ProcessingState(title, index + 1, total, "Đang đọc ảnh", 0f + index.toFloat() / total),
-                )
-                try {
-                    val source = container.imageStore.import(uri, settings.maxPagePixels)
-                    val stageTimer = PipelineStageTimer()
-                    val result = withContext(Dispatchers.Default) {
-                        container.engine.processPage(source, settings) { progress ->
-                            stageTimer.onProgress(progress.stage)
-                            updateProgress(progress.toProcessing(title, index, total))
-                        }
-                    }
-                    stageTimer.finish()
-                    val page = container.projectStore.save(
-                        source = source,
-                        cleaned = result.cleanedImage,
-                        regions = result.regions,
-                        translations = result.translations,
-                        settings = settings,
-                        title = title,
-                        groupId = groupId,
-                        pageIndex = if (loose) 0 else alreadyInGroup + index,
-                        pageCount = if (loose) 1 else alreadyInGroup + total,
-                        durationMs = result.elapsedMillis,
-                        warnings = result.warnings,
-                        skippedCount = result.skipped.size,
+            try {
+                val settings = container.settingsRepository.current()
+                if (settings.provider.requiresApiKey && container.secretsStore.apiKey(settings.provider).isBlank()) {
+                    _events.tryEmit(
+                        HomeEvent.Message("Chưa nhập API key cho ${settings.provider.label}. Vào Cài đặt để thêm hoặc chọn dịch trên máy."),
                     )
-                    if (firstPageId == null) firstPageId = page.id
-                    prunedTotal += container.projectStore.lastPrunedCount
-                    val summary = buildSummary(result.regions.size, result.translations, result.warnings, result.skipped.size)
-                        .let { line -> stageTimer.summaryLine().takeIf { it.isNotBlank() }?.let { "$line\n⏱ $it" } ?: line }
-                        .let { line ->
-                            // Say it: the library drops its oldest pages past its limit, and a page
-                            // that vanished overnight is indistinguishable from one that broke.
-                            if (prunedTotal > 0) {
-                                "$line\nĐã dọn $prunedTotal trang cũ nhất để giữ thư viện trong 120 trang"
-                            } else {
-                                line
+                    return@launch
+                }
+                // One image is a loose page the library shows on its own; a batch is a group with a
+                // name. Adding images to an open group keeps its name and appends after its last page.
+                val loose = intoGroupId == null && uris.size == 1
+                val groupId = intoGroupId ?: if (loose) "" else UUID.randomUUID().toString()
+                val alreadyInGroup = intoGroupId?.let { id ->
+                    container.projectStore.pages.value.count { it.groupId == id }
+                } ?: 0
+                // Every save can prune, and only the last save's summary reaches the user, so the
+                // count has to be carried across the whole import.
+                var prunedTotal = 0
+                val total = uris.size
+                for ((index, uri) in uris.withIndex()) {
+                    val title = displayName(uri)
+                    updateProgress(
+                        ProcessingState(title, index + 1, total, "Đang đọc ảnh", 0f + index.toFloat() / total),
+                    )
+                    try {
+                        val source = container.imageStore.import(uri, settings.maxPagePixels)
+                        val stageTimer = PipelineStageTimer()
+                        val result = withContext(Dispatchers.Default) {
+                            container.engine.processPage(source, settings) { progress ->
+                                stageTimer.onProgress(progress.stage)
+                                updateProgress(progress.toProcessing(title, index, total))
                             }
                         }
-                    if (index == total - 1) _events.tryEmit(HomeEvent.Message(summary))
-                } catch (error: OutOfMemoryError) {
-                    _events.tryEmit(
-                        HomeEvent.Message("Ảnh quá lớn cho bộ nhớ máy. Hãy giảm chất lượng ảnh trong Cài đặt."),
-                    )
-                    break
-                } catch (error: TranslationException) {
-                    _events.tryEmit(HomeEvent.Message(error.message ?: "Dịch thất bại"))
-                } catch (error: Exception) {
-                    _events.tryEmit(HomeEvent.Message("Lỗi xử lý ảnh: ${error.message ?: error.javaClass.simpleName}"))
+                        stageTimer.finish()
+                        val page = container.projectStore.save(
+                            source = source,
+                            cleaned = result.cleanedImage,
+                            regions = result.regions,
+                            translations = result.translations,
+                            settings = settings,
+                            title = title,
+                            groupId = groupId,
+                            pageIndex = if (loose) 0 else alreadyInGroup + index,
+                            pageCount = if (loose) 1 else alreadyInGroup + total,
+                            durationMs = result.elapsedMillis,
+                            warnings = result.warnings,
+                            skippedCount = result.skipped.size,
+                        )
+                        if (firstPageId == null) firstPageId = page.id
+                        prunedTotal += container.projectStore.lastPrunedCount
+                        val summary = buildSummary(result.regions.size, result.translations, result.warnings, result.skipped.size)
+                            .let { line -> stageTimer.summaryLine().takeIf { it.isNotBlank() }?.let { "$line\n⏱ $it" } ?: line }
+                            .let { line ->
+                                // Say it: the library drops its oldest pages past its limit, and a page
+                                // that vanished overnight is indistinguishable from one that broke.
+                                if (prunedTotal > 0) {
+                                    "$line\nĐã dọn $prunedTotal trang cũ nhất để giữ thư viện trong 120 trang"
+                                } else {
+                                    line
+                                }
+                            }
+                        if (index == total - 1) _events.tryEmit(HomeEvent.Message(summary))
+                    } catch (error: CancellationException) {
+                        // Cancelling the dialog must not be reported as a page that failed.
+                        throw error
+                    } catch (error: OutOfMemoryError) {
+                        _events.tryEmit(
+                            HomeEvent.Message("Ảnh quá lớn cho bộ nhớ máy. Hãy giảm chất lượng ảnh trong Cài đặt."),
+                        )
+                        break
+                    } catch (error: TranslationException) {
+                        _events.tryEmit(HomeEvent.Message(error.message ?: "Dịch thất bại"))
+                    } catch (error: Exception) {
+                        _events.tryEmit(HomeEvent.Message("Lỗi xử lý ảnh: ${error.message ?: error.javaClass.simpleName}"))
+                    }
+                }
+                if (intoGroupId != null) container.projectStore.reindexGroups()
+            } finally {
+                // A cancel already cleared the dialog and pinned its own token; only the run that
+                // still owns the state may close it and open the page it saved.
+                if (runs.owns(token)) {
+                    _state.value = _state.value.copy(processing = null)
+                    if (intoGroupId == null) firstPageId?.let { _events.tryEmit(HomeEvent.OpenPage(it)) }
                 }
             }
-            if (intoGroupId != null) container.projectStore.reindexGroups()
-            _state.value = _state.value.copy(processing = null)
-            if (intoGroupId == null) firstPageId?.let { _events.tryEmit(HomeEvent.OpenPage(it)) }
         }
     }
 
     fun cancel() {
+        // Move the token first: the cancelled coroutine resumes inside try/finally and must see
+        // that it no longer owns the dialog before it can report or navigate anything.
+        runs.cancel()
         job?.cancel()
         job = null
         _state.value = _state.value.copy(processing = null)

@@ -41,6 +41,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,6 +87,20 @@ fun GroupScreen(
         ?: "Nhóm ảnh"
     val otherGroups = remember(state.groups, groupId) { state.groups.filter { it.id != groupId } }
     val busy = state.processing != null
+    val snackbar = remember { SnackbarHostState() }
+
+    // Adding images here runs the same import as the home screen, and its answers — the summary,
+    // "chưa nhập API key", a page that failed to decode — arrive as events. Without a collector on
+    // this screen the picker just closed and nothing ever said why no page appeared.
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is HomeEvent.Message -> snackbar.showSnackbar(event.text)
+                // A page is only opened for a loose import; nothing on this screen asks for that.
+                is HomeEvent.OpenPage -> Unit
+            }
+        }
+    }
 
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -107,6 +123,7 @@ fun GroupScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -361,5 +378,11 @@ fun GroupScreen(
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Huỷ") } },
         )
+    }
+
+    // The import runs here too; without this the header only said "đang dịch" and offered no way
+    // out of a long chapter.
+    state.processing?.let { processing ->
+        ProcessingDialog(processing, onCancel = { viewModel.cancel() })
     }
 }

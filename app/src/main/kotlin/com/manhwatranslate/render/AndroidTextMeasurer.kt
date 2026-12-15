@@ -1,5 +1,6 @@
 package com.manhwatranslate.render
 
+import android.annotation.SuppressLint
 import android.content.res.AssetManager
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -80,6 +81,10 @@ class AndroidTextMeasurer(
         return typefaces.putIfAbsent(key, created) ?: created
     }
 
+    // Typeface.create(Typeface, int) takes NORMAL|BOLD|ITALIC as a bit set; lint only recognises
+    // the named constants and rejects the OR that builds BOLD_ITALIC, which is what a bold italic
+    // face on API 24..27 needs.
+    @SuppressLint("WrongConstant")
     private fun applyTypefaceStyle(base: Typeface, font: FontSpec, style: Int): Typeface =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             Typeface.create(base, font.weight.androidWeight, font.italic)
