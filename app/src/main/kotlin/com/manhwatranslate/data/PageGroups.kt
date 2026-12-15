@@ -13,24 +13,32 @@ internal fun reconcileGroupRecords(stored: List<PageGroup>, pages: List<SavedPag
             id = groupId,
             title = existing?.title?.takeIf { it.isNotBlank() } ?: defaultGroupTitle(groupPages),
             createdAt = existing?.createdAt ?: groupPages.minOf { it.createdAt },
+            userNamed = existing?.userNamed ?: true,
         )
     }
     return result.toList()
 }
 
 /**
- * One-image groups from an older library become loose images again, unless the user renamed the
- * group — a name that differs from the page it holds is a decision to keep it as a group.
+ * One-image groups from an older library become loose images again, but a group someone made on
+ * purpose does not: the record says the user named it, and a name that differs from the page it
+ * holds is a decision to keep it as a group. Only records an import wrote, still carrying the name
+ * the library would invent, follow the page count down to one.
  */
 internal fun groupsToLoosen(stored: List<PageGroup>, pages: List<SavedPage>): Set<String> {
-    val storedTitles = stored.associate { it.id to it.title }
+    val records = stored.associateBy { it.id }
     return pages
         .filter { it.groupId.isNotBlank() }
         .groupBy { it.groupId }
         .filterValues { it.size == 1 }
         .filter { (groupId, groupPages) ->
-            val storedTitle = storedTitles[groupId]
-            storedTitle == null || storedTitle == defaultGroupTitle(groupPages)
+            val record = records[groupId]
+            when {
+                // A library saved before group records existed: those singles were auto-made.
+                record == null -> true
+                record.userNamed -> false
+                else -> record.title == defaultGroupTitle(groupPages)
+            }
         }
         .keys
 }

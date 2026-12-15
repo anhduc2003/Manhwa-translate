@@ -95,6 +95,22 @@ private fun AppRoot(
         as android.app.Application
     var showSplash by remember { mutableStateOf(true) }
 
+    // One view model for the library, shared by the home screen and a group screen. A share that
+    // arrives while the editor is open used to sit in `incomingUris` until the home screen was
+    // composed again, which looked like a share that did nothing; owning the model here lets the
+    // import start from whichever screen is on top.
+    val homeViewModel: HomeViewModel = viewModel(
+        factory = remember(container) {
+            viewModelFactory { initializer { HomeViewModel(application, container) } }
+        },
+    )
+    LaunchedEffect(incomingUris) {
+        if (incomingUris.isNotEmpty()) {
+            homeViewModel.translate(incomingUris)
+            onIncomingConsumed()
+        }
+    }
+
     LaunchedEffect(Unit) {
         delay(350)
         showSplash = false
@@ -115,16 +131,6 @@ private fun AppRoot(
             popExitTransition = { Motion.screenPopExit() },
         ) {
             composable("home") {
-                val factory = remember(container) {
-                    viewModelFactory { initializer { HomeViewModel(application, container) } }
-                }
-                val homeViewModel: HomeViewModel = viewModel(factory = factory)
-                LaunchedEffect(incomingUris) {
-                    if (incomingUris.isNotEmpty()) {
-                        homeViewModel.translate(incomingUris)
-                        onIncomingConsumed()
-                    }
-                }
                 HomeScreen(
                     viewModel = homeViewModel,
                     onOpenPage = { pageId -> navController.navigate("editor/$pageId") },
@@ -138,12 +144,8 @@ private fun AppRoot(
                 route = "group/{groupId}",
                 arguments = listOf(navArgument("groupId") { type = NavType.StringType }),
             ) { entry ->
-                val factory = remember(container) {
-                    viewModelFactory { initializer { HomeViewModel(application, container) } }
-                }
-                val groupViewModel: HomeViewModel = viewModel(factory = factory)
                 GroupScreen(
-                    viewModel = groupViewModel,
+                    viewModel = homeViewModel,
                     groupId = entry.arguments?.getString("groupId").orEmpty(),
                     onBack = { navController.popBackStack() },
                     onOpenPage = { pageId -> navController.navigate("editor/$pageId") },

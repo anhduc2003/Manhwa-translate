@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Light navigation-bar icons arrived in API 27. Declaring the attribute in the base style made the
+  build target an id the older platforms do not know, where a manufacturer can use the same id for
+  something else, so only this qualifier carries it; below 27 the bar keeps its default icons.
+-->
+<resources>
+    <style name="Theme.ManhwaTranslate" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

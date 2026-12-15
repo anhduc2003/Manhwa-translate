@@ -1,6 +1,7 @@
 package com.manhwatranslate.data
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PageGroupsTest {
@@ -86,6 +87,30 @@ class PageGroupsTest {
     fun `a renamed one-image group stays a group`() {
         val pages = listOf(page("a", "g1", 0, 1, title = "trang.jpg"))
         val stored = listOf(PageGroup("g1", "Bìa chương 3"))
+        assertEquals(emptySet<String>(), groupsToLoosen(stored, pages))
+    }
+
+    @Test
+    fun `a one-image group the user created keeps the name the library would invent`() {
+        // "Tạo nhóm" from one loose image pre-fills the page's own name, so the stored title is
+        // identical to defaultGroupTitle: the record's flag is what keeps it from dissolving.
+        val pages = listOf(page("a", "g1", 0, 1, title = "trang-7.jpg"))
+        val stored = listOf(PageGroup("g1", "trang-7", userNamed = true))
+        assertEquals(emptySet<String>(), groupsToLoosen(stored, pages))
+    }
+
+    @Test
+    fun `an auto-made one-image record still becomes a loose image`() {
+        val pages = listOf(page("a", "g1", 0, 1, title = "trang-7.jpg"))
+        val stored = listOf(PageGroup("g1", "trang-7", userNamed = false))
+        assertEquals(setOf("g1"), groupsToLoosen(stored, pages))
+    }
+
+    @Test
+    fun `a record written before the flag existed is treated as a group the user owns`() {
+        val pages = listOf(page("a", "g1", 0, 1, title = "trang-7.jpg"))
+        val stored = listOf(PageGroup("g1", "trang-7"))
+        assertTrue(stored.single().userNamed)
         assertEquals(emptySet<String>(), groupsToLoosen(stored, pages))
     }
 
