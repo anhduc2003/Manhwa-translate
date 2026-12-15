@@ -33,6 +33,47 @@ class PageSlicerTest {
     }
 
     @Test
+    fun `a page narrower than the screen keeps its native width even at a small loss`() {
+        // 720 px shown on a 1100-device-pixel column: keeping 87% still looks soft once the
+        // WebView stretches it, so the page is cut into native-width slices instead.
+        val count = PageSlicer.sliceCount(
+            sourceWidth = 720,
+            sourceHeight = 16196,
+            maxSlicePixels = 5_000_000,
+            downscaledWidth = 626,
+            requiredWidth = 1100,
+        )
+        assertEquals(3, count)
+    }
+
+    @Test
+    fun `a screen narrower than the source accepts a plan down to the display width`() {
+        // A 1600 px scan shown at 900 device pixels: 900 px of output is already sharp, so the
+        // extra OCR passes and translation calls of slicing buy nothing.
+        assertNull(
+            PageSlicer.sliceCount(
+                sourceWidth = 1600,
+                sourceHeight = 9000,
+                maxSlicePixels = 4_000_000,
+                downscaledWidth = 1000,
+                requiredWidth = 900,
+            ),
+        )
+    }
+
+    @Test
+    fun `an unknown display width falls back to the source width percentage`() {
+        val count = PageSlicer.sliceCount(
+            sourceWidth = 720,
+            sourceHeight = 16196,
+            maxSlicePixels = 5_000_000,
+            downscaledWidth = 600,
+            requiredWidth = 0,
+        )
+        assertEquals(3, count)
+    }
+
+    @Test
     fun `a page that would only shrink slightly is not sliced`() {
         assertNull(
             PageSlicer.sliceCount(

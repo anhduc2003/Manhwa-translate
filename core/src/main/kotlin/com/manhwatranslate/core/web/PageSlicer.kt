@@ -18,7 +18,7 @@ import kotlin.math.ceil
 object PageSlicer {
 
     /** More pieces than this cost more translation round trips than the sharpness is worth. */
-    const val MAX_SLICES = 4
+    const val MAX_SLICES = 6
 
     /** A piece must still hold a readable panel. */
     const val MIN_SLICE_HEIGHT = 1200
@@ -32,6 +32,12 @@ object PageSlicer {
      * Slicing is only useful when the single-page plan would shrink the width: a page that is
      * already narrow enough stays on the one-call path. [maxSlicePixels] is what one slice may
      * cost in the pipeline, and [downscaledWidth] is the width the single-page plan would output.
+     *
+     * [requiredWidth] is the width the reader will actually show the page at, in device pixels.
+     * The web reader passes it because a strip is stretched over the reading column: a plan that
+     * keeps 90% of a 720 px source still looks soft at 1 100 device px, so the page is cut into
+     * native-width slices instead of being scaled and then blurred by the browser. Zero falls back
+     * to [minWidthPercent] of the source width.
      */
     fun sliceCount(
         sourceWidth: Int,
@@ -39,15 +45,22 @@ object PageSlicer {
         maxSlicePixels: Int,
         downscaledWidth: Int,
         minWidthPercent: Long = MIN_WIDTH_PERCENT,
+        requiredWidth: Int = 0,
+        maxSlices: Int = MAX_SLICES,
     ): Int? {
         if (sourceWidth <= 0 || sourceHeight <= 0 || maxSlicePixels <= 0) return null
         if (downscaledWidth >= sourceWidth) return null
+        val needed = if (requiredWidth > 0) {
+            requiredWidth.coerceIn(1, sourceWidth)
+        } else {
+            (sourceWidth.toLong() * minWidthPercent / 100L).toInt().coerceAtLeast(1)
+        }
         // A few percent of width loss is not worth extra OCR passes and translation calls.
-        if (downscaledWidth.toLong() * 100 >= sourceWidth.toLong() * minWidthPercent) return null
+        if (downscaledWidth >= needed) return null
         val maxHeight = maxSlicePixels / sourceWidth
         if (maxHeight < MIN_SLICE_HEIGHT) return null
         val count = ceil(sourceHeight.toDouble() / maxHeight.toDouble()).toInt()
-        return count.takeIf { it in 2..MAX_SLICES }
+        return count.takeIf { it in 2..maxSlices.coerceAtLeast(2) }
     }
 
     /**

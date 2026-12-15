@@ -844,6 +844,7 @@ private fun parseScannedImages(raw: String?): List<PageImage> {
                 height = item.optInt("h", 0),
                 top = item.optInt("y", 0),
                 visible = item.optBoolean("v", false),
+                dpr = item.optDouble("dpr", 1.0).toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f,
             )
         }
     }.getOrDefault(emptyList())
