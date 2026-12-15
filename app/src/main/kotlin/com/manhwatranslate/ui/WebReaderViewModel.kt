@@ -10,10 +10,12 @@ import com.manhwatranslate.core.web.WebAutoExecutionPolicy
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoSkillSummary
 import com.manhwatranslate.core.web.WebAutoTools
+import com.manhwatranslate.core.web.WebChapterIndex
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.export.ChapterExportOptions
 import com.manhwatranslate.export.ChapterDraftStore
+import com.manhwatranslate.export.DraftPage
 import com.manhwatranslate.export.DraftSnapshot
 import com.manhwatranslate.export.ChapterZipExporter
 import com.manhwatranslate.web.PageImage
@@ -32,6 +34,25 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A chapter the page linked after the current one, offered for a background translation. */
+data class NextChapterSuggestion(
+    val url: String,
+    val title: String,
+    val sameSeries: Boolean = true,
+)
+
+/** Progress of the background pass that translates the next chapter before it is opened. */
+data class ChapterPrefetchState(
+    val url: String,
+    val title: String,
+    val done: Int,
+    val total: Int,
+    val running: Boolean,
+    val failed: Boolean = false,
+)
 
 data class WebReaderUiState(
     val url: String = "",
@@ -64,6 +85,10 @@ data class WebReaderUiState(
     val rateLimitShieldActive: Boolean = false,
     val autoPolicy: WebAutoExecutionPolicy = WebAutoTools.buildPolicy(),
     val skillSummaries: List<WebAutoSkillSummary> = WebAutoTools.summarizeSkills(autoPolicy),
+    val nextChapter: NextChapterSuggestion? = null,
+    val nextChapterBusy: Boolean = false,
+    val prefetch: ChapterPrefetchState? = null,
+    val prefetchEnabled: Boolean = true,
 )
 
 sealed interface WebReaderEvent {
@@ -94,6 +119,10 @@ class WebReaderViewModel(
     }
 
     private var settings: AppSettings = AppSettings()
+    private val chapterStore = container.webChapterStore
+    private var activeUrl: String = ""
+    private var lastScrollY: Int = 0
+    private var prefetchJob: Job? = null
 
     /** Set by the screen so the bridge can push a translated page back into the WebView. */
     var onApplyImage: ((index: Int, url: String) -> Unit)? = null
@@ -158,6 +187,7 @@ class WebReaderViewModel(
             }
         },
         cacheDir = File(application.cacheDir, "web-page-cache"),
+        chapterStore = container.webChapterStore,
         onFinished = { report ->
             val jobs = synchronized(draftLock) { draftJobs.toList() }
             viewModelScope.launch {
@@ -186,6 +216,20 @@ class WebReaderViewModel(
                         },
                     )
                 }
+                val chapter = activeUrl
+                if (chapter.isNotBlank() && WebChapterIndex.looksLikeChapter(chapter)) {
+                    val identity = ChapterNaming.from(chapter, _state.value.pageTitle)
+                    chapterStore.touch(
+                        url = chapter,
+                        title = _state.value.pageTitle,
+                        series = identity.series,
+                        chapter = identity.chapter,
+                        total = _state.value.totalImages,
+                        variant = settings.translationVariant(),
+                        read = true,
+                    )
+                    chapterStore.prune()
+                }
             }
         },
     )
@@ -210,6 +254,7 @@ class WebReaderViewModel(
                             readerMode = value.webReaderMode,
                             desktopMode = value.webDesktopMode,
                             keepAwake = value.webKeepAwake,
+                            prefetchEnabled = value.webPrefetchNextChapter,
                         ),
                     )
                 }
@@ -229,6 +274,8 @@ class WebReaderViewModel(
     }
 
     fun onLoadStarted() {
+        persistProgress(lastScrollY)
+        _state.update { it.copy(nextChapter = null, nextChapterBusy = false) }
         bridge.clear()
         draftStore.reset()
         draftWriteFailures.set(0)
@@ -269,11 +316,229 @@ class WebReaderViewModel(
     }
 
     fun onPageUrl(url: String) {
+        activeUrl = WebChapterIndex.normalizeUrl(url) ?: url
         bridge.setPageUrl(url)
+        restoreChapter(url)
     }
 
     fun onPageTitle(title: String) {
         _state.value = _state.value.copy(pageTitle = title)
+        val url = activeUrl
+        if (url.isBlank() || !WebChapterIndex.looksLikeChapter(url)) return
+        val identity = ChapterNaming.from(url, title)
+        bridge.setChapterInfo(
+            title = identity.chapterTitle.ifBlank { identity.series },
+            series = identity.series,
+            chapter = identity.chapter,
+        )
+        chapterStore.touch(
+            url = url,
+            title = identity.chapterTitle.ifBlank { identity.series },
+            series = identity.series,
+            chapter = identity.chapter,
+            total = _state.value.totalImages,
+            variant = settings.translationVariant(),
+            read = true,
+        )
+    }
+
+    /** Where the reader should start when the screen was opened without a chapter. */
+    fun lastSessionUrl(): String? = chapterStore.lastSessionUrl()
+
+    /** Pixels to restore after a chapter that was read before is reloaded. */
+    fun savedScroll(url: String): Int = chapterStore.load(url)?.scrollY ?: 0
+
+    fun onScroll(position: Int) {
+        lastScrollY = position.coerceAtLeast(0)
+    }
+
+    /** Saves the reading position before the WebView navigates away or the reader closes. */
+    fun persistProgress(scrollY: Int = lastScrollY) {
+        val url = activeUrl
+        if (url.isBlank() || !WebChapterIndex.looksLikeChapter(url)) return
+        val record = chapterStore.load(url) ?: return
+        if (record.pages.isEmpty()) return
+        chapterStore.saveScroll(url, scrollY)
+        val identity = ChapterNaming.from(url, _state.value.pageTitle)
+        chapterStore.touch(
+            url = url,
+            title = _state.value.pageTitle,
+            series = identity.series,
+            chapter = identity.chapter,
+            total = maxOf(record.total, _state.value.totalImages),
+            variant = record.variant.ifBlank { settings.translationVariant() },
+            read = true,
+        )
+    }
+
+    /** Puts a chapter's saved translation back into the draft, so export keeps working. */
+    private fun restoreChapter(url: String) {
+        val record = chapterStore.load(url) ?: return
+        val pages = chapterStore.reusablePages(url, record.variant)
+        if (pages.isEmpty()) return
+        val files = pages.mapNotNull { page ->
+            chapterStore.pageFile(page.token)?.let { DraftPage(page.index, it) }
+        }
+        if (files.isEmpty()) return
+        draftStore.reset()
+        draftStore.seed(files)
+        draftWriteFailures.set(0)
+        _state.update { current ->
+            current.copy(
+                translatedCount = files.size,
+                totalImages = maxOf(current.totalImages, record.total, files.size),
+                draftPageCount = files.size,
+                exportReady = true,
+            )
+        }
+    }
+
+    /**
+     * The mapping the page's script needs so the strips it already has on disk are swapped in
+     * while the document is still parsing, before the first translation round trip.
+     */
+    fun primeScript(url: String): String? {
+        val record = chapterStore.load(url) ?: return null
+        val pages = chapterStore.reusablePages(url, record.variant)
+        if (pages.isEmpty()) return null
+        val map = JSONObject()
+        pages.forEach { page ->
+            map.put(page.src, "https://${WebImageBridge.LOCAL_HOST}/page/${page.token}")
+        }
+        return "(function(){window.__mtDoneSrc=Object.assign(window.__mtDoneSrc||{},$map);" +
+            "if(window.__mtReapply)window.__mtReapply();})()"
+    }
+
+    /** Chooses the next chapter from the links the page carries. */
+    fun onPageLinks(raw: String, pageUrl: String) {
+        if (!_state.value.prefetchEnabled) return
+        val links = runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = item.optString("u")
+                if (url.isBlank()) {
+                    null
+                } else {
+                    WebChapterIndex.ChapterLink(
+                        url = url,
+                        text = item.optString("t"),
+                        rel = item.optString("r"),
+                        classes = item.optString("c"),
+                        id = item.optString("i"),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (links.isEmpty()) return
+        val next = WebChapterIndex.pickNextChapter(pageUrl, links) ?: return
+        val normalized = WebChapterIndex.normalizeUrl(next.url) ?: return
+        if (normalized == WebChapterIndex.normalizeUrl(pageUrl)) return
+        val variant = settings.translationVariant()
+        val existing = chapterStore.load(normalized)
+        if (existing != null && existing.variant == variant && existing.pages.isNotEmpty() &&
+            (existing.total <= 0 || existing.pages.size >= existing.total)
+        ) {
+            return
+        }
+        val sameSeries = WebChapterIndex.seriesKey(normalized) == WebChapterIndex.seriesKey(pageUrl)
+        val title = next.text.trim().take(80)
+            .ifBlank { ChapterNaming.from(normalized).displayName }
+        _state.update { current ->
+            if (current.nextChapter?.url == normalized) current
+            else current.copy(nextChapter = NextChapterSuggestion(normalized, title, sameSeries))
+        }
+    }
+
+    fun dismissNextChapter() {
+        _state.update { it.copy(nextChapter = null) }
+    }
+
+    /** Translates the suggested chapter in the background; it opens from disk afterwards. */
+    fun acceptNextChapter() {
+        val suggestion = _state.value.nextChapter ?: return
+        if (_state.value.nextChapterBusy) return
+        prefetchJob?.cancel()
+        _state.update {
+            it.copy(
+                nextChapter = null,
+                nextChapterBusy = true,
+                prefetch = ChapterPrefetchState(suggestion.url, suggestion.title, 0, 0, true),
+            )
+        }
+        prefetchJob = viewModelScope.launch {
+            val identity = ChapterNaming.from(suggestion.url, suggestion.title)
+            try {
+                val report = bridge.prefetchChapter(
+                    chapterUrl = suggestion.url,
+                    title = suggestion.title,
+                    series = identity.series,
+                    chapter = identity.chapter,
+                    variant = settings.translationVariant(),
+                ) { done, total ->
+                    _state.update { current ->
+                        current.copy(
+                            prefetch = ChapterPrefetchState(
+                                suggestion.url,
+                                suggestion.title,
+                                done,
+                                total,
+                                running = true,
+                            ),
+                        )
+                    }
+                }
+                _state.update { current ->
+                    current.copy(
+                        nextChapterBusy = false,
+                        prefetch = ChapterPrefetchState(
+                            suggestion.url,
+                            suggestion.title,
+                            report.stored + report.failed,
+                            report.total,
+                            running = false,
+                            failed = report.failed > 0 || report.total == 0,
+                        ),
+                        message = when {
+                            report.total == 0 -> "Không tìm thấy ảnh của chương tiếp theo"
+                            report.failed > 0 ->
+                                "Đã dịch trước ${report.stored}/${report.total} ảnh, " +
+                                    "${report.failed} ảnh sẽ dịch lại khi mở chương"
+                            else -> "Đã dịch trước chương tiếp theo, mở là đọc ngay"
+                        },
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update { current ->
+                    current.copy(
+                        nextChapterBusy = false,
+                        prefetch = ChapterPrefetchState(
+                            suggestion.url,
+                            suggestion.title,
+                            0,
+                            0,
+                            running = false,
+                            failed = true,
+                        ),
+                        message = "Không dịch trước được: ${error.message ?: error.javaClass.simpleName}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPrefetchEnabled(enabled: Boolean) {
+        _state.update { it.copy(prefetchEnabled = enabled, nextChapter = null) }
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(webPrefetchNextChapter = enabled) }
+        }
+    }
+
+    override fun onCleared() {
+        persistProgress(lastScrollY)
+        super.onCleared()
     }
 
     /** The identity the export sheet starts with; the user can edit every field before writing. */

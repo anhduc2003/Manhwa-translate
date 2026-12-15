@@ -11,6 +11,7 @@ import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageGroup
 import com.manhwatranslate.data.SavedPage
+import com.manhwatranslate.data.WebChapterRecord
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.TranslationException
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,8 @@ data class HomeUiState(
     val settings: AppSettings = AppSettings(),
     val pages: List<SavedPage> = emptyList(),
     val groups: List<PageGroup> = emptyList(),
+    /** Web chapters the reader translated, newest first. */
+    val webHistory: List<WebChapterRecord> = emptyList(),
     val processing: ProcessingState? = null,
 )
 
@@ -112,6 +115,15 @@ class HomeViewModel(
                 _state.value = _state.value.copy(groups = groups)
             }
         }
+        viewModelScope.launch {
+            container.webChapterStore.historyFlow.collectLatest { history ->
+                _state.value = _state.value.copy(webHistory = history)
+            }
+        }
+    }
+
+    fun deleteWebChapter(url: String) {
+        viewModelScope.launch(Dispatchers.IO) { container.webChapterStore.delete(url) }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {

@@ -659,6 +659,25 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             }
             return JSON.stringify(found);
           };
+          // The page's own "next chapter" links, gathered for the app to pick from. Text, rel and
+          // class are kept because many sites number chapters in the URL but label the control
+          // only as "Next" or an arrow.
+          window.__mtLinks = function () {
+            var found = [];
+            var anchors = document.querySelectorAll('a[href]');
+            for (var i = 0; i < anchors.length && i < 400; i++) {
+              var a = anchors[i];
+              if (!a.href || a.href.indexOf('http') !== 0) continue;
+              found.push({
+                u: a.href,
+                t: (a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+                r: a.rel || '',
+                c: typeof a.className === 'string' ? a.className.slice(0, 80) : '',
+                i: a.id || ''
+              });
+            }
+            return JSON.stringify(found);
+          };
           // A site can replace a lazy image node or rewrite its src after the swap. Waiting for
           // the next full scan made the translated page appear seconds later; reassert completed
           // translations against both the old node and any replacement that has the same source.

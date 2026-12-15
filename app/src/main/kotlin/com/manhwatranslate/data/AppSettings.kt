@@ -61,6 +61,8 @@ data class AppSettings(
     val webReaderMode: Boolean = true,
     val webDesktopMode: Boolean = false,
     val webKeepAwake: Boolean = true,
+    /** Offers to translate the following chapter in the background once this one finishes. */
+    val webPrefetchNextChapter: Boolean = true,
     val libreTranslateUrl: String = "",
     val paddleOcrUrl: String = "http://192.168.1.10:8866",
     val paddleOcrToken: String = "",
