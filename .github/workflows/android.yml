@@ -123,10 +123,10 @@ jobs:
           unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
             || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
 
-      # Five graphs the app fetches on first use instead of shipping: 220 MB of the download that
-      # only the people who turn those features on should pay for. What this proves is that none of
-      # them came back into the archive, and that the release still serves exactly the bytes the code
-      # pins — a truncated upload produces plausible colour, fill or text on every page instead of an
+      # Four graphs the app fetches on first use, plus LaMa which now ships inside the APK. What
+      # this proves is that none of the fetched graphs came back into the archive, that the bundled
+      # LaMa asset is packaged, and that the release still serves exactly the bytes the code pins —
+      # a truncated upload produces plausible colour, fill or text on every page instead of an
       # error, which is worse than a missing file.
       - name: Prove the fetched graphs are fetched, not bundled
         run: |
@@ -139,6 +139,10 @@ jobs:
               exit 1
             fi
           done
+          if ! unzip -l "$APK" | grep -q "assets/inpaint/lama-manga_fp16.onnx"; then
+            echo "::error::the bundled LaMa graph is missing from the APK."
+            exit 1
+          fi
           PINS=app/src/main/kotlin/com/manhwatranslate/vision/ModelRelease.kt
           BASE=$(sed -n 's/.*const val BASE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
           [ -n "$BASE" ] || { echo "::error::no model release base URL."; exit 1; }

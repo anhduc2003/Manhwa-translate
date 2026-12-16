@@ -29,7 +29,7 @@ class OptionalModelStore(context: Context) {
         LAMA(
             label = "LaMa (nền)",
             fileName = ModelRelease.LAMA_FILE,
-            assetPath = null,
+            assetPath = "inpaint/lama-manga_fp16.onnx",
             url = "${ModelRelease.LAMA_BASE}/${ModelRelease.LAMA_FILE}",
             bytes = ModelRelease.LAMA_BYTES,
             sha256 = ModelRelease.LAMA_SHA256,
@@ -61,6 +61,15 @@ class OptionalModelStore(context: Context) {
 
     /** The graph when it is already on disk with the pinned size, else null. */
     fun cached(model: Model): File? = target(model).takeIf { it.isFile && it.length() == model.bytes }
+
+    /** True when this build carries the graph in its own assets. */
+    fun bundled(model: Model): Boolean {
+        val asset = model.assetPath ?: return false
+        return ModelFetch.isBundled(appContext, asset)
+    }
+
+    /** True when a caller can actually load the graph: fetched copy or bundled asset. */
+    fun available(model: Model): Boolean = cached(model) != null || bundled(model)
 
     /**
      * The graph's bytes: the fetched copy when it has arrived, else the copy this build carries.

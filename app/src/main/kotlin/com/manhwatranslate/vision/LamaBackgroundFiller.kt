@@ -9,6 +9,7 @@ import com.manhwatranslate.core.image.Colors
 import java.io.Closeable
 import java.nio.FloatBuffer
 import kotlin.math.roundToInt
+import kotlinx.coroutines.runBlocking
 
 /**
  * The optional LaMa manga inpainter, fetched instead of shipped.
@@ -30,19 +31,25 @@ class LamaBackgroundFiller(
     private var failed = false
     private var outputScale = 1f
 
-    private fun hasModel(): Boolean = models?.cached(OptionalModelStore.Model.LAMA) != null
+    // The graph ships in the APK. It is unpacked to app files once, on demand, so the 104 MB model
+    // is opened from a file instead of a second 104 MB byte array on the Java heap.
+    private fun hasModel(): Boolean = models?.available(OptionalModelStore.Model.LAMA) == true
 
     private fun ensureSession(): OnnxAccelerator.ManagedSession? {
-        if (failed || models == null) return null
+        if (failed) return null
+        val store = models ?: return null
         val current = session
         if (current != null && current.modeAtCreation == accelerator.mode) return current
-        val bytes = models.bytes(OptionalModelStore.Model.LAMA) ?: return null
+        val file = store.cached(OptionalModelStore.Model.LAMA) ?: run {
+            if (!store.bundled(OptionalModelStore.Model.LAMA)) return null
+            runBlocking { store.ensure(OptionalModelStore.Model.LAMA) }
+        } ?: return null
         current?.let { runCatching { it.close() } }
         session = null
         return runCatching {
-            accelerator.openFromBytes(
+            accelerator.openFromFile(
                 modelName = "Inpaint (LaMa)",
-                bytes = bytes,
+                filePath = file.absolutePath,
                 preferGpuForAuto = false,
             ).also { session = it }
         }.getOrElse {

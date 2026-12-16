@@ -23,3 +23,6 @@ out-palette/
 
 # Graphs the APK fetches from the models-v2 release instead of shipping.
 models/
+
+# LaMa is bundled now; the build fetches this pinned graph when it is not already here.
+/app/src/main/assets/inpaint/lama-manga_fp16.onnx
