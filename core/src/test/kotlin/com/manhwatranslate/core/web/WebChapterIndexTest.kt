@@ -52,6 +52,18 @@ class WebChapterIndexTest {
     }
 
     @Test
+    fun `the last chapter does not fall back to the previous one`() {
+        val current = "https://manga18fx.com/manga/milf-hunting-in-another-world-raw/chapter-147"
+        val links = listOf(
+            WebChapterIndex.ChapterLink("https://manga18fx.com/manga/milf-hunting-in-another-world-raw/chapter-146", "", classes = "navi-change-chapter-btn-prev a-h mycover"),
+            WebChapterIndex.ChapterLink("https://manga18fx.com/manga/milf-hunting-in-another-world-raw", "MILF Hunting In Another World Raw", rel = "nofollow"),
+            WebChapterIndex.ChapterLink("https://manga18fx.com/manga/other-series/chapter-7", "Chapter 7", classes = "btn-link"),
+        )
+
+        assertNull(WebChapterIndex.pickNextChapter(current, links))
+    }
+
+    @Test
     fun `a Spanish chapter URL is read like an English one`() {
         val url = "https://lectormanga.example/ver/el-ace/capitulo-12"
         assertEquals(12.0, WebChapterIndex.chapterNumber(url))

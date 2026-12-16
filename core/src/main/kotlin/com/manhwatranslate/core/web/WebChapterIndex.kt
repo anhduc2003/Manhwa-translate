@@ -144,6 +144,11 @@ object WebChapterIndex {
             numbered.filter { it.second > currentNumber }
                 .minByOrNull { it.second - currentNumber }
                 ?.let { return it.first }
+            // A numbered chapter with no higher sibling is the last one. The previous chapter is
+            // always on the page, and returning it as "next" made the reader offer to translate
+            // a chapter it had already passed. Only an explicitly labelled next may still win.
+            usable.firstOrNull(::isLabelledNext)?.let { return it }
+            return null
         }
         usable.firstOrNull(::isLabelledNext)?.let { return it }
         numbered.minByOrNull { it.second }?.let { return it.first }
