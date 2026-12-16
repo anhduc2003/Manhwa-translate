@@ -1,3 +1,6 @@
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -28,6 +31,55 @@ val hasReleaseKeystore = !releaseKeystore.isNullOrBlank() &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank()
 
+// LaMa ships inside the APK now. Keeping the 104 MB graph out of git while still making every
+// build self-contained: fetch the pinned release asset once, validate its exact bytes, and let the
+// asset merger see it before packaging. A checked-in copy would exceed GitHub's file limit.
+val lamaAsset = layout.projectDirectory.file("src/main/assets/inpaint/lama-manga_fp16.onnx").asFile
+val lamaUrl = "https://github.com/anhduc2003/Manhwa-translate/releases/download/models-lama-fp16/lama-manga_fp16.onnx"
+val lamaBytes = 108_818_588L
+val lamaSha256 = "043946afd8c66db5680a76266a4fd5269149a7a91f6d45357b63fb429e340e1e"
+
+val fetchLamaModel = tasks.register("fetchLamaModel") {
+    description = "Fetch the LaMa graph bundled into the APK when it is not present locally"
+    val output = lamaAsset
+    outputs.file(output)
+    doLast {
+        fun valid(file: File): Boolean {
+            if (!file.isFile || file.length() != lamaBytes) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) } == lamaSha256
+        }
+        if (valid(output)) return@doLast
+        output.parentFile?.mkdirs()
+        val temporary = File(output.absolutePath + ".part")
+        try {
+            logger.lifecycle("Fetching LaMa model (${lamaBytes / 1_000_000} MB) into the APK")
+            URI(lamaUrl).toURL().openStream().use { input ->
+                temporary.outputStream().use { sink -> input.copyTo(sink) }
+            }
+            if (temporary.length() != lamaBytes) {
+                throw org.gradle.api.GradleException("LaMa model is ${temporary.length()} bytes, expected $lamaBytes")
+            }
+            if (!valid(temporary)) throw org.gradle.api.GradleException("LaMa model checksum mismatch")
+            if (!temporary.renameTo(output)) throw org.gradle.api.GradleException("Could not place the LaMa model")
+        } catch (error: Throwable) {
+            temporary.delete()
+            throw org.gradle.api.GradleException("Could not fetch the pinned LaMa model for the APK", error)
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" || (it.name.startsWith("merge") && it.name.endsWith("Assets")) }
+    .configureEach { dependsOn(fetchLamaModel) }
+
 android {
     namespace = "com.manhwatranslate"
     compileSdk = 35
@@ -36,8 +88,8 @@ android {
         applicationId = "com.manhwatranslate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 105
-        versionName = "2.6.28"
+        versionCode = 106
+        versionName = "2.6.29"
         vectorDrawables {
             useSupportLibrary = true
         }

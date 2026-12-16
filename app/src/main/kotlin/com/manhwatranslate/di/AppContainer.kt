@@ -180,6 +180,8 @@ class AppContainer(context: Context) {
             if (settings.useTextDetector) add(OptionalModelStore.Model.COMIC_DETECTOR)
             // Only AUTO may reach for the neural fill, and MODEL always does; a pinned geometric
             // mode never opens it, so it does not pay for it.
+            // LaMa is bundled in the APK and unpacked once into app files, so the model can be
+            // opened from a file instead of holding a second 104 MB copy on the Java heap.
             if (settings.eraseMode == EraseMode.AUTO || settings.eraseMode == EraseMode.MODEL) {
                 add(OptionalModelStore.Model.LAMA)
             }
