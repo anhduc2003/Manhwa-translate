@@ -130,4 +130,19 @@ class RegionGrouperTest {
         val grouped = RegionGrouper.group(image, listOf(slanted, level))
         assertEquals(2, grouped.size, "slanted bubble must not merge with level bubble")
     }
+
+    @Test
+    fun `a display-size sound effect stays out of the dialogue region`() {
+        val image = whitePage()
+        val first = block(RectI(80, 100, 300, 124), "TOI DA")
+        val second = block(RectI(80, 130, 300, 154), "KHONG")
+        val sfx = block(RectI(220, 180, 360, 260), "BAM")
+
+        val grouped = RegionGrouper.group(image, listOf(first, second, sfx))
+
+        assertEquals(2, grouped.size, "the sound effect was folded into the dialogue: ${grouped.map { it.text }}")
+        val dialogue = grouped.first { it.box.height < 60 }
+        assertEquals("TOI DA KHONG", dialogue.text)
+        assertEquals("BAM", grouped.first { it.box.height >= 60 }.text)
+    }
 }

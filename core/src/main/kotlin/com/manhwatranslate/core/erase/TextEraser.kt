@@ -137,7 +137,8 @@ class TextEraser(
                 }
             }
         } else if (requested == EraseMode.SOLID) {
-            erased = eraseSolid(target, mask, mask.surface)
+            erased = fillWithLineTints(target, mask)
+            if (erased == 0) erased = eraseSolid(target, mask, mask.surface)
         } else if (requested == EraseMode.PATCH) {
             erased = fillWithPatches(target, mask) + finishRegion(target, mask)
         } else {
@@ -166,6 +167,18 @@ class TextEraser(
      * neural fill earns its windows.
      */
     private fun eraseAuto(target: ArgbImage, mask: TextMask): EraseStats {
+        // A bubble whose tone changes between its lines cannot be described by one surface: the
+        // fit follows the brighter half and paints it over the darker half. Each line's own
+        // median colour is the local answer, so use it before asking the surface or the model.
+        val tinted = fillWithLineTints(target, mask, allowFlat = true)
+        if (tinted > 0) {
+            return EraseStats(
+                mode = EraseMode.SOLID,
+                pixelsErased = tinted,
+                usedSurface = true,
+                choice = "line backgrounds ${mask.lineTints.joinToString { "#%08X".format(it.argb) }}",
+            )
+        }
         // Structure first. Paper that varies from pixel to pixel is not a flat bubble, and filling
         // it with one colour is the smooth patch a reader sees inside a streaky page; copying the
         // page's own patches continues those streaks. Flat paper keeps the cheaper surface fill.
@@ -730,6 +743,76 @@ class TextEraser(
     }
 
     /** Cleanup that is the same whichever fill won: leftover ink and the compression halo. */
+    /**
+     * Fills a hole whose bubble changes tone between lines with each line's own background colour.
+     *
+     * A translucent bubble is the case this exists for: the upper line sits over the white page and
+     * the lower one over dark art, so the fitted surface is one of the two tones and the fill paints
+     * a bright block across the other. Each line's tint is the median of the line itself, so the
+     * paper behind its letters wins over the letters; pixels are blended between neighbouring
+     * lines so the two tones meet without a hard stripe.
+     * Returns zero when the region has no measurable difference, leaving the geometric path to
+     * its surface.
+     */
+    private fun fillWithLineTints(target: ArgbImage, mask: TextMask, allowFlat: Boolean = false): Int {
+        if (!options.matchBackground) return 0
+        val tints = mask.lineTints
+        if (tints.size < 2) return 0
+        // A grainy or stippled page has a different median in every strip; that is texture, not a
+        // second background tone. The per-line fill is for paper that is locally flat and changes
+        // its tone between lines, and the surface/diffusion path keeps the texture on everything
+        // else.
+        if (mask.backgroundContrast > MAX_LINE_TINT_TEXTURE) return 0
+        var spread = 0f
+        for (i in tints.indices) {
+            for (j in i + 1 until tints.size) {
+                spread = maxOf(spread, Colors.distance(tints[i].argb, tints[j].argb))
+            }
+        }
+        if (spread < SPLIT_TINT_MIN && !(allowFlat && mask.coverage() >= OVERGROWN_COVERAGE)) return 0
+        var written = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                target.set(mask.left + x, mask.top + y, tintAt(tints, mask.top + y))
+                written++
+            }
+        }
+        return written
+    }
+
+    /** The line colour at page row [y], blended between the two nearest line boxes in a gap. */
+    private fun tintAt(tints: List<LineTint>, y: Int): Int {
+        val distances = IntArray(tints.size) { index ->
+            val box = tints[index].box
+            when {
+                y < box.top -> box.top - y
+                y >= box.bottom -> y - box.bottom + 1
+                else -> 0
+            }
+        }
+        val inside = distances.indices.filter { distances[it] == 0 }
+        if (inside.isNotEmpty()) {
+            return inside.minByOrNull { kotlin.math.abs(tints[it].box.centerY - y) }!!.let { tints[it].argb }
+        }
+        val nearest = distances.indices.sortedBy { distances[it] }.take(2)
+        if (nearest.size == 1) return tints[nearest[0]].argb
+        val first = tints[nearest[0]]
+        val second = tints[nearest[1]]
+        val d1 = distances[nearest[0]].toFloat()
+        val d2 = distances[nearest[1]].toFloat()
+        val total = d1 + d2
+        if (total <= 0f) return first.argb
+        // A linear blend across the gap keeps the two tones meeting softly instead of in a line.
+        val secondWeight = d1 / total
+        val firstWeight = 1f - secondWeight
+        return Colors.opaque(
+            (Colors.red(first.argb) * firstWeight + Colors.red(second.argb) * secondWeight).toInt(),
+            (Colors.green(first.argb) * firstWeight + Colors.green(second.argb) * secondWeight).toInt(),
+            (Colors.blue(first.argb) * firstWeight + Colors.blue(second.argb) * secondWeight).toInt(),
+        )
+    }
+
     /** Copies real page patches into the mask; see [PatchFill]. */
     private fun fillWithPatches(target: ArgbImage, mask: TextMask): Int =
         PatchFill(
@@ -758,6 +841,12 @@ class TextEraser(
         const val RING_FAR = 7
         /** A tint or grain difference below this is invisible, so the surface fill is already exact. */
         const val SURFACE_EXACT = 1.5f
+        /** Two line tints this far apart are two backgrounds, not a gradient of one. */
+        const val SPLIT_TINT_MIN = 26f
+        /** Above this paper texture the tint differences are grain, not a tone change. */
+        const val MAX_LINE_TINT_TEXTURE = 6f
+        /** A mask this large covers the bubble itself, not just its letters. */
+        const val OVERGROWN_COVERAGE = 0.35f
         const val MODEL_MARGIN_FLOOR = 2f
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f

@@ -3,6 +3,14 @@ package com.manhwatranslate.core.erase
 import com.manhwatranslate.core.geometry.RectI
 
 /**
+ * The background colour a line of lettering actually sits on. A bubble can change tone between
+ * lines — a translucent bubble over the page, a caption crossing from page to art — and one fitted
+ * surface then paints the bright half's colour across the dark half. These colours let the eraser
+ * follow the bubble instead.
+ */
+data class LineTint(val box: RectI, val argb: Int)
+
+/**
  * Binary mask over a rectangle of the page. Values are 1 where pixels belong to letters
  * (and therefore must be erased) and 0 elsewhere.
  */
@@ -36,6 +44,8 @@ class TextMask(
      * painted over and the area it encloses. Share [left]/[top] with this mask.
      */
     val frame: GlyphSegmenter.Frame? = null,
+    /** Per-line background colours, in page coordinates, when the region has more than one. */
+    val lineTints: List<LineTint> = emptyList(),
 ) {
     init {
         require(data.size == width * height) { "Mask size mismatch" }
@@ -82,6 +92,7 @@ class TextMask(
             roiMask = roiMask,
             inkColours = inkColours,
             frame = frame,
+            lineTints = emptyList(),
         )
     }
 
@@ -102,5 +113,6 @@ class TextMask(
         roiMask = roiMask,
         inkColours = inkColours,
         frame = frame,
+        lineTints = lineTints.map { it.copy(box = it.box.translated(dx, dy)) },
     )
 }
