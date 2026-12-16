@@ -10,20 +10,23 @@ class WebDiagnosticsTest {
 
     @Test
     fun `a repeated scan does not queue the same strip twice`() {
-        val tracker = WebTaskTracker()
-        assertTrue(tracker.discover(0, "https://cdn/1.jpg"))
-        assertFalse(tracker.discover(0, "https://cdn/1.jpg?token=2"))
-        assertEquals(1, tracker.snapshot().size)
+        val session = WebChapterSession()
+        session.open("https://site/chapter/1")
+        assertEquals(1, session.discover(listOf(PageImage(0, "https://cdn/1.jpg", 800, 1200))).size)
+        assertEquals(0, session.discover(listOf(PageImage(0, "https://cdn/1.jpg?token=2", 800, 1200))).size)
+        assertEquals(1, session.state().tasks.size)
     }
 
     @Test
     fun `a failed strip can be offered again and carries its attempt count`() {
-        val tracker = WebTaskTracker()
-        tracker.discover(0, "https://cdn/1.jpg")
-        tracker.update("https://cdn/1.jpg", WebTaskState.FAILED, "429")
-        assertTrue(tracker.discover(0, "https://cdn/1.jpg"))
-        assertEquals(2, tracker.attempt("https://cdn/1.jpg"))
-        assertEquals(WebTaskState.QUEUED, tracker.snapshot().single().state)
+        val session = WebChapterSession()
+        session.open("https://site/chapter/1")
+        session.discover(listOf(PageImage(0, "https://cdn/1.jpg", 800, 1200)))
+        session.fail("https://cdn/1.jpg", "429")
+        assertEquals(1, session.discover(listOf(PageImage(0, "https://cdn/1.jpg", 800, 1200))).size)
+        val task = session.state().tasks.single()
+        assertEquals(2, task.attempt)
+        assertEquals(WebTaskState.QUEUED, task.state)
     }
 
     @Test
