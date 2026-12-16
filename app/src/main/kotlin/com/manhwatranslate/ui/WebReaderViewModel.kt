@@ -20,6 +20,7 @@ import com.manhwatranslate.export.DraftSnapshot
 import com.manhwatranslate.export.ChapterZipExporter
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.WebImageBridge
+import com.manhwatranslate.web.WebReaderPhase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,9 +55,7 @@ data class ChapterPrefetchState(
     val failed: Boolean = false,
 )
 
-/** The reader's lifecycle, separate from the counters used by the layout. */
-enum class WebReaderPhase { IDLE, LOADING, SCANNING, TRANSLATING, PAUSED, FINISHED, FAILED }
-
+/** Everything the reader screen shows; counters and phase mirror the chapter session. */
 data class WebReaderUiState(
     val url: String = "",
     val loading: Boolean = false,
@@ -173,20 +172,19 @@ class WebReaderViewModel(
                 _state.update { it.copy(message = reason) }
             } else {
                 // The bridge fails a page on a worker thread, and the WebView only accepts a
-                // script call on the main one.
+                // script call on the main one. The failure count already came from onProgress.
                 viewModelScope.launch { onApplyFailed?.invoke(index) }
-                _state.update { current ->
-                    current.copy(failedCount = current.failedCount + 1)
-                }
             }
         },
-        onProgress = { done, total ->
+        onProgress = { succeeded, failed, total, phase ->
             _state.update { current ->
-                val finished = total > 0 && done >= total
+                val finished = total > 0 && succeeded + failed >= total
                 current.copy(
-                    translatedCount = done,
-                    totalImages = maxOf(total, current.totalImages).coerceAtLeast(done),
+                    translatedCount = succeeded,
+                    failedCount = failed,
+                    totalImages = maxOf(total, current.totalImages).coerceAtLeast(succeeded + failed),
                     translating = total > 0 && !finished,
+                    phase = phase,
                 )
             }
         },
@@ -266,6 +264,7 @@ class WebReaderViewModel(
                         ),
                     )
                 }
+                bridge.setPrefetchEnabled(value.webPrefetchNextChapter)
             }
         }
         viewModelScope.launch {
@@ -321,6 +320,7 @@ class WebReaderViewModel(
     }
 
     fun onLoadFinished() {
+        bridge.pageLoaded(_state.value.autoTranslate)
         _state.update { current ->
             current.copy(
                 loading = false,
