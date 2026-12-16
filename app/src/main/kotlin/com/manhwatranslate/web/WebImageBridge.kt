@@ -26,6 +26,7 @@ import com.manhwatranslate.data.WebChapterPage
 import com.manhwatranslate.data.WebChapterStore
 import com.manhwatranslate.data.ImageStore
 import com.manhwatranslate.pipeline.TranslationEngine
+import com.manhwatranslate.pipeline.TranslationWarnings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -54,7 +55,7 @@ import kotlin.math.roundToInt
 data class PageTranslationReport(
     val summary: String,
     val seconds: Int,
-    val warnings: String,
+    val warnings: List<String>,
     val details: List<String>,
 )
 
@@ -553,7 +554,7 @@ class WebImageBridge(
                         )
                         if (!session.isCurrent(generation)) return@launch
                         clock.finish()
-                        result.warnings.forEach { session.warn(it) }
+                        TranslationWarnings.userFacing(result.warnings).forEach { session.warn(it) }
                         android.util.Log.d(
                             "WebImageBridge",
                             "ảnh ${image.index}: ${plan.sourceWidth}x${plan.sourceHeight}→" +
@@ -689,7 +690,7 @@ class WebImageBridge(
         return PageTranslationReport(
             summary = summary(),
             seconds = elapsedSeconds(),
-            warnings = state.warnings.joinToString("; "),
+            warnings = TranslationWarnings.userFacing(state.warnings).sorted(),
             details = state.reports.entries.sortedBy { it.key }
                 .map { (index, text) -> "Ảnh ${index + 1}: $text" },
         )
@@ -838,7 +839,7 @@ class WebImageBridge(
                 )
                 if (!session.isCurrent(generation)) return true
                 clock.finish()
-                result.warnings.forEach { session.warn(it) }
+                TranslationWarnings.userFacing(result.warnings).forEach { session.warn(it) }
                 sumDeviceNanos += clock.deviceNanos
                 sumTranslateNanos += clock.translateNanos
                 translated += result.translations.count { it.isRealTranslation() }

@@ -13,6 +13,7 @@ import com.manhwatranslate.data.PageGroup
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.data.WebChapterRecord
 import com.manhwatranslate.di.AppContainer
+import com.manhwatranslate.pipeline.TranslationWarnings
 import com.manhwatranslate.translate.TranslationException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -69,13 +70,6 @@ internal class ImportRuns {
 
     fun owns(token: Int): Boolean = token == current
 }
-
-/** Per-region erase and detection measurements: kept for the page record, never the page's outcome. */
-private val QUALITY_DIAGNOSTIC_PREFIXES = listOf(
-    "Kiểm tra mask vùng",
-    "Chất lượng xoá vùng",
-    "Dò chữ bổ sung:",
-)
 
 class HomeViewModel(
     application: Application,
@@ -347,9 +341,7 @@ class HomeViewModel(
         }
         // Per-region erase diagnostics are kept in the page record for later inspection, but a page
         // that translated fine should still say so instead of headlining a mask measurement.
-        val headline = warnings.firstOrNull { warning ->
-            QUALITY_DIAGNOSTIC_PREFIXES.none { warning.startsWith(it) }
-        }
+        val headline = warnings.firstOrNull { !TranslationWarnings.isQualityDiagnostic(it) }
         return when {
             regionCount == 0 && recognizerFailure != null -> recognizerFailure
             regionCount == 0 -> "Không tìm thấy lời thoại trên ảnh$suffix"
