@@ -65,6 +65,14 @@ object RegionGrouper {
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
         val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
+        // A display-size sound effect printed over the art is not another line of the bubble it
+        // happens to sit under. OCR gives it a box several times the dialogue's height; joining
+        // them hands the mask builder one region whose paper is the artwork, so neither line can
+        // be erased. Keep them separate and let the sound-effect filter decide the display text.
+        val upperLine = medianLineHeight(upper)
+        val lowerLine = medianLineHeight(lower)
+        val shorter = minOf(upperLine, lowerLine).coerceAtLeast(1)
+        if (maxOf(upperLine, lowerLine) > shorter * 2f) return false
         val gap = lower.box.top - upper.box.bottom
         if (gap > lineHeight * options.maxGapRatio) return false
         if (lower.box.top < upper.box.bottom - lineHeight) return false
@@ -119,6 +127,11 @@ object RegionGrouper {
         val paper = sorted[count / 2]
         val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / count.toFloat()
         return paperShare >= PAPER_SHARE
+    }
+
+    private fun medianLineHeight(region: TextRegion): Int {
+        val heights = region.lines.map { it.box.height.coerceAtLeast(1) }.sorted()
+        return if (heights.isEmpty()) region.box.height.coerceAtLeast(1) else heights[heights.size / 2]
     }
 
     private fun mergedHeight(first: RectI, second: RectI): Int =

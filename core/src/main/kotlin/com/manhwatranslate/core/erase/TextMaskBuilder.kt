@@ -266,6 +266,15 @@ class TextMaskBuilder(
             null
         }
 
+        val lineTints = measureLineTints(
+            region = region,
+            bounds = bounds,
+            pixels = pixels,
+            width = width,
+            height = height,
+            paper = paper,
+            surface = surface,
+        )
         return TextMask(
             left = bounds.left,
             top = bounds.top,
@@ -283,6 +292,7 @@ class TextMaskBuilder(
             pagePixelsInMask = pagePixelsInMask,
             inkColours = segmented.inks,
             frame = segmented.frame ?: panelFrame,
+            lineTints = lineTints,
         )
     }
 
@@ -831,6 +841,48 @@ class TextMaskBuilder(
         }
         if (!anySet) java.util.Arrays.fill(roi, 1)
         return roi
+    }
+
+    private fun measureLineTints(
+        region: TextRegion,
+        bounds: RectI,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        surface: BackgroundSurface?,
+    ): List<LineTint> {
+        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        if (lines.size < 2) return emptyList()
+        return lines.map { line ->
+            val local = line.translated(-bounds.left, -bounds.top)
+            // The median of the line itself follows the bubble behind the letters. White lettering
+            // on a grey bubble and black lettering on white paper both leave the background as the
+            // majority; a strip outside the box can miss a tone that changes exactly at the line,
+            // and a dominant colour can follow whichever of the ink and paper has more pixels.
+            val red = ArrayList<Int>()
+            val green = ArrayList<Int>()
+            val blue = ArrayList<Int>()
+            for (y in local.top.coerceAtLeast(0) until local.bottom.coerceAtMost(height)) {
+                for (x in local.left.coerceAtLeast(0) until local.right.coerceAtMost(width)) {
+                    val pixel = pixels[y * width + x]
+                    red += Colors.red(pixel)
+                    green += Colors.green(pixel)
+                    blue += Colors.blue(pixel)
+                }
+            }
+            val argb = if (red.isNotEmpty()) {
+                red.sort(); green.sort(); blue.sort()
+                val mid = red.size / 2
+                Colors.opaque(red[mid], green[mid], blue[mid])
+            } else {
+                surface?.argbAt(
+                    (line.centerX - bounds.left).coerceIn(0, width - 1),
+                    (line.centerY - bounds.top).coerceIn(0, height - 1),
+                ) ?: paper
+            }
+            LineTint(line, argb)
+        }
     }
 
     private fun medianLineHeight(region: TextRegion): Int {
