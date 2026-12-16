@@ -49,12 +49,34 @@ class WebChapterStoreTest {
     }
 
     @Test
+    fun `a chapter is found again when the site re-signs its page URL`() {
+        store.clearHistory()
+        val first = "https://example.com/manga/ace/chapter-4?token=first"
+        val later = "https://example.com/manga/ace/chapter-4?token=second"
+
+        store.putPage(first, 0, "https://cdn.example.com/4/1.jpg", jpeg, 1, variant = "variant-a")
+
+        assertEquals(1, store.load(later)?.pages?.size)
+        assertEquals(1, store.allPages(later).size)
+        assertEquals("https://example.com/manga/ace/chapter-4?token=first", store.lastSessionUrl())
+    }
+
+    @Test
     fun `pages translated with another variant are not reused`() {
         store.clearHistory()
         store.putPage(url, 0, "https://cdn.example.com/4/1.jpg", jpeg, 2, variant = "variant-a")
 
         assertTrue(store.reusablePages(url, "variant-b").isEmpty())
         assertEquals(1, store.reusablePages(url, "variant-a").size)
+    }
+
+    @Test
+    fun `a chapter can be restored even after the translation settings changed`() {
+        store.clearHistory()
+        store.putPage(url, 0, "https://cdn.example.com/4/1.jpg", jpeg, 2, variant = "variant-a")
+
+        assertEquals(1, store.allPages(url).size)
+        assertTrue(store.reusablePages(url, "variant-b").isEmpty())
     }
 
     @Test

@@ -277,6 +277,15 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           window.__mtImages = [];
           window.__mtMeta = [];
           window.__mtDoneSrc = window.__mtDoneSrc || {};
+          // A stored page may have been served with a signed query that changes between visits;
+          // the path without query/fragment is the stable key.
+          window.__mtDoneFor = function (url) {
+            if (!url || !window.__mtDoneSrc) return null;
+            var exact = window.__mtDoneSrc[url];
+            if (exact) return exact;
+            var path = String(url).split('#')[0].split('?')[0];
+            return window.__mtDoneSrc[path] || null;
+          };
 
           function mtResolveUrl(raw) {
             if (!raw) return '';
@@ -637,8 +646,9 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               var pick = mtPickSource(img);
               if (!pick) continue;
               if (!mtWorthTranslating(img, pick)) continue;
-              if (window.__mtDoneSrc && window.__mtDoneSrc[pick.url]) {
-                mtSwap(img, pick.url, window.__mtDoneSrc[pick.url]);
+              var done = window.__mtDoneFor ? window.__mtDoneFor(pick.url) : null;
+              if (done) {
+                mtSwap(img, pick.url, done);
                 continue;
               }
               var box = img.getBoundingClientRect();
@@ -678,6 +688,30 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             }
             return JSON.stringify(found);
           };
+          // The page image nearest the middle of the viewport that still needs work. The reader
+          // calls this on scroll so the strip being looked at is queued, and promoted, at once.
+          window.__mtFocusImage = function () {
+            var best = '';
+            var bestScore = Infinity;
+            var vh = window.innerHeight ||
+              (document.documentElement && document.documentElement.clientHeight) || 0;
+            var images = document.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var img = images[i];
+              if (img.__mtTranslated) continue;
+              var pick = mtPickSource(img);
+              if (!pick) continue;
+              if (window.__mtDoneFor && window.__mtDoneFor(pick.url)) continue;
+              var box = img.getBoundingClientRect();
+              if (box.bottom <= 0 || box.top >= vh) continue;
+              var score = Math.abs((box.top + box.bottom) / 2 - vh / 2);
+              if (score < bestScore) {
+                bestScore = score;
+                best = pick.url;
+              }
+            }
+            return best;
+          };
           // A site can replace a lazy image node or rewrite its src after the swap. Waiting for
           // the next full scan made the translated page appear seconds later; reassert completed
           // translations against both the old node and any replacement that has the same source.
@@ -689,7 +723,7 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               if (!img.isConnected) continue;
               var original = img.__mtOriginal || mtBestSrc(img);
               if (!original) continue;
-              var translated = window.__mtDoneSrc[original];
+              var translated = window.__mtDoneFor ? window.__mtDoneFor(original) : window.__mtDoneSrc[original];
               if (!translated) continue;
               var current = img.src || '';
               if (current !== translated && current !== original) continue;
