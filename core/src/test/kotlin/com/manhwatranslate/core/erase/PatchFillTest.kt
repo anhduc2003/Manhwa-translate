@@ -52,6 +52,23 @@ class PatchFillTest {
         )
     }
 
+    /** A crop narrower than the patch radius must not ask for an empty global range. */
+    @Test
+    fun `a tiny crop still fills without an empty random range`() {
+        val width = 14
+        val height = 14
+        val page = IntArray(width * height) { Colors.opaque(210, 190, 180) }
+        val mask = ByteArray(width * height)
+        for (y in 4 until 10) {
+            for (x in 4 until 10) mask[y * width + x] = 1
+        }
+
+        val painted = PatchFill(page, width, height, 0, 0, width, height, mask).fill()
+
+        assertTrue(painted > 0, "the tiny hole must be filled")
+        assertTrue(page.all { Colors.luminance(it) > 100f }, "the fill must stay on the paper")
+    }
+
     /** Nothing to invent: a mask with no hole must not touch the page. */
     @Test
     fun `an empty mask leaves the page alone`() {

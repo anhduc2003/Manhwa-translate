@@ -411,8 +411,10 @@ class PatchFill(
                 targetY + random.nextInt(-LOCAL_REACH, LOCAL_REACH + 1),
             )
         }
-        repeat(GLOBAL_CANDIDATES) {
-            consider(random.nextInt(RADIUS, width - RADIUS), random.nextInt(RADIUS, height - RADIUS))
+        if (width > RADIUS * 2 && height > RADIUS * 2) {
+            repeat(GLOBAL_CANDIDATES) {
+                consider(random.nextInt(RADIUS, width - RADIUS), random.nextInt(RADIUS, height - RADIUS))
+            }
         }
         if (bestX < 0) return null
         return Triple(bestX, bestY, bestCost)
