@@ -413,12 +413,19 @@ class PatchFill(
         }
         if (width > RADIUS * 2 && height > RADIUS * 2) {
             repeat(GLOBAL_CANDIDATES) {
-                consider(random.nextInt(RADIUS, width - RADIUS), random.nextInt(RADIUS, height - RADIUS))
+                consider(
+                    boundedRandom(RADIUS, width - RADIUS),
+                    boundedRandom(RADIUS, height - RADIUS),
+                )
             }
         }
         if (bestX < 0) return null
         return Triple(bestX, bestY, bestCost)
     }
+
+    /** Kotlin's nextInt rejects an empty range; a tiny working grid can produce one. */
+    private fun boundedRandom(from: Int, until: Int): Int =
+        if (until <= from) from else random.nextInt(from, until)
 
     /** Copies the visible part of one patch into the hole, which is what keeps the ring coherent. */
     private fun copyPatch(

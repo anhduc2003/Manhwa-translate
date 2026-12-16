@@ -1032,7 +1032,7 @@ class TextEraser(
     }
 
     /** Copies real page patches into the mask; see [PatchFill]. */
-    private fun fillWithPatches(target: ArgbImage, mask: TextMask): Int =
+    private fun fillWithPatches(target: ArgbImage, mask: TextMask): Int = try {
         PatchFill(
             pixels = target.pixels,
             pageWidth = target.width,
@@ -1043,6 +1043,11 @@ class TextEraser(
             cropHeight = mask.height,
             mask = mask.data,
         ).fill()
+    } catch (_: Throwable) {
+        // A patch search is a preference, not the only answer: a tiny or degenerate crop must
+        // fall back to the surface/diffusion path instead of failing the page.
+        0
+    }
 
     private fun finishRegion(target: ArgbImage, mask: TextMask): Int {
         var erased = 0
