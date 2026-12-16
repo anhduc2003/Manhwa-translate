@@ -14,8 +14,8 @@ enum class EraseMode {
     /** Grow the surrounding colours into the letters (harmonic + texture-preserving diffusion). */
     DIFFUSION,
     /**
-     * Rebuild the hidden background with the trained on-device fill model (MI-GAN, or the smaller
-     * FillNet while the larger graph is still being fetched).
+     * Rebuild the hidden background with the trained on-device fill model (LaMa when the optional
+     * graph is present, the smaller MI-GAN or FillNet while it is still being fetched).
      */
     MODEL,
     /**
@@ -171,6 +171,34 @@ class TextEraser(
         // A bubble whose tone changes between its lines cannot be described by one surface: the
         // fit follows the brighter half and paints it over the darker half. Each line's own
         // ground is the local answer, so follow it before asking the surface or the model.
+        // The downloadable generative fill rebuilds a whole lettering box, so it takes the hard
+        // regions before the geometric fills: that is the path that reconstructs art under the
+        // text. Flat paper does not need a 512x512 inference per line, and the page budget still
+        // caps how many regions may pay for one.
+        val modelBudget = if (filler?.prefersFullLetteringMask == true) {
+            maxOf(options.modelBudgetMillis, filler.budgetMillis)
+        } else {
+            options.modelBudgetMillis
+        }
+        if (filler?.prefersFullLetteringMask == true &&
+            mask.lineBoxes.isNotEmpty() &&
+            usesLineGradients(target, mask) &&
+            modelMillis < modelBudget
+        ) {
+            val began = System.nanoTime()
+            val erased = fillWithModel(target, mask)
+            modelMillis += (System.nanoTime() - began) / 1_000_000
+            if (erased > 0) {
+                if (options.removeResidualInk) eraseResidualInk(target, mask)
+                return EraseStats(
+                    mode = EraseMode.MODEL,
+                    pixelsErased = erased,
+                    usedSurface = false,
+                    modelTiles = filler.lastTiles,
+                    choice = "generative fill",
+                )
+            }
+        }
         // A bubble whose ground changes from one line to the next — or a single line cut by a panel
         // border — is the case a line-by-line fill answers. An ordinary bubble on uniform paper
         // keeps the fitted surface or patch path below, where it is already exact.
@@ -298,7 +326,7 @@ class TextEraser(
 
         // Every window costs real time on a phone, so the page has a budget and the regions that
         // arrive after it is spent take the fill that was already measured for them.
-        if (modelMillis >= options.modelBudgetMillis) {
+        if (modelMillis >= modelBudget) {
             budgetSkips++
             val erased = coords.size + finishRegion(target, mask)
             return EraseStats(
@@ -740,7 +768,25 @@ class TextEraser(
             mask.bottom + MODEL_CONTEXT,
         ).clamped(target.width, target.height) ?: return 0
         val crop = target.crop(rect)
-        val local = mask.translated(-rect.left, -rect.top)
+        val modelData = if (filler.prefersFullLetteringMask && mask.roiMask != null &&
+            mask.roiMask.size == mask.data.size
+        ) {
+            val grown = mask.data.copyOf()
+            for (index in grown.indices) if (mask.roiMask[index].toInt() != 0) grown[index] = 1
+            Morphology.dilateOctagonal(grown, mask.width, mask.height, 3)
+            grown
+        } else {
+            mask.data
+        }
+        val local = TextMask(
+            left = mask.left,
+            top = mask.top,
+            width = mask.width,
+            height = mask.height,
+            data = modelData,
+            backgroundArgb = mask.backgroundArgb,
+            backgroundContrast = mask.backgroundContrast,
+        ).translated(-rect.left, -rect.top)
         val rebuilt = try {
             model.fill(crop, local)
         } catch (_: Throwable) {
@@ -750,7 +796,7 @@ class TextEraser(
         var erased = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
-                if (!mask.at(x, y)) continue
+                if (modelData[y * mask.width + x].toInt() == 0) continue
                 target.set(mask.left + x, mask.top + y, rebuilt.get(local.left + x, local.top + y))
                 erased++
             }

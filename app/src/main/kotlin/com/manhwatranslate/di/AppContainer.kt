@@ -34,6 +34,7 @@ import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.vision.ColorizeModelStore
 import com.manhwatranslate.vision.MlKitTextRecognizer
 import com.manhwatranslate.vision.OnnxAccelerator
+import com.manhwatranslate.vision.LamaBackgroundFiller
 import com.manhwatranslate.vision.OnnxBackgroundFiller
 import com.manhwatranslate.vision.OnnxOcrModelStore
 import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
@@ -61,7 +62,12 @@ class AppContainer(context: Context) {
     val onnxAccelerator = OnnxAccelerator()
     val optionalModelStore = OptionalModelStore(appContext)
     val onnxTextDetector = OnnxTextDetector(appContext, onnxAccelerator, models = optionalModelStore)
-    val onnxBackgroundFiller = OnnxBackgroundFiller(appContext, onnxAccelerator, models = optionalModelStore)
+    private val fillNetFiller = OnnxBackgroundFiller(appContext, onnxAccelerator, models = optionalModelStore)
+    val onnxBackgroundFiller = LamaBackgroundFiller(
+        onnxAccelerator,
+        models = optionalModelStore,
+        fallback = fillNetFiller,
+    )
     val onnxOcrModelStore = OnnxOcrModelStore(appContext)
     val colorizeModelStore = ColorizeModelStore(appContext)
 
@@ -165,9 +171,9 @@ class AppContainer(context: Context) {
 
     /**
      * Starts the fetch for the graphs the APK no longer carries, on the first page that would have
-     * used one. Both have a bundled stand-in that answers the page in hand, so nothing here blocks
-     * and nothing waits: the fetch runs behind the translation and the next page opens with the
-     * larger graph.
+     * used one. Every graph has a bundled stand-in that answers the page in hand, so nothing here
+     * blocks and nothing waits: the fetch runs behind the translation and the next page opens with
+     * the larger graph.
      */
     private fun warmOptionalModels(settings: AppSettings) {
         val wanted = buildList {
@@ -175,7 +181,7 @@ class AppContainer(context: Context) {
             // Only AUTO may reach for the neural fill, and MODEL always does; a pinned geometric
             // mode never opens it, so it does not pay for it.
             if (settings.eraseMode == EraseMode.AUTO || settings.eraseMode == EraseMode.MODEL) {
-                add(OptionalModelStore.Model.MIGAN)
+                add(OptionalModelStore.Model.LAMA)
             }
         }
         for (model in wanted) {

@@ -28,4 +28,16 @@ interface BackgroundFiller {
     /** Model windows the last [fill] ran; 0 when the model was not used. */
     val lastTiles: Int
         get() = 0
+
+    /**
+     * True when the network rebuilds whole lettering boxes and can be handed the region's line
+     * boxes, not just the glyph pixels. A generative fill needs the white outline and the halo;
+     * a patch-sized network such as MI-GAN keeps to the measured glyph mask.
+     */
+    val prefersFullLetteringMask: Boolean
+        get() = false
+
+    /** Wall-clock budget one page should give this filler, in milliseconds. */
+    val budgetMillis: Long
+        get() = 600
 }
