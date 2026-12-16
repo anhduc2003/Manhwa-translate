@@ -3,6 +3,7 @@ package com.manhwatranslate.core.scan
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import kotlin.math.roundToInt
 
@@ -33,6 +34,12 @@ object RegionGrouper {
         val minHorizontalOverlap: Float = 0.35f,
         /** Two blocks never join when the result would be taller than this many of their heights. */
         val maxHeightRatio: Float = 4.5f,
+        /** Largest horizontal gap between two Japanese columns, as a share of their width. */
+        val maxColumnGapRatio: Float = 1.2f,
+        /** Share of the shorter column's height that must overlap vertically. */
+        val minColumnOverlap: Float = 0.35f,
+        /** Two columns never join when the result would be wider than this many of their widths. */
+        val maxColumnWidthRatio: Float = 4.5f,
         /** Luminance spread of the band between two blocks still counted as quiet bubble paper. */
         val quietBandSpread: Float = 24f,
     )
@@ -62,6 +69,7 @@ object RegionGrouper {
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
         if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
+        if (isVerticalText(a) && isVerticalText(b)) return canJoinColumns(image, a, b, options)
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
         val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
@@ -80,6 +88,60 @@ object RegionGrouper {
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
+    }
+
+    /**
+     * True for a block whose lines are Japanese-style columns: taller than they are wide. This is
+     * what separates tategaki from a horizontal line whose box happens to be inside a tall bubble.
+     */
+    private fun isVerticalText(region: TextRegion): Boolean {
+        val cjk = region.text.any {
+            it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
+        }
+        if (!cjk) return false
+        val widths = region.lines.map { it.box.width }.filter { it > 0 }.sorted()
+        val heights = region.lines.map { it.box.height }.filter { it > 0 }.sorted()
+        if (widths.isEmpty() || heights.isEmpty()) return false
+        val medianWidth = widths[widths.size / 2]
+        val medianHeight = heights[heights.size / 2]
+        return medianHeight > medianWidth * 1.4f
+    }
+
+    /**
+     * Joins two vertical columns of one Japanese bubble. The ordinary grouping is vertical
+     * (one line above another); tategaki is the other axis, so the gap is horizontal and the
+     * columns have to overlap at both the top and the bottom.
+     */
+    private fun canJoinColumns(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
+        if (a.rotationDegrees != 0f || b.rotationDegrees != 0f) return false
+        val overlap = minOf(a.box.bottom, b.box.bottom) - maxOf(a.box.top, b.box.top)
+        val shorter = minOf(a.box.height, b.box.height).coerceAtLeast(1)
+        if (overlap < shorter * options.minColumnOverlap) return false
+        val left = if (a.box.centerX <= b.box.centerX) a else b
+        val right = if (left === a) b else a
+        val gap = left.box.right - right.box.left
+        val columnWidth = minOf(left.box.width, right.box.width).coerceAtLeast(1)
+        if (gap > columnWidth * options.maxColumnGapRatio) return false
+        if (gap < -columnWidth * 0.6f) return false
+        val union = a.box.union(b.box)
+        if (union.width > maxOf(a.box.width, b.box.width) * options.maxColumnWidthRatio) return false
+        val bandLeft = (left.box.right + 1).coerceIn(0, image.width)
+        val bandRight = (right.box.left - 1).coerceIn(bandLeft, image.width)
+        if (bandRight - bandLeft >= 2) {
+            val luminances = ArrayList<Float>()
+            val top = maxOf(a.box.top, b.box.top).coerceIn(0, image.height)
+            val bottom = minOf(a.box.bottom, b.box.bottom).coerceIn(top + 1, image.height)
+            for (y in top until bottom) {
+                for (x in bandLeft until bandRight) luminances += Colors.luminance(image.get(x, y))
+            }
+            if (luminances.size >= 8) {
+                val sorted = luminances.sorted()
+                val paper = sorted[sorted.size / 2]
+                val quiet = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / sorted.size.toFloat()
+                if (quiet < PAPER_SHARE) return false
+            }
+        }
+        return true
     }
 
     /** The band between two blocks has to look like bubble paper, not like artwork in between. */
@@ -138,8 +200,13 @@ object RegionGrouper {
         maxOf(first.bottom, second.bottom) - minOf(first.top, second.top)
 
     private fun join(first: TextRegion, second: TextRegion): TextRegion {
+        val vertical = isVerticalText(first) && isVerticalText(second)
         val unionBox = first.box.union(second.box)
-        val lines = (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val lines = if (vertical) {
+            (first.lines + second.lines).sortedWith(compareByDescending<TextLine> { it.box.centerX }.thenBy { it.box.top })
+        } else {
+            (first.lines + second.lines).sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        }
         val dominant = when {
             first.rotationDegrees == 0f && second.rotationDegrees != 0f -> first
             second.rotationDegrees == 0f && first.rotationDegrees != 0f -> second
@@ -150,7 +217,11 @@ object RegionGrouper {
         return first.copy(
             box = unionBox,
             lines = lines,
-            text = listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" "),
+            text = if (vertical) {
+                lines.joinToString("") { it.text }.trim()
+            } else {
+                listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" ")
+            },
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
             font = dominant.font,
             rotationDegrees = rot,

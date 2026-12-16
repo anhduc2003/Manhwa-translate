@@ -1187,7 +1187,16 @@ class TextMaskBuilder(
         val lines = region.lineBoxes
         if (lines.isEmpty()) return region.box.height
         val heights = lines.map { it.height.coerceAtLeast(1) }.sorted()
-        return heights[heights.size / 2]
+        val widths = lines.map { it.width.coerceAtLeast(1) }.sorted()
+        val medianHeight = heights[heights.size / 2]
+        val medianWidth = widths[widths.size / 2]
+        // A Japanese column is tall and narrow: its glyph size is the column width, not the
+        // 200-pixel height of the line. Using the height as line height makes the erase margin
+        // reach into the bubble wall and dilate the mask across the whole column.
+        val cjk = region.text.any {
+            it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
+        }
+        return if (cjk && medianHeight > medianWidth * 1.4f) medianWidth else medianHeight
     }
 
     /**
