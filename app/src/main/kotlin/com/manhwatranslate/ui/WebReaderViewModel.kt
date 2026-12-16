@@ -18,6 +18,7 @@ import com.manhwatranslate.export.ChapterDraftStore
 import com.manhwatranslate.export.DraftPage
 import com.manhwatranslate.export.DraftSnapshot
 import com.manhwatranslate.export.ChapterZipExporter
+import com.manhwatranslate.pipeline.TranslationWarnings
 import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.WebImageBridge
 import com.manhwatranslate.web.WebReaderPhase
@@ -212,6 +213,8 @@ class WebReaderViewModel(
                     chapterStore.prune()
                     savedCount = chapterStore.allPages(chapter).size
                 }
+                val details = report.details + TranslationWarnings.userFacing(report.warnings)
+                    .map { "Cảnh báo: $it" }
                 _state.update { current ->
                     val base = if (current.failedCount > 0) {
                         "Đã dịch ${current.translatedCount} ảnh trong ${report.seconds}s, " +
@@ -223,7 +226,7 @@ class WebReaderViewModel(
                         elapsedSeconds = report.seconds,
                         timing = report.summary,
                         activity = "",
-                        details = report.details,
+                        details = details,
                         draftPageCount = pages,
                         exportReady = pages > 0,
                         phase = if (current.translatedCount > 0) WebReaderPhase.FINISHED else WebReaderPhase.FAILED,
@@ -232,7 +235,6 @@ class WebReaderViewModel(
                             if (pages > 0) append(" · sẵn sàng xuất ZIP")
                             if (draftFailures > 0) append(" · $draftFailures trang không lưu được")
                             if (savedCount > 0) append(" · đã lưu $savedCount ảnh vào lịch sử")
-                            if (report.warnings.isNotBlank()) append(" — ").append(report.warnings)
                         },
                     )
                 }
