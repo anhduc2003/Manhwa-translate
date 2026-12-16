@@ -39,9 +39,14 @@ object RegionGrouper {
         /** Share of the shorter column's height that must overlap vertically. */
         val minColumnOverlap: Float = 0.35f,
         /** Two columns never join when the result would be wider than this many of their widths. */
-        val maxColumnWidthRatio: Float = 4.5f,
+        val maxColumnWidthRatio: Float = 8f,
         /** Luminance spread of the band between two blocks still counted as quiet bubble paper. */
         val quietBandSpread: Float = 24f,
+        /**
+         * Joins side-by-side Japanese columns into one tategaki block. Manhwa mode keeps this off
+         * so a Korean/Chinese webtoon's tall boxes are never read as a manga column.
+         */
+        val verticalColumns: Boolean = true,
     )
 
     fun group(
@@ -65,7 +70,7 @@ object RegionGrouper {
             }
         }
         return working.sortedBy { it.box.top }.mapIndexed { index, region ->
-            val ordered = if (isVerticalText(region) && region.lines.size > 1) {
+            val ordered = if (options.verticalColumns && isVerticalText(region) && region.lines.size > 1) {
                 val lines = region.lines.sortedWith(
                     compareByDescending<TextLine> { it.box.centerX }.thenBy { it.box.top },
                 )
@@ -79,7 +84,9 @@ object RegionGrouper {
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
         if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
-        if (isVerticalText(a) && isVerticalText(b)) return canJoinColumns(image, a, b, options)
+        if (options.verticalColumns && isVerticalText(a) && isVerticalText(b)) {
+            return canJoinColumns(image, a, b, options)
+        }
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
         val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
@@ -104,7 +111,7 @@ object RegionGrouper {
      * True for a block whose lines are Japanese-style columns: taller than they are wide. This is
      * what separates tategaki from a horizontal line whose box happens to be inside a tall bubble.
      */
-    private fun isVerticalText(region: TextRegion): Boolean {
+    internal fun isVerticalText(region: TextRegion): Boolean {
         val cjk = region.text.any {
             it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
         }

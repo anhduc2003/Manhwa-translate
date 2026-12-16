@@ -42,6 +42,11 @@ object RegionSplitter {
         val backgroundShift: Float = 40f,
         /** Thickness of the paper ring sampled around each line, in pixels. */
         val ringThickness: Int = 5,
+        /**
+         * Leaves side-by-side Japanese columns whole. Stacked-bubble splitting only makes sense
+         * for horizontal manhwa lettering, so manga mode keeps it off for tategaki.
+         */
+        val verticalColumns: Boolean = true,
     )
 
     fun split(
@@ -51,6 +56,10 @@ object RegionSplitter {
     ): List<TextRegion> = regions.flatMap { splitRegion(image, it, options) }
 
     private fun splitRegion(image: ArgbImage, region: TextRegion, options: Options): List<TextRegion> {
+        // Tategaki columns are side by side, not stacked. Sorting them by top and cutting at the
+        // first wide gap would slice one column off a Japanese bubble, so vertical text is left
+        // whole for the layout pass.
+        if (options.verticalColumns && RegionGrouper.isVerticalText(region)) return listOf(region)
         val lines = region.lines.sortedBy { it.box.top }
         if (lines.size < 2) return listOf(region)
         if (!linesFitRegion(region, lines)) return listOf(region)

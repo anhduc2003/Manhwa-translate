@@ -2,6 +2,36 @@ package com.manhwatranslate.core.model
 
 import kotlinx.serialization.Serializable
 
+/**
+ * The kind of comic the page comes from. Manhwa/webtoon is read top to bottom in wide panels;
+ * manga is read right to left and Japanese lettering is often set in vertical columns. The mode
+ * is persisted with the other settings so a reader can switch between the two without losing the
+ * language they picked for either.
+ */
+@Serializable
+enum class ComicMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+    val defaultSourceLanguage: SourceLanguage,
+) {
+    MANHWA(
+        "Manhwa / Webtoon",
+        "Manhwa",
+        "Truyện Hàn/Trung, khung ngang, đọc trên xuống. Ưu tiên nhận diện chữ Latinh/Hàn.",
+        SourceLanguage.AUTO,
+    ),
+    MANGA(
+        "Manga / Truyện Nhật",
+        "Manga",
+        "Truyện Nhật, đọc phải sang trái, thoại thường xếp cột dọc. Ưu tiên nhận diện tiếng Nhật.",
+        SourceLanguage.JAPANESE,
+    ),
+    ;
+
+    val isManga: Boolean get() = this == MANGA
+}
+
 /** Writing system the detector should look for on the page. */
 @Serializable
 enum class SourceScript(val bcp47: String, val label: String, val shortLabel: String) {
@@ -383,6 +413,7 @@ enum class ComicTranslationStyle(
 data class TranslationTuning(
     val speedPreset: TranslationSpeedPreset = TranslationSpeedPreset.BALANCED,
     val comicStyle: ComicTranslationStyle = ComicTranslationStyle.NATURAL_CASUAL,
+    val comicMode: ComicMode = ComicMode.MANHWA,
     val uncensored: Boolean = false,
     val customPrompt: String = "",
     val glossaryRules: String = "",

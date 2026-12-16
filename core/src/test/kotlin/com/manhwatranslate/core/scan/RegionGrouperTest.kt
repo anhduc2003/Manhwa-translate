@@ -146,7 +146,20 @@ class RegionGrouperTest {
         assertEquals("BAM", grouped.first { it.box.height >= 60 }.text)
     }
 
-@Test
+    @Test
+    fun `manhwa mode keeps side by side columns apart`() {
+        val image = whitePage()
+        val left = block(RectI(240, 120, 270, 300), "い")
+        val right = block(RectI(284, 120, 314, 300), "あ")
+        val grouped = RegionGrouper.group(
+            image,
+            listOf(left, right),
+            RegionGrouper.Options(verticalColumns = false),
+        )
+        assertEquals(2, grouped.size)
+    }
+
+    @Test
     fun `japanese columns are joined from right to left`() {
         val image = whitePage()
         val left = block(RectI(240, 120, 270, 300), "い")

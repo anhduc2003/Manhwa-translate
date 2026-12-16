@@ -187,7 +187,22 @@ class RegionSplitterTest {
         assertEquals(2, split.size, "dark UI frames should split at the glowing divider")
     }
 
-@Test
+    /**
+     * Japanese columns sit side by side, so their boxes share a top and a bottom. The stacked
+     * bubble splitter would see a meaningless negative gap and could still cut on paper colour,
+     * leaving one column of the sentence translated on its own.
+     */
+    @Test
+    fun `parallel Japanese columns stay in one region`() {
+        val columns = region(
+            line(300, 140, 326, 420, "なにか"),
+            line(270, 138, 296, 424, "あったの"),
+            line(240, 142, 266, 418, "アンタ"),
+        )
+        assertEquals(1, RegionSplitter.split(page(), listOf(columns)).size)
+    }
+
+    @Test
     fun `a split turned region gets its own upright size, not the merged one`() {
         val turned = region(
             line(96, 120, 404, 160, "MOT"),

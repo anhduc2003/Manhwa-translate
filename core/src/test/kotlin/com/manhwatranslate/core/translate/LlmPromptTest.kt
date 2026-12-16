@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.translate
 
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
@@ -20,6 +21,22 @@ class LlmPromptTest {
         assertTrue(prompt.contains("em – anh"))
         assertTrue(prompt.contains("Chỉ dùng tao – mày"))
         assertTrue(prompt.contains("TỰ KIỂM TRA"))
+    }
+
+    @Test
+    fun `the prompt names the medium so manga and manhwa keep their own voice`() {
+        val manga = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(comicMode = ComicMode.MANGA),
+        )
+        val manhwa = LlmPrompt.system(
+            TranslationLanguage.VIETNAMESE,
+            TranslationTuning(comicMode = ComicMode.MANHWA),
+        )
+        assertTrue(manga.contains("manga Nhật"))
+        assertTrue(manga.contains("cột dọc"))
+        assertTrue(manhwa.contains("manhwa/webtoon"))
+        assertFalse(manhwa.contains("manga Nhật"))
     }
 
     @Test

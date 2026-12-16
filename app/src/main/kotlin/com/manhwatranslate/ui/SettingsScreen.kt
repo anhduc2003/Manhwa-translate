@@ -114,6 +114,7 @@ import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.LetteringCoverage
 import com.manhwatranslate.core.layout.ManhwaFonts
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceLanguage
@@ -320,6 +321,15 @@ internal fun SettingsContent(
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                // 0. Chế độ truyện: đổi cách đọc và cách xử lý trang
+                item {
+                    ComicModeCard(
+                        palette = palette,
+                        selected = settings.comicMode,
+                        onSelect = { mode -> onUpdate { it.switchComicMode(mode) } },
+                    )
+                }
+
                 // 1. Cặp ngôn ngữ Bento đối xứng
                 item {
                     BentoLanguageSelector(
@@ -477,7 +487,7 @@ internal fun SettingsContent(
                     selected = settings.sourceLanguage,
                     onSelect = { language ->
                         // The script the OCR looks for follows the pick, so both stay in step.
-                        onUpdate { it.copy(sourceLanguage = language, sourceScript = language.script) }
+                        onUpdate { it.withSourceLanguage(language) }
                         activeSheet = null
                     },
                     onClose = { activeSheet = null },
@@ -633,6 +643,64 @@ private fun SettingsTopBar(
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
         )
+    }
+}
+
+@Composable
+private fun ComicModeCard(
+    palette: SettingsPalette,
+    selected: ComicMode,
+    onSelect: (ComicMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSectionLabel("Chế độ truyện", palette)
+        MinimalSettingsCard(palette) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Chọn cách ứng dụng đọc và dựng lại trang",
+                    color = palette.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    ComicMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = selected == mode,
+                            onClick = { onSelect(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, ComicMode.entries.size),
+                        ) {
+                            Text(mode.shortLabel, maxLines = 1)
+                        }
+                    }
+                }
+                Text(
+                    text = selected.description,
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                if (selected.isManga) {
+                    Text(
+                        text = "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái",
+                        color = palette.accentPink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                } else {
+                    Text(
+                        text = "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống",
+                        color = palette.accentPurple,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
     }
 }
 

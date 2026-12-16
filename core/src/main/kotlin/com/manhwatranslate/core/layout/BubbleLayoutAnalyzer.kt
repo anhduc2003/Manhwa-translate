@@ -469,9 +469,14 @@ object BubbleLayoutAnalyzer {
 
     /**
      * Groups regions into horizontal panel bands separated by flat gutters, then orders regions
-     * top-to-bottom and left-to-right within each panel.
+     * in the reading direction of the page: top-to-bottom and left-to-right for a webtoon, or
+     * top-to-bottom and right-to-left for manga.
      */
-    fun sortPanelReadingOrder(image: ArgbImage, regions: List<TextRegion>): List<TextRegion> {
+    fun sortPanelReadingOrder(
+        image: ArgbImage,
+        regions: List<TextRegion>,
+        rightToLeft: Boolean = false,
+    ): List<TextRegion> {
         if (regions.size <= 1) return regions
         val sortedByTop = regions.sortedBy { it.box.top }
         val panels = ArrayList<MutableList<TextRegion>>()
@@ -495,7 +500,14 @@ object BubbleLayoutAnalyzer {
         val ordered = ArrayList<TextRegion>(regions.size)
         for (panel in panels) {
             val sorted = panel.sortedWith(
-                compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left },
+                if (rightToLeft) {
+                    // Manga bubbles that share a row can differ by a few pixels in their top edge;
+                    // a wider row bucket keeps a right-hand bubble ahead of the left one while
+                    // still putting a genuinely lower row below.
+                    compareBy<TextRegion> { it.box.top / 48 }.thenByDescending { it.box.right }
+                } else {
+                    compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left }
+                },
             )
             ordered += sorted
         }

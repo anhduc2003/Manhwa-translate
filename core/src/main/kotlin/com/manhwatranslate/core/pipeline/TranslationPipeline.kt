@@ -29,6 +29,7 @@ import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
@@ -92,6 +93,8 @@ data class AreaReading(
 
 data class PipelineOptions(
     val script: SourceScript = SourceScript.AUTO,
+    /** Chooses the reading model: horizontal webtoon panels or Japanese right-to-left columns. */
+    val comicMode: ComicMode = ComicMode.MANHWA,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val eraseMode: EraseMode = EraseMode.AUTO,
     val render: RenderStyle = RenderStyle(),
@@ -1088,6 +1091,24 @@ class TranslationPipeline(
             if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted && options.rotationAngles.isNotEmpty()) {
                 mapped += readTilted(tile, options, pageOffsetY)
             }
+            // Japanese manga is set in columns that some ML Kit builds only read after the page is
+            // turned a quarter turn. Try that pass when the page is known Japanese, and once on an
+            // AUTO page whose upright pass found nothing, so the first bubble can lock the script.
+            val vertical = when {
+                !mayBeSlanted || !options.comicMode.isManga -> emptyList()
+                !options.script.isAuto && options.script == SourceScript.JAPANESE &&
+                    found.size < TILTED_PASS_MIN_LEVEL_BOXES ->
+                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                options.script.isAuto && pageScript == null && found.isEmpty() ->
+                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                pageScript == SourceScript.JAPANESE && found.size < TILTED_PASS_MIN_LEVEL_BOXES ->
+                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                else -> emptyList()
+            }
+            if (vertical.isNotEmpty()) {
+                lockPageScript(options, vertical)
+                mapped += vertical
+            }
             return mapped
         }
 
@@ -1128,10 +1149,11 @@ class TranslationPipeline(
         tile: ImageTile,
         options: PipelineOptions,
         pageOffsetY: Int,
+        angles: List<Float> = options.rotationAngles,
     ): List<TextRegion> {
-        if (options.rotationAngles.isEmpty()) return emptyList()
+        if (angles.isEmpty()) return emptyList()
         val found = ArrayList<TextRegion>()
-        for (angle in options.rotationAngles) {
+        for (angle in angles) {
             val rotation = ImageRotation.of(tile.image, angle)
             // The recognizer adds a tile's own offset to every box it returns, and a turned copy
             // is not laid out at the tile's offset. Handing it a tile anchored at zero keeps that
@@ -1157,7 +1179,9 @@ class TranslationPipeline(
                     lines = lines,
                     // The turn that levelled the line is the clockwise angle it was drawn at, so
                     // rotating by the same angle aligns the translation with the original baseline.
-                    rotationDegrees = angle,
+                    // A quarter turn is a reading aid for tategaki, not the text's baseline: the
+                    // columns are upright on the page and the horizontal translation must be too.
+                    rotationDegrees = if (kotlin.math.abs(angle) >= 80f) 0f else angle,
                     uprightWidthPx = region.box.width,
                     uprightHeightPx = region.box.height,
                 )
@@ -1295,12 +1319,26 @@ class TranslationPipeline(
             refined
         }
         val reread = rereadLowConfidence(page, withMissed, options)
-        val split = RegionSplitter.split(page, RegionGrouper.group(page, reread, grouperOptions), splitterOptions)
+        val manga = options.comicMode.isManga
+        val joined = RegionGrouper.group(
+            page,
+            reread,
+            grouperOptions.copy(verticalColumns = manga),
+        )
+        val split = RegionSplitter.split(
+            page,
+            joined,
+            splitterOptions.copy(verticalColumns = manga),
+        )
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
             }
-        val grouped = BubbleLayoutAnalyzer.sortPanelReadingOrder(page, split)
+        val grouped = BubbleLayoutAnalyzer.sortPanelReadingOrder(
+            page,
+            split,
+            rightToLeft = manga,
+        )
         onProgress(
             PipelineProgress.of(
                 PipelineStage.DETECTING,
@@ -1415,6 +1453,8 @@ class TranslationPipeline(
      * still lands on a sample, so a tile with lettering on it is never mistaken for flat.
      */
     private companion object {
+        /** Quarter turn used to read vertical Japanese columns as horizontal lines. */
+        private const val VERTICAL_SCAN_ANGLE = 90f
         /** Luminance spread under which a tile holds one flat colour rather than artwork. */
         const val FLAT_SHADE_SPAN = 20
 
