@@ -191,6 +191,9 @@ class WebImageBridge(
     /** Pages already translated for the current chapter, by source URL, ready to be served again. */
     private val storedPages = ConcurrentHashMap<String, WebChapterPage>()
 
+    private val coverRequests = ConcurrentHashMap.newKeySet<String>()
+
+    private val coverFetcher = WebCoverFetcher(chapterStore)
     private val session = WebChapterSession()
     private val diagnostics = WebDiagnostics()
     private val rateLimitUntil = AtomicLong(0)
@@ -221,6 +224,7 @@ class WebImageBridge(
                         storedPages[page.src] = page
                         storedPages[sourceKey(page.src)] = page
                     }
+                scheduleCover(chapter)
             }
         }
     }
@@ -1209,6 +1213,22 @@ class WebImageBridge(
     suspend fun fetchChapterImages(chapterUrl: String): List<String> {
         val html = fetchHtml(chapterUrl) ?: return emptyList()
         return WebChapterIndex.imageUrls(html, chapterUrl)
+    }
+
+    /**
+     * Caches the series cover for the history in the background. The series page has the true
+     * portrait cover; the chapter page is the fallback when that page does not load.
+     */
+    private fun scheduleCover(chapter: String) {
+        if (chapter.isBlank() || !coverRequests.add(chapter)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val saved = coverFetcher.fetch(chapter)
+                diagnostics.event("cover", if (saved) "đã có bìa chương" else "không lấy được bìa chương")
+            } finally {
+                coverRequests.remove(chapter)
+            }
+        }
     }
 
     private suspend fun fetchHtml(url: String): String? = withContext(Dispatchers.IO) {

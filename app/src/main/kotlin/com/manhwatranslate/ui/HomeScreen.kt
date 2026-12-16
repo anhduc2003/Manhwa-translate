@@ -99,6 +99,7 @@ import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.data.WebChapterRecord
+import com.manhwatranslate.data.coverFile
 import com.manhwatranslate.ui.components.AccentPill
 import com.manhwatranslate.ui.components.AppLogo
 import com.manhwatranslate.ui.components.CustomManhwaHeroCard
@@ -210,6 +211,8 @@ private fun WebChapterHistoryRow(
     modifier: Modifier = Modifier,
 ) {
     val accents = LocalAccents.current
+    val context = LocalContext.current
+    val cover = remember(record.key, record.cover) { record.coverFile(context) }
     Surface(
         onClick = onOpen,
         modifier = modifier.fillMaxWidth(),
@@ -221,7 +224,26 @@ private fun WebChapterHistoryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            IconTile(icon = Icons.Outlined.Layers, tint = accents.accentStart)
+            if (cover != null) {
+                Surface(
+                    modifier = Modifier.size(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.linearGradient(listOf(accents.glowStart, accents.glowEnd)),
+                    ),
+                ) {
+                    AsyncImage(
+                        model = cover,
+                        contentDescription = record.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                IconTile(icon = Icons.Outlined.Layers, tint = accents.accentStart)
+            }
             Column(Modifier.weight(1f)) {
                 Text(
                     text = record.displayName,
