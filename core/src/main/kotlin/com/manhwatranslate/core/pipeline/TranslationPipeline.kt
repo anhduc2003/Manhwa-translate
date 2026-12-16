@@ -156,12 +156,27 @@ private const val UNERASED_RESIDUAL_LIMIT = 0.30f
  */
 private const val MAX_MASK_REACH_BOXES = 1.2f
 
+/** Mask reach past its box above which its colour fit is treated as a background reading. */
+private const val FALLBACK_REACH_LIMIT = 0.45f
+
+/** Line ink still present after the first fill that makes a line-local mask worth trying. */
+private const val CONTRAST_FALLBACK_LEFTOVER = 0.50f
+
 /**
  * How much of the source lettering box a fitted container has to accept. A container that cannot
  * hold most of the box it was fitted around is not the bubble — a wall was missed, or ink that
  * should have been erased was read as one — and the box is used instead.
  */
 private const val MIN_CONTAINER_COVERAGE = 0.70f
+
+/**
+ * How much larger than the lettering's own box a detected bubble interior may be before it stops
+ * being that lettering's container. A phone screen row or a panel behind a caption can enclose the
+ * text and pass the outline test, but laying a short line out across the whole screen makes every
+ * message collide with the next one; the source box is the bound known to belong to this line.
+ */
+private const val MAX_CONTAINER_AREA_GROWTH = 4L
+private const val MAX_CONTAINER_DIMENSION_GROWTH = 2.6f
 private const val REREAD_MIN_PADDING = 8
 
 /**
@@ -890,7 +905,11 @@ class TranslationPipeline(
         // that survived the fill, or artwork beside the letters, was read as a wall, and drawing in
         // it squeezes the translation into a sliver of the space the lettering occupied.
         val container = measured?.takeIf {
-            it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE
+            it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE &&
+                it.bounds.width.toLong() * it.bounds.height <=
+                baseBox.width.toLong() * baseBox.height * MAX_CONTAINER_AREA_GROWTH &&
+                it.bounds.width <= baseBox.width * MAX_CONTAINER_DIMENSION_GROWTH &&
+                it.bounds.height <= baseBox.height * MAX_CONTAINER_DIMENSION_GROWTH
         } ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
@@ -1505,6 +1524,82 @@ class TranslationPipeline(
         return ClassifiedRegions(kept, skipped)
     }
 
+    private fun measuredRegion(
+        page: ArgbImage,
+        region: TextRegion,
+        mask: TextMask,
+        lettering: EstimatedLettering?,
+    ): TextRegion = region.copy(
+        lines = region.lines.map { line ->
+            line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
+        },
+        font = lettering?.font ?: region.font,
+        originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
+        originalTextColorArgb = mask.inkArgb,
+        strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
+        lettering = lettering?.style,
+        lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
+    )
+
+    private fun lineArea(region: TextRegion): Int {
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        return boxes.sumOf { it.width.coerceAtLeast(1) * it.height.coerceAtLeast(1) }
+    }
+
+    /**
+     * Share of the line's own high-contrast marks still standing in the filled page.
+     *
+     * The colour-specific residual check can only see the ink the mask measured. On tilted UI text
+     * that ink is often the panel rather than the white letters, so this pass decides light/dark
+     * from each line itself and asks whether the fill actually removed it. It is the signal that a
+     * second, line-local mask is needed.
+     */
+    private fun lineInkLeftover(
+        original: ArgbImage,
+        processed: ArgbImage,
+        region: TextRegion,
+        mask: TextMask,
+    ): Float {
+        val paper = mask.backgroundArgb
+        if (paper == 0) return 0f
+        val paperLum = Colors.luminance(paper)
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        var strong = 0
+        var remaining = 0
+        for (line in boxes) {
+            val rect = line.intersection(RectI(0, 0, original.width, original.height)) ?: continue
+            if (rect.width < 4 || rect.height < 4) continue
+            val lums = ArrayList<Float>(rect.width * rect.height)
+            for (y in rect.top until rect.bottom) {
+                for (x in rect.left until rect.right) lums += Colors.luminance(original.get(x, y))
+            }
+            if (lums.size < 16) continue
+            lums.sort()
+            val low = lums[(lums.size * 0.10f).toInt().coerceIn(0, lums.lastIndex)]
+            val high = lums[(lums.size * 0.90f).toInt().coerceIn(0, lums.lastIndex)]
+            val lightSpan = high - paperLum
+            val darkSpan = paperLum - low
+            val light = lightSpan >= darkSpan
+            val span = maxOf(lightSpan, darkSpan)
+            if (span < 22f) continue
+            val threshold = if (light) paperLum + maxOf(14f, lightSpan * 0.40f) else paperLum - maxOf(14f, darkSpan * 0.40f)
+            for (y in rect.top until rect.bottom) {
+                for (x in rect.left until rect.right) {
+                    val before = original.get(x, y)
+                    val beforeLum = Colors.luminance(before)
+                    val onInk = if (light) beforeLum >= threshold else beforeLum <= threshold
+                    if (!onInk || Colors.distance(before, paper) < 26f) continue
+                    strong++
+                    val after = processed.get(x, y)
+                    val afterLum = Colors.luminance(after)
+                    val afterOnInk = if (light) afterLum >= threshold else afterLum <= threshold
+                    if (afterOnInk && Colors.distance(after, before) < 72f) remaining++
+                }
+            }
+        }
+        return if (strong < 8) 0f else remaining.toFloat() / strong
+    }
+
     private fun prepare(
         page: ArgbImage,
         kept: List<TextRegion>,
@@ -1521,7 +1616,7 @@ class TranslationPipeline(
         val unerased = ArrayList<TextRegion>()
         val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
-            val mask = maskBuilder.build(page, region)
+            var mask = maskBuilder.build(page, region)
             if (mask == null) {
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
@@ -1529,8 +1624,69 @@ class TranslationPipeline(
                 unerased += region
                 continue
             }
-            if (mask.pagePixelsInMask > 0) pagePixels[region.id] = mask.pagePixelsInMask
-            val maskQuality = EraseQualityInspector.inspect(mask, region)
+            var styleMask = mask
+            var eraseMask = mask
+            var lettering = estimateLettering(page, region, styleMask, options)
+            var updated = measuredRegion(page, region, styleMask, lettering)
+            var usedContrastFallback = false
+            var erased = maskRect(eraseMask)
+            eraser.erase(working, eraseMask)
+
+            // A tilted UI panel or painted caption can make the normal colour fit mark a broad
+            // background band and still leave half the words behind. When the mask reaches past its
+            // own box, or the fill leaves lettering in the line itself, a line-local contrast mask
+            // is the second opinion: it reads light/dark per line and keeps only glyph-shaped marks.
+            val leftover = lineInkLeftover(page, working, region, mask)
+            val reachBefore = maskReachOutsideBox(mask, region.box)
+            if ((reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
+                leftover > CONTRAST_FALLBACK_LEFTOVER
+            ) {
+                val fallback = maskBuilder.buildLineContrastFallback(page, region)
+                if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
+                    restore(working, page, erased.union(maskRect(fallback)))
+                    styleMask = fallback
+                    eraseMask = fallbackFillMask(region, fallback, page)
+                    lettering = estimateLettering(page, region, styleMask, options)
+                        ?.let { trustedFallbackLettering(it, styleMask) }
+                    updated = measuredRegion(page, region, styleMask, lettering)
+                    erased = maskRect(eraseMask)
+                    usedContrastFallback = true
+                    val fillEraser = if (backgroundFiller != null) {
+                        TextEraser(
+                            EraseOptions(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
+                            filler = backgroundFiller,
+                        )
+                    } else {
+                        eraser
+                    }
+                    fillEraser.erase(working, eraseMask)
+                }
+            }
+            if (residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
+                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
+                if (retry != null) {
+                    eraser.erase(working, retry)
+                    erased = erased.union(maskRect(retry))
+                }
+            }
+            val reach = maskReachOutsideBox(eraseMask, region.box)
+            if (reach > MAX_MASK_REACH_BOXES && !usedContrastFallback) {
+                // What was read as lettering spreads far past its own box, so it is the background
+                // rather than text: the page keeps the drawing and the region is reported, instead
+                // of one colour being laid over structure the artist put there.
+                unerased += region
+                restore(working, page, erased)
+                continue
+            }
+            if (residualInkRatio(working, eraseMask) > UNERASED_RESIDUAL_LIMIT) {
+                // The fill could not lift the lettering, so the page is put back exactly as the
+                // artist drew it and the region is reported instead of being written over.
+                unerased += region
+                restore(working, page, erased)
+                continue
+            }
+            if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
+            val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
             if (maskQuality.hasWarnings) {
                 val details = maskQuality.warnings.joinToString(", ")
                 val coveragePct = (maskQuality.coverage * 100f).toInt()
@@ -1539,45 +1695,7 @@ class TranslationPipeline(
                 warnings += "Kiểm tra mask vùng ${region.id}: $details " +
                     "(phủ ${coveragePct}%, ngoài khung ${outsidePct}%, sát mép ${edgePct}%)"
             }
-            val lettering = estimateLettering(page, region, mask, options)
-            val updated = region.copy(
-                lines = region.lines.map { line ->
-                    line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
-                },
-                font = lettering?.font ?: region.font,
-                originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
-                originalTextColorArgb = mask.inkArgb,
-                strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
-                lettering = lettering?.style,
-                lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
-            )
-            eraser.erase(working, mask)
-            var erased = maskRect(mask)
-            if (residualInkRatio(working, mask) > RETRY_RESIDUAL_LIMIT) {
-                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
-                if (retry != null) {
-                    eraser.erase(working, retry)
-                    erased = erased.union(maskRect(retry))
-                }
-            }
-            val reach = maskReachOutsideBox(mask, region.box)
-            if (System.getProperty("mask.prof") != null) println("REACH box=${region.box} outside=$reach")
-            if (reach > MAX_MASK_REACH_BOXES) {
-                // What was read as lettering spreads far past its own box, so it is the background
-                // rather than text: the page keeps the drawing and the region is reported, instead
-                // of one colour being laid over structure the artist put there.
-                unerased += region
-                restore(working, page, erased)
-                continue
-            }
-            if (residualInkRatio(working, mask) > UNERASED_RESIDUAL_LIMIT) {
-                // The fill could not lift the lettering, so the page is put back exactly as the
-                // artist drew it and the region is reported instead of being written over.
-                unerased += region
-                restore(working, page, erased)
-                continue
-            }
-            val imageQuality = ImageQualityInspector.inspect(page, working, mask)
+            val imageQuality = ImageQualityInspector.inspect(page, working, eraseMask)
             if (imageQuality.hasWarnings) {
                 warnings += "Chất lượng xoá vùng ${region.id}: ${imageQuality.warnings.joinToString(", ")} " +
                     "(mực còn nghi ngờ ${(imageQuality.residualInkShare * 100f).toInt()}%, " +
@@ -1596,6 +1714,83 @@ class TranslationPipeline(
     }
 
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
+
+    /**
+     * A fallback fill is allowed to take the whole detected line, not just the contrast core.
+     *
+     * On a tilted UI row the contrast pass can see most of a word and still miss the letters
+     * merged into the row's bright edge. Leaving those behind is the ghost the reader sees under
+     * the translation. The style is still measured from the precise mask; only the fill uses this
+     * wider one, so colours and faces are not read from the panel behind the words.
+     */
+    private fun fallbackFillMask(region: TextRegion, mask: TextMask, page: ArgbImage): TextMask {
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+            .mapNotNull { it.expanded(3).clamped(page.width, page.height) }
+        if (boxes.isEmpty()) return mask
+        val union = boxes.drop(1).fold(boxes.first()) { acc, rect -> acc.union(rect) }
+        val left = minOf(mask.left, union.left)
+        val top = minOf(mask.top, union.top)
+        val right = maxOf(mask.right, union.right)
+        val bottom = maxOf(mask.bottom, union.bottom)
+        val width = right - left
+        val height = bottom - top
+        if (width <= 0 || height <= 0) return mask
+        val data = ByteArray(width * height)
+        for (y in 0 until mask.height) {
+            val sourceRow = y * mask.width
+            val targetRow = (mask.top + y - top) * width + (mask.left - left)
+            java.lang.System.arraycopy(mask.data, sourceRow, data, targetRow, mask.width)
+        }
+        if (region.rotationDegrees != 0f && region.uprightWidthPx > 0 && region.uprightHeightPx > 0) {
+            // A turned line's axis-aligned box clips its ends: the right side of a phone message
+            // sits above the left side by twenty pixels or more, outside the box the OCR reported.
+            // Fill the oriented rectangle the line actually occupies instead.
+            val radians = Math.toRadians(region.rotationDegrees.toDouble())
+            val cos = kotlin.math.cos(radians)
+            val sin = kotlin.math.sin(radians)
+            val halfW = region.uprightWidthPx / 2.0 + 3
+            val halfH = region.uprightHeightPx / 2.0 + 3
+            val centerX = region.box.centerX.toDouble()
+            val centerY = region.box.centerY.toDouble()
+            for (y in top until bottom) {
+                val py = y - centerY
+                val row = (y - top) * width - left
+                for (x in left until right) {
+                    val px = x - centerX
+                    val localX = cos * px + sin * py
+                    val localY = -sin * px + cos * py
+                    if (kotlin.math.abs(localX) <= halfW && kotlin.math.abs(localY) <= halfH) {
+                        data[row + x] = 1
+                    }
+                }
+            }
+        } else {
+            for (box in boxes) {
+                for (y in box.top until box.bottom) {
+                    val row = (y - top) * width + (box.left - left)
+                    java.util.Arrays.fill(data, row, row + box.width, 1)
+                }
+            }
+        }
+        return TextMask(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            data = data,
+            backgroundArgb = mask.backgroundArgb,
+            backgroundContrast = mask.backgroundContrast,
+            inkArgb = mask.inkArgb,
+            surface = mask.surface,
+            metrics = mask.metrics,
+            secondaryInkArgb = mask.secondaryInkArgb,
+            surfaceError = mask.surfaceError,
+            roiMask = null,
+            inkColours = mask.inkColours,
+            pagePixelsInMask = mask.pagePixelsInMask,
+            lineBoxes = mask.lineBoxes,
+        )
+    }
 
     /**
      * Share of the mask that lies outside the box the lettering was reported in.
@@ -1749,6 +1944,30 @@ class TranslationPipeline(
             strokeWidthFactor = stroke,
             style = style,
             lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
+        )
+    }
+
+    /**
+     * The fallback mask measured the actual strokes, so its ink is the one to draw. Style
+     * estimates made over a panel that happened to be inside the old box can read the panel's tint,
+     * gradient or shadow; keeping them is what turned white chat text orange.
+     */
+    private fun trustedFallbackLettering(
+        lettering: EstimatedLettering,
+        mask: TextMask,
+    ): EstimatedLettering {
+        val ink = mask.inkArgb.takeIf { it != 0 } ?: lettering.style.ink
+        val paper = mask.backgroundArgb
+        val contrast = if (ink != 0 && paper != 0) Colors.contrastRatio(ink, paper) else 0f
+        if (ink == 0 || contrast < 1.35f) return lettering
+        val style = lettering.style.copy(
+            ink = ink,
+            gradient = null,
+            shadow = null,
+        )
+        return lettering.copy(
+            style = style,
+            strokeWidthFactor = lettering.strokeWidthFactor.coerceIn(0f, 0.12f),
         )
     }
 

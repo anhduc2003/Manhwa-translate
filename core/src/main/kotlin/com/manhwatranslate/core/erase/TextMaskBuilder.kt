@@ -298,6 +298,300 @@ class TextMaskBuilder(
     }
 
     /**
+     * A line-local mask for lettering whose colour does not fit the page's usual paper model.
+     *
+     * A tilted UI row, glass panel or painted caption can defeat the paper/surface fit: the
+     * dominant off-paper colour is the panel itself, so the normal segmenter either misses the
+     * letters or merges them with a whole strip of background. This pass reads each line on its
+     * own, decides whether its letters are lighter or darker than the local paper, and keeps only
+     * compact components inside the line. It is deliberately conservative about shape, but not
+     * about colour, which is what makes it a useful second opinion beside [build].
+     */
+    fun buildLineContrastFallback(image: ArgbImage, region: TextRegion): TextMask? {
+        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val union = lines.drop(1).fold(lines.first()) { acc, rect -> acc.union(rect) }
+        val bounds = union.expanded(8).clamped(image.width, image.height) ?: return null
+        val crop = image.crop(bounds)
+        val width = crop.width
+        val height = crop.height
+        val pixels = crop.pixels
+        val lineRects = lines.mapNotNull { line ->
+            line.expanded(2).intersection(bounds)?.translated(-bounds.left, -bounds.top)
+        }
+        if (lineRects.isEmpty()) return null
+        val paper = contrastPaper(pixels, width, height, lineRects) ?: return null
+        val lineHeight = medianLineHeight(region).coerceAtLeast(4)
+        // Lettering on a UI panel sits on broad bands that are often lighter or darker than the
+        // panel as a whole. Comparing a line against one paper colour therefore reads the band,
+        // not the words. Compare every pixel with its own local ground instead: a glyph is a thin
+        // mark standing off its neighbourhood, while a row, a highlight or a gradient is not.
+        val radius = (lineHeight / 4).coerceIn(5, 12)
+        val stride = width + 1
+        val integral = LongArray(stride * (height + 1))
+        for (y in 0 until height) {
+            var rowSum = 0L
+            val row = y * width
+            for (x in 0 until width) {
+                rowSum += Colors.luminance(pixels[row + x]).toLong()
+                integral[(y + 1) * stride + x + 1] = rowSum + integral[y * stride + x + 1]
+            }
+        }
+        fun localMean(x: Int, y: Int): Float {
+            val left = (x - radius).coerceAtLeast(0)
+            val top = (y - radius).coerceAtLeast(0)
+            val right = (x + radius + 1).coerceAtMost(width)
+            val bottom = (y + radius + 1).coerceAtMost(height)
+            val sum = integral[bottom * stride + right] - integral[top * stride + right] -
+                integral[bottom * stride + left] + integral[top * stride + left]
+            return sum.toFloat() / ((right - left) * (bottom - top)).coerceAtLeast(1)
+        }
+        val selected = ByteArray(width * height)
+        var any = false
+        for (rect in lineRects) {
+            val localWidth = rect.width
+            val localHeight = rect.height
+            if (localWidth < 4 || localHeight < 4) continue
+            val deltas = FloatArray(localWidth * localHeight)
+            var at = 0
+            for (y in rect.top until rect.bottom) {
+                val row = y * width
+                for (x in rect.left until rect.right) {
+                    deltas[at++] = Colors.luminance(pixels[row + x]) - localMean(x, y)
+                }
+            }
+            val sorted = deltas.copyOf()
+            sorted.sort()
+            val low = sorted[(sorted.size * 0.10f).toInt().coerceIn(0, sorted.lastIndex)]
+            val high = sorted[(sorted.size * 0.90f).toInt().coerceIn(0, sorted.lastIndex)]
+            val span = maxOf(high, -low)
+            if (span < 12f) continue
+            val threshold = maxOf(9f, span * 0.35f)
+            // Read both polarities and let shape decide. A white message on a dark band and a dark
+            // caption on a light one are the same problem; the broad band produces one huge
+            // component on the wrong side, while lettering produces many compact ones on the right.
+            val light = BooleanArray(localWidth * localHeight)
+            val dark = BooleanArray(localWidth * localHeight)
+            val paperLum = Colors.luminance(paper)
+            for (y in rect.top until rect.bottom) {
+                val row = y * width
+                val localRow = (y - rect.top) * localWidth
+                for (x in rect.left until rect.right) {
+                    val pixel = pixels[row + x]
+                    val lum = Colors.luminance(pixel)
+                    val delta = lum - localMean(x, y)
+                    // Neutral ink is the common case on UI panels: the words are white or black,
+                    // while the row behind them is tinted. The chroma test separates the two even
+                    // when the row itself is nearly as bright as the words.
+                    val neutral = Colors.chroma(pixel) <= 28f
+                    val neutralLight = neutral && lum >= maxOf(190f, paperLum + 35f)
+                    val neutralDark = neutral && lum <= minOf(85f, paperLum - 35f)
+                    if (delta >= threshold || neutralLight) light[localRow + (x - rect.left)] = true
+                    if (delta <= -threshold || neutralDark) dark[localRow + (x - rect.left)] = true
+                }
+            }
+            val lightAccepted = contrastComponents(light, localWidth, localHeight, lineHeight)
+            val darkAccepted = contrastComponents(dark, localWidth, localHeight, lineHeight)
+            val lightScore = contrastScore(lightAccepted, localWidth, localHeight)
+            val darkScore = contrastScore(darkAccepted, localWidth, localHeight)
+            val accepted = if (lightScore >= darkScore) lightAccepted else darkAccepted
+            if (accepted.none { it }) continue
+            for (y in 0 until localHeight) {
+                for (x in 0 until localWidth) {
+                    if (!accepted[y * localWidth + x]) continue
+                    selected[(rect.top + y) * width + rect.left + x] = 1
+                    any = true
+                }
+            }
+        }
+        if (!any) return null
+        var inkR = 0L
+        var inkG = 0L
+        var inkB = 0L
+        var inkCount = 0
+        for (index in selected.indices) {
+            if (selected[index].toInt() == 0) continue
+            val pixel = pixels[index]
+            inkR += Colors.red(pixel)
+            inkG += Colors.green(pixel)
+            inkB += Colors.blue(pixel)
+            inkCount++
+        }
+        if (inkCount == 0) return null
+        val ink = Colors.opaque((inkR / inkCount).toInt(), (inkG / inkCount).toInt(), (inkB / inkCount).toInt())
+        val roi = ByteArray(width * height)
+        for (rect in lineRects) {
+            for (y in rect.top until rect.bottom) {
+                val row = y * width
+                for (x in rect.left until rect.right) roi[row + x] = 1
+            }
+        }
+        val core = selected.copyOf()
+        Morphology.close(selected, width, height, 1)
+        Morphology.dilateOctagonal(selected, width, height, 2)
+        val metrics = InkAnalyzer.analyze(core, width, height)
+        return TextMask(
+            left = bounds.left,
+            top = bounds.top,
+            width = width,
+            height = height,
+            data = selected,
+            backgroundArgb = paper,
+            backgroundContrast = 0f,
+            inkArgb = ink,
+            metrics = metrics,
+            surfaceError = 0f,
+            roiMask = roi,
+            inkColours = listOf(ink),
+            lineBoxes = region.lineBoxes.ifEmpty { listOf(region.box) },
+        )
+    }
+
+    private fun contrastPaper(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        lineRects: List<RectI>,
+    ): Int? {
+        val red = ArrayList<Int>()
+        val green = ArrayList<Int>()
+        val blue = ArrayList<Int>()
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                if (lineRects.any { it.contains(x, y) }) continue
+                val pixel = pixels[row + x]
+                red += Colors.red(pixel)
+                green += Colors.green(pixel)
+                blue += Colors.blue(pixel)
+            }
+        }
+        if (red.size < 24) return null
+        red.sort()
+        green.sort()
+        blue.sort()
+        val mid = red.size / 2
+        return Colors.opaque(red[mid], green[mid], blue[mid])
+    }
+
+    private fun contrastScore(accepted: BooleanArray, width: Int, height: Int): Int {
+        var components = 0
+        var pixels = 0
+        val seen = BooleanArray(accepted.size)
+        val queue = IntArray(accepted.size)
+        for (start in accepted.indices) {
+            if (!accepted[start] || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            components++
+            while (head < tail) {
+                val index = queue[head++]
+                pixels++
+                val x = index % width
+                val y = index / width
+                if (x > 0 && accepted[index - 1] && !seen[index - 1]) {
+                    seen[index - 1] = true; queue[tail++] = index - 1
+                }
+                if (x + 1 < width && accepted[index + 1] && !seen[index + 1]) {
+                    seen[index + 1] = true; queue[tail++] = index + 1
+                }
+                if (y > 0 && accepted[index - width] && !seen[index - width]) {
+                    seen[index - width] = true; queue[tail++] = index - width
+                }
+                if (y + 1 < height && accepted[index + width] && !seen[index + width]) {
+                    seen[index + width] = true; queue[tail++] = index + width
+                }
+            }
+        }
+        return components * 8 + minOf(pixels, 1500)
+    }
+
+    /**
+     * Keeps compact marks inside a line and drops the panel edge, a row rule or a highlight that
+     * runs the width of the line. A word or a stack of touching glyphs still fits these bounds;
+     * a UI divider does not.
+     */
+    private fun contrastComponents(
+        local: BooleanArray,
+        width: Int,
+        height: Int,
+        lineHeight: Int,
+    ): BooleanArray {
+        val labels = IntArray(local.size) { -1 }
+        val accepted = BooleanArray(local.size)
+        val queue = IntArray(local.size)
+        // A line box can cover several wrapped rows and be much taller than the glyphs in it, so
+        // the cap follows a plausible glyph height rather than the whole box. A UI row, a panel
+        // edge or a bright band is much wider or taller than any one letter.
+        val glyphHeight = minOf(lineHeight, 48)
+        val maxWidth = maxOf(10, (glyphHeight * 2.8f).toInt())
+        val maxHeight = maxOf(8, (glyphHeight * 1.7f).toInt())
+        val areaLimit = maxOf(16, (width.toLong() * height / 6).toInt())
+        for (start in local.indices) {
+            if (!local[start] || labels[start] >= 0) continue
+            val id = start
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            labels[start] = id
+            var area = 0
+            var left = width
+            var top = height
+            var right = -1
+            var bottom = -1
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                area++
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x > 0) {
+                    val next = index - 1
+                    if (local[next] && labels[next] < 0) {
+                        labels[next] = id
+                        queue[tail++] = next
+                    }
+                }
+                if (x + 1 < width) {
+                    val next = index + 1
+                    if (local[next] && labels[next] < 0) {
+                        labels[next] = id
+                        queue[tail++] = next
+                    }
+                }
+                if (y > 0) {
+                    val next = index - width
+                    if (local[next] && labels[next] < 0) {
+                        labels[next] = id
+                        queue[tail++] = next
+                    }
+                }
+                if (y + 1 < height) {
+                    val next = index + width
+                    if (local[next] && labels[next] < 0) {
+                        labels[next] = id
+                        queue[tail++] = next
+                    }
+                }
+            }
+            val boxWidth = right - left + 1
+            val boxHeight = bottom - top + 1
+            val divider = boxHeight <= maxOf(2, lineHeight / 2) && boxWidth >= width * 0.65f
+            val slab = boxHeight > lineHeight * 0.55f && boxWidth > width * 0.5f
+            val tooBig = area > areaLimit
+            val tooWide = boxWidth > maxWidth || boxHeight > maxHeight
+            if (area >= 3 && !divider && !slab && !tooBig && !tooWide) {
+                for (i in 0 until tail) accepted[queue[i]] = true
+            }
+        }
+        return accepted
+    }
+
+    /**
      * Takes page paper out of the mask, by asking where the page reaches.
      *
      * A colour test cannot do this. On a caption that is white on a dark panel, a box wide enough to

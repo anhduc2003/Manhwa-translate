@@ -79,6 +79,11 @@ object RegionSplitter {
                 box = box,
                 lines = group,
                 text = group.joinToString(" ") { it.text }.trim(),
+                // A split group is a new, smaller block. Keeping the merged region's upright size
+                // here leaves every piece laid out across the whole group, which is how a phone
+                // screen's four messages ended up in one another's rows.
+                uprightWidthPx = if (region.rotationDegrees != 0f) box.width else 0,
+                uprightHeightPx = if (region.rotationDegrees != 0f) box.height else 0,
             )
         }
     }

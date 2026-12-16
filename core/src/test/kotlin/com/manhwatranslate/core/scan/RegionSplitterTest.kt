@@ -17,13 +17,21 @@ class RegionSplitterTest {
     private fun line(left: Int, top: Int, right: Int, bottom: Int, text: String) =
         TextLine(RectI(left, top, right, bottom), text)
 
-    private fun region(vararg lines: TextLine): TextRegion {
+    private fun region(
+        vararg lines: TextLine,
+        rotationDegrees: Float = 0f,
+        uprightWidthPx: Int = 0,
+        uprightHeightPx: Int = 0,
+    ): TextRegion {
         val box = lines.map { it.box }.reduce { left, right -> left.union(right) }
         return TextRegion(
             id = 0,
             box = box,
             lines = lines.toList(),
             text = lines.joinToString(" ") { it.text },
+            rotationDegrees = rotationDegrees,
+            uprightWidthPx = uprightWidthPx,
+            uprightHeightPx = uprightHeightPx,
         )
     }
 
@@ -177,5 +185,22 @@ class RegionSplitterTest {
         )
         val split = RegionSplitter.split(image, listOf(stacked))
         assertEquals(2, split.size, "dark UI frames should split at the glowing divider")
+    }
+
+@Test
+    fun `a split turned region gets its own upright size, not the merged one`() {
+        val turned = region(
+            line(96, 120, 404, 160, "MOT"),
+            line(96, 340, 404, 380, "HAI"),
+            rotationDegrees = -10f,
+            uprightWidthPx = 900,
+            uprightHeightPx = 700,
+        )
+        val split = RegionSplitter.split(page(), listOf(turned))
+        assertEquals(2, split.size)
+        split.forEach {
+            assertEquals(it.box.width, it.uprightWidthPx)
+            assertEquals(it.box.height, it.uprightHeightPx)
+        }
     }
 }
