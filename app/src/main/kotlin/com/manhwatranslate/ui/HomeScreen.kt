@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.data.AppSettings
@@ -182,6 +183,7 @@ fun HomeScreen(
         },
         onOpenSettings = onOpenSettings,
         onOpenWebReader = onOpenWebReader,
+        onSelectComicMode = { mode -> viewModel.updateSettings { it.switchComicMode(mode) } },
         onOpenPage = onOpenPage,
         onOpenGroup = onOpenGroup,
         onDeletePage = { viewModel.deletePage(it) },
@@ -279,6 +281,7 @@ internal fun HomeContent(
     onCapture: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
+    onSelectComicMode: (ComicMode) -> Unit = {},
     onOpenPage: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onDeletePage: (String) -> Unit,
@@ -400,7 +403,11 @@ internal fun HomeContent(
                             }
 
                             item(key = "config") {
-                                ConfigRow(settings = state.settings, onOpenSettings = onOpenSettings)
+                                ConfigRow(
+                                    settings = state.settings,
+                                    onOpenSettings = onOpenSettings,
+                                    onSelectComicMode = onSelectComicMode,
+                                )
                             }
 
                             if (state.webHistory.isNotEmpty()) {
@@ -561,7 +568,11 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun ConfigRow(settings: AppSettings, onOpenSettings: () -> Unit) {
+private fun ConfigRow(
+    settings: AppSettings,
+    onOpenSettings: () -> Unit,
+    onSelectComicMode: (ComicMode) -> Unit,
+) {
     GroupCard(glowBorder = true) {
         Row(
             modifier = Modifier
@@ -611,6 +622,48 @@ private fun ConfigRow(settings: AppSettings, onOpenSettings: () -> Unit) {
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Chế độ",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ComicMode.entries.forEach { mode ->
+                val selected = settings.comicMode == mode
+                Surface(
+                    onClick = { onSelectComicMode(mode) },
+                    shape = RoundedCornerShape(50),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    border = if (selected) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f))
+                    } else {
+                        null
+                    },
+                ) {
+                    Text(
+                        text = mode.shortLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
     }
 }

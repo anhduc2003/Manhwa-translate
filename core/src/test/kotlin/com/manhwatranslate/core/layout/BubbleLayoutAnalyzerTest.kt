@@ -161,6 +161,19 @@ class BubbleLayoutAnalyzerTest {
     }
 
     @Test
+    fun `manga panels read right to left inside each band`() {
+        val page = ArgbImage.filled(400, 400, Colors.opaque(255, 255, 255))
+        val topLeft = TextRegion(0, RectI(30, 30, 140, 80), emptyList(), "TopLeft")
+        val topRight = TextRegion(1, RectI(220, 35, 350, 85), emptyList(), "TopRight")
+        val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(
+            page,
+            listOf(topLeft, topRight),
+            rightToLeft = true,
+        )
+        assertEquals(listOf("TopRight", "TopLeft"), ordered.map { it.text })
+    }
+
+    @Test
     fun `inferAlignment keeps curved oval speech bubbles centered even with right-leaning OCR lines`() {
         val region = TextRegion(
             id = 0,

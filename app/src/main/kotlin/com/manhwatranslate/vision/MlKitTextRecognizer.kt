@@ -3,6 +3,7 @@ package com.manhwatranslate.vision
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
@@ -19,6 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * ML Kit on-device OCR. One recognizer per writing system; in auto mode every model runs and
@@ -117,14 +124,27 @@ class MlKitTextRecognizer : TileRecognizer {
         val regions = ArrayList<TextRegion>()
         for ((index, block) in result.textBlocks.withIndex()) {
             if (block.text.isBlank()) continue
-            val lines = block.lines.mapNotNull { line ->
+            val lineShapes = block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
-                TextLine(box = RectI(box.left, box.top, box.right, box.bottom), text = line.text)
-            }.filter { it.text.isNotBlank() }
+                TextLine(box = RectI(box.left, box.top, box.right, box.bottom), text = line.text) to lineShape(line)
+            }.filter { it.first.text.isNotBlank() }
+            val lines = lineShapes.map { it.first }
             if (lines.isEmpty()) continue
             val box = block.boundingBox?.let {
                 RectI(it.left, it.top, it.right, it.bottom)
             } ?: lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }
+            // ML Kit reports the baseline angle of every line. Carrying it into the region is
+            // what lets a tilted phone screen or a slanted caption be erased along the actual
+            // glyphs instead of an axis-aligned box that clips their ends and catches the row
+            // behind them. A block whose lines disagree is left level; that is not one baseline.
+            val shapes = lineShapes.mapNotNull { it.second }
+            val angles = shapes.map { it.angle }.filter { abs(it) >= 1.5f && abs(it) <= 45f }
+            val rotation = if (shapes.size == lines.size && angles.size == lines.size) {
+                angles.sorted()[angles.size / 2]
+            } else {
+                0f
+            }
+            val upright = if (rotation != 0f) uprightGeometry(box, rotation, shapes) else null
             regions += TextRegion(
                 id = index,
                 box = box,
@@ -132,9 +152,65 @@ class MlKitTextRecognizer : TileRecognizer {
                 text = block.text,
                 script = script,
                 confidence = null,
+                rotationDegrees = rotation,
+                uprightWidthPx = upright?.first ?: 0,
+                uprightHeightPx = upright?.second ?: 0,
             )
         }
         return regions
+    }
+
+    private data class LineShape(
+        val angle: Float,
+        val width: Float,
+        val height: Float,
+        val centerX: Float,
+        val centerY: Float,
+    )
+
+    private fun lineShape(line: Text.Line): LineShape? {
+        val corners = line.cornerPoints ?: return null
+        if (corners.size != 4) return null
+        val fromCorners = Math.toDegrees(
+            atan2(
+                (corners[1].y - corners[0].y).toDouble(),
+                (corners[1].x - corners[0].x).toDouble(),
+            ),
+        ).toFloat()
+        val angle = line.angle.takeIf { abs(it) >= 1.5f && abs(it) <= 45f } ?: fromCorners
+        if (abs(angle) < 1.5f || abs(angle) > 45f) return null
+        val width = hypot((corners[1].x - corners[0].x).toDouble(), (corners[1].y - corners[0].y).toDouble()).toFloat()
+        val height = hypot((corners[2].x - corners[1].x).toDouble(), (corners[2].y - corners[1].y).toDouble()).toFloat()
+        if (width < 4f || height < 4f) return null
+        val centerX = corners.sumOf { it.x.toDouble() }.toFloat() / corners.size
+        val centerY = corners.sumOf { it.y.toDouble() }.toFloat() / corners.size
+        return LineShape(angle, width, height, centerX, centerY)
+    }
+
+    /** The upright size of a turned block, measured from its lines rather than its inflated box. */
+    private fun uprightGeometry(box: RectI, rotation: Float, shapes: List<LineShape>): Pair<Int, Int>? {
+        if (box.width <= 0 || box.height <= 0 || shapes.isEmpty()) return null
+        val radians = Math.toRadians(rotation.toDouble())
+        val cos = cos(radians).toFloat()
+        val sin = sin(radians).toFloat()
+        // Measure the block from its lines, not from the axis-aligned box. A rotated box is
+        // inflated by the tilt, and solving it as one solid rectangle turns a two-line message
+        // into a sliver. The perpendicular distance between line centres already contains the
+        // line heights, so the block height is the sum of those heights plus the real gaps.
+        val order = shapes.sortedBy { -sin * it.centerX + cos * it.centerY }
+        var height = order.sumOf { it.height.toDouble() }.toFloat()
+        for (index in 1 until order.size) {
+            val above = order[index - 1]
+            val below = order[index]
+            val aboveNormal = -sin * above.centerX + cos * above.centerY
+            val belowNormal = -sin * below.centerX + cos * below.centerY
+            val gap = (belowNormal - aboveNormal) - (above.height + below.height) / 2f
+            if (gap > 0f) height += gap
+        }
+        val width = (shapes.maxOfOrNull { it.width } ?: 0f)
+            .coerceAtLeast(1f)
+            .roundToInt()
+        return width.coerceAtLeast(1) to height.roundToInt().coerceAtLeast(1)
     }
 
     /** Keeps the most plausible reading for each bubble across the four OCR models. */

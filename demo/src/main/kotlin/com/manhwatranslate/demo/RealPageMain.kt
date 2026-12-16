@@ -237,6 +237,7 @@ private data class OcrBox(
     val y1: Int,
     val text: String,
     val score: Float = 0f,
+    val angle: Float = 0f,
 )
 
 @Serializable
@@ -559,12 +560,17 @@ private fun groupLines(boxes: List<OcrBox>, pageWidth: Int): List<TextRegion> {
             TextLine(RectI(box.x0, box.y0, box.x1, box.y1), box.text)
         }.sortedBy { it.box.top }
         val box = lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }.expanded(1)
+        val angles = group.map { it.angle }.filter { kotlin.math.abs(it) >= 1.5f }
+        val rotation = if (angles.size == group.size) angles.sorted()[angles.size / 2] else 0f
         TextRegion(
             id = index,
             box = box,
             lines = lines,
             text = lines.joinToString(" ") { it.text },
             script = SourceScript.LATIN,
+            rotationDegrees = rotation,
+            uprightWidthPx = if (rotation != 0f) box.width else 0,
+            uprightHeightPx = if (rotation != 0f) box.height else 0,
         )
     }.filter { it.letterCount > 0 }
 }

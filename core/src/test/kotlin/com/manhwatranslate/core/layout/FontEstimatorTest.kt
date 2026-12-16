@@ -127,4 +127,25 @@ class FontEstimatorTest {
         )
         assertTrue(result.estimatedTextSizePx in 25f..40f, "size ${result.estimatedTextSizePx}")
     }
+
+@Test
+    fun `a japanese column block is sized by its column width`() {
+        val columns = (0 until 5).map { index ->
+            TextLine(RectI(10 + index * 20, 10, 28 + index * 20, 310), "あ")
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(10, 10, 110, 310),
+            lines = columns,
+            text = "あああああ",
+        )
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.2f, strokeWidthPx = 2f, slant = 0f, inkCount = 300),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 6f,
+        )
+        assertTrue(result.estimatedTextSizePx < 25f, "column width, not a 300px bubble: ${result.estimatedTextSizePx}")
+    }
 }

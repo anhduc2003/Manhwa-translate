@@ -6,6 +6,7 @@ import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.model.AccelerationMode
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
@@ -21,12 +22,17 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class AppSettings(
+    /** Manhwa/webtoon or Japanese manga; persisted so the reader can switch at any time. */
+    val comicMode: ComicMode = ComicMode.MANHWA,
     val sourceScript: SourceScript = SourceScript.AUTO,
     /**
      * The language printed on the page. Auto reads it from the script and, for a Latin page, from
      * the words themselves — a Spanish or Indonesian manhwa used to be announced as English.
      */
     val sourceLanguage: SourceLanguage = SourceLanguage.AUTO,
+    /** The source each mode remembers, so switching does not throw away the other mode's pick. */
+    val manhwaSourceLanguage: SourceLanguage = ComicMode.MANHWA.defaultSourceLanguage,
+    val mangaSourceLanguage: SourceLanguage = ComicMode.MANGA.defaultSourceLanguage,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val provider: TranslationProviderType = TranslationProviderType.FREE_AUTO,
     val openAiBaseUrl: String = "https://api.openai.com/v1",
@@ -86,9 +92,39 @@ data class AppSettings(
     val aiAssistantHybridInstant: Boolean = true,
     val aiAssistantDeepThinking: Boolean = true,
 ) {
+    /**
+     * Switches the reading model and restores the source that mode last used. The two modes keep
+     * independent choices: a Spanish webtoon opened in Manhwa does not make a Japanese manga page
+     * be read as Spanish after switching, and switching back restores the Spanish pick.
+     */
+    fun switchComicMode(mode: ComicMode): AppSettings {
+        if (mode == comicMode) return this
+        val saved = when (comicMode) {
+            ComicMode.MANHWA -> copy(manhwaSourceLanguage = sourceLanguage)
+            ComicMode.MANGA -> copy(mangaSourceLanguage = sourceLanguage)
+        }
+        val source = when (mode) {
+            ComicMode.MANHWA -> saved.manhwaSourceLanguage
+            ComicMode.MANGA -> saved.mangaSourceLanguage
+        }
+        return saved.copy(
+            comicMode = mode,
+            sourceLanguage = source,
+            sourceScript = source.script,
+        )
+    }
+
+    fun withSourceLanguage(language: SourceLanguage): AppSettings = copy(
+        sourceLanguage = language,
+        sourceScript = language.script,
+        manhwaSourceLanguage = if (comicMode == ComicMode.MANHWA) language else manhwaSourceLanguage,
+        mangaSourceLanguage = if (comicMode == ComicMode.MANGA) language else mangaSourceLanguage,
+    )
+
     fun toTranslationTuning(): TranslationTuning = TranslationTuning(
         speedPreset = translationSpeed,
         comicStyle = comicStyle,
+        comicMode = comicMode,
         uncensored = uncensoredTranslation,
         customPrompt = customTranslationPrompt,
         glossaryRules = translationGlossary,
@@ -138,11 +174,15 @@ data class AppSettings(
 
     private fun pipelineOptions(): PipelineOptions = PipelineOptions(
         // Lettering drawn on a slant is invisible to a level OCR pass, so the app reads each
-        // tile again at two angles. Costs two extra passes per tile, which is why it is a
-        // setting the app opts into rather than something the core does by default.
-        rotationAngles = listOf(-20f, 20f),
+        // tile again at two angles. Manga panels are usually squarer, so their re-read spends
+        // less on tilt and the manga pipeline instead adds a quarter-turn pass for tategaki.
+        rotationAngles = if (comicMode.isManga) listOf(-10f, 10f) else listOf(-20f, 20f),
         detectMissedText = useTextDetector,
-        script = sourceScript,
+        script = when {
+            comicMode.isManga && sourceScript.isAuto -> SourceScript.JAPANESE
+            else -> sourceScript
+        },
+        comicMode = comicMode,
         target = target,
         eraseMode = eraseMode,
         render = toRenderStyle(),

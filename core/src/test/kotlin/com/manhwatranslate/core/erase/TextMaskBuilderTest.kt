@@ -625,4 +625,38 @@ class TextMaskBuilderTest {
 
         assertFalse(mask.at(150 - mask.left, 129 - mask.top), "artwork below the text must stay")
     }
+
+@Test
+    fun `a line contrast fallback finds white chat text on a tinted row`() {
+        val image = ArgbImage.filled(320, 110, Colors.opaque(62, 78, 76))
+        // A broad lighter row behind the words, the way a translucent phone row renders.
+        for (y in 30 until 90) {
+            for (x in 20 until 300) image.set(x, y, Colors.opaque(112, 122, 112))
+        }
+        val glyphs = ArrayList<RectI>()
+        for (index in 0 until 7) {
+            val left = 42 + index * 20
+            val glyph = RectI(left, 45, left + 9, 63)
+            glyphs += glyph
+            for (y in glyph.top until glyph.bottom) {
+                for (x in glyph.left until glyph.right) image.set(x, y, Colors.opaque(246, 246, 242))
+            }
+        }
+        val line = RectI(32, 36, 200, 74)
+        val region = TextRegion(
+            id = 0,
+            box = line,
+            lines = listOf(TextLine(line, "You stayed out again?")),
+            text = "You stayed out again?",
+        )
+
+        val mask = requireNotNull(builder.buildLineContrastFallback(image, region))
+
+        assertTrue(
+            glyphs.all { mask.at(it.centerX - mask.left, it.centerY - mask.top) },
+            "every white glyph on the panel has to be in the fallback mask",
+        )
+        assertTrue(Colors.luminance(mask.inkArgb) > 200f, "the fallback reads the words' white, not the row")
+        assertFalse(mask.at(24 - mask.left, 38 - mask.top), "the panel outside the line is not lettering")
+    }
 }

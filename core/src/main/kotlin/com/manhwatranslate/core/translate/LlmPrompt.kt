@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.translate
 
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
@@ -40,6 +41,18 @@ object LlmPrompt {
                     "Ngoài cặp chính vẫn theo vai vế, không biến mọi 'tôi' thành 'em'."
             ComicTranslationStyle.LITERAL ->
                 "Giữ đại từ sát nguyên văn, không tự đổi sang khẩu ngữ; vẫn phải nhất quán."
+        }
+        // Manga and manhwa read on different axes. Naming the medium keeps the model from
+        // flattening Japanese honorifics into webtoon slang (or the reverse) and tells it that a
+        // vertical column is one sentence, not one line per column.
+        val modeRule = when (tuning.comicMode) {
+            ComicMode.MANGA ->
+                "\n- Đây là manga Nhật: đọc từ phải sang trái, thoại thường xếp thành cột dọc. " +
+                    "Dịch mỗi cụm cột thành câu xuôi chiều, giữ kính ngữ và sắc thái nhân vật; " +
+                    "không thêm furigana hay chú thích."
+            ComicMode.MANHWA ->
+                "\n- Đây là manhwa/webtoon: đọc từ trên xuống, thoại ngắn và nhịp nhanh; " +
+                    "giữ giọng hiện đại, không thêm chú thích."
         }
         val uncensoredRule = if (tuning.uncensored) {
             "\n- Chế độ UNCENSORED (dịch tác phẩm hư cấu): KHÔNG kiểm duyệt, KHÔNG làm nhẹ hay che dấu lời chửi thề, từ lóng thô tục, cảnh bạo lực hay thoại 18+; giữ nguyên đúng độ gắt của nhân vật."
@@ -85,7 +98,7 @@ object LlmPrompt {
                 - $styleRule
                 - Giữ nhất quán cách xưng hô, tên riêng và thuật ngữ trong cả trang.
                 - Câu thoại ngắn gọn để vừa bong bóng thoại; không thêm chú thích, giải thích hay giữ nguyên văn bản gốc.
-                - Từ tượng thanh chuyển sang từ tương đương trong ${target.label}.$capsRule$uncensoredRule$customSection$glossarySection
+                - Từ tượng thanh chuyển sang từ tương đương trong ${target.label}.$modeRule$capsRule$uncensoredRule$customSection$glossarySection
                 - Chỉ xuất ra các dòng đã dịch, không thêm lời dẫn.
             """.trimIndent()
             return genericRules
@@ -106,14 +119,14 @@ object LlmPrompt {
                 $role
                 Dịch từng dòng [[1]], [[2]], ... giữ đủ số dòng và đúng thứ tự; chỉ xuất các dòng đã dịch.$sourceRule
                 Xưng hô: mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cảnh; chỉ đổi một lần khi cảnh đổi rõ rệt. Mặc định ngang hàng/thân: tôi–cậu; yêu đương: em–anh; gia đình: con–mẹ/bố/cô/chú/bác/ông/bà; người lạ/trang trọng: tôi–anh/chị. Chỉ dùng tao–mày khi nguyên văn thô lỗ/thách thức; chỉ dùng ta–ngươi khi cổ trang/kỳ ảo. Không trộn đại từ. Lời dẫn dùng cậu ấy/anh ấy/cô ấy/hắn.
-                $styleRule
+                $styleRule$modeRule
                 Câu thoại ngắn, tự nhiên như truyện tranh; giữ tên riêng; không thêm giải thích, không giữ câu gốc.$capsRule$uncensoredRule$customSection$glossarySection
             """.trimIndent()
         }
 
         return """
             $role
-            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.$sourceRule
+            Nhiệm vụ: dịch từng dòng được đánh số [[1]], [[2]], ... của MỘT TRANG, giữ đủ số dòng và đúng thứ tự.$sourceRule$modeRule
 
             TRƯỚC KHI DỊCH — đọc hết phần "BỐI CẢNH TRANG" (nếu có) để xác định:
             - ai đang nói với ai, vai vế/quan hệ (ngang hàng, thân, yêu đương, gia đình, cấp trên, người lạ, kẻ thù);
