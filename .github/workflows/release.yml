@@ -125,29 +125,9 @@ jobs:
             ./gradlew :app:assembleRelease --stacktrace
           }
 
-      # Some vivo/OriginOS installers read the v1 certificate and reject an APK whose JAR
-      # digests are SHA-256 with "gói có vẻ không hợp lệ / thiếu chứng chỉ nhà phát triển".
-      # Re-signing with --min-sdk-version 17 makes apksigner write SHA-1 JAR digests while
-      # keeping v2 and v3, and --v1-signer-name CERT keeps META-INF/CERT.SF and CERT.RSA
-      # named exactly like the Gradle output. The variant ships next to the normal APK.
-      - name: Build a SHA-1 v1 variant of every APK
-        run: |
-          APKSIGNER=$(ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          for APK in app/build/outputs/apk/release/*.apk; do
-            case "$APK" in *-sha1.apk) continue;; esac
-            OUT="${APK%.apk}-sha1.apk"
-            "$APKSIGNER" sign \
-              --ks .keystore/release.keystore \
-              --ks-pass pass:android --key-pass pass:android \
-              --ks-key-alias manhwa --v1-signer-name CERT \
-              --min-sdk-version 17 \
-              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-              --out "$OUT" "$APK"
-            unzip -p "$OUT" META-INF/CERT.SF | grep -q "SHA1-Digest-Manifest" \
-              || { echo "::error::$OUT does not carry SHA-1 v1 digests."; exit 1; }
-            echo "sha1 variant: $OUT"
-          done
-
+      # The SHA-1 v1 variant is gone on purpose: modern Android and MT Manager reject a SHA-1
+      # JAR signature as weak ("Verified failed"). Every APK now ships the normal AGP signature:
+      # v1 with SHA-256 digests, v2 and v3, all from the same pinned key.
       - name: Verify every APK is signed by the same certificate
         run: |
           APKSIGNER=$(ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | tail -1)
@@ -162,20 +142,22 @@ jobs:
             echo "$REPORT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" \
               || { echo "::error::$APK has no v2 signature."; exit 1; }
             echo "$REPORT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" \
-              || { echo "::error::$APK has no v3 signature, which vivo/OriginOS installers require; they refuse an APK that is missing any scheme and report it as lacking a developer certificate."; exit 1; }
+              || { echo "::error::$APK has no v3 signature."; exit 1; }
             unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
               || { echo "::error::META-INF/CERT.RSA is missing from $APK."; exit 1; }
-            JARREPORT="jarsigner-$(basename "$APK").txt"
-            if [[ "$APK" == *-sha1.apk ]]; then
-              echo "$APK carries a SHA-1 v1 JAR signature by design. JDK 17 disables SHA-1 JAR digests, so jarsigner reports it as weak and treats it as unsigned; apksigner and the CERT.SF check above are the v1 proof for this variant." > "$JARREPORT"
-              echo "jarsigner: skipped for the SHA-1 v1 variant (JDK 17 disables SHA-1 JAR digests)" | tee -a sign-report.txt
-            else
-              jarsigner -verify "$APK" > "$JARREPORT" 2>&1 \
-                || { echo "::error::jarsigner rejects $APK; installers that read META-INF/*.RSA will see no developer certificate."; exit 1; }
-              grep -q "jar verified" "$JARREPORT" \
-                || { echo "::error::jarsigner does not confirm a v1 signature in $APK."; exit 1; }
-              echo "jarsigner: jar verified" | tee -a sign-report.txt
+            SF=$(unzip -p "$APK" META-INF/CERT.SF)
+            echo "$SF" | grep -q "SHA-256-Digest-Manifest" \
+              || { echo "::error::$APK does not carry SHA-256 v1 digests."; exit 1; }
+            if echo "$SF" | grep -q "SHA1-Digest"; then
+              echo "::error::$APK still contains a weak SHA-1 v1 signature; MT Manager rejects it."
+              exit 1
             fi
+            JARREPORT="jarsigner-$(basename "$APK").txt"
+            jarsigner -verify "$APK" > "$JARREPORT" 2>&1 \
+              || { echo "::error::jarsigner rejects $APK; installers that read META-INF/*.RSA will see no developer certificate."; exit 1; }
+            grep -q "jar verified" "$JARREPORT" \
+              || { echo "::error::jarsigner does not confirm a v1 signature in $APK."; exit 1; }
+            echo "jarsigner: jar verified" | tee -a sign-report.txt
             ACTUAL=$(echo "$REPORT" | grep -i "certificate SHA-256 digest" | head -1 | sed 's/.*digest: //' | tr -d ' ')
             if [ "$EXPECTED" != "BOOTSTRAP" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
               echo "::error::$APK is signed with $ACTUAL, not the pinned $EXPECTED; it will not install over the previous release."
@@ -209,15 +191,19 @@ jobs:
             out/sign-report.txt
             out/jarsigner-*.txt
           body: |
-            APK ký bằng một chứng chỉ cố định (v1 JAR + v2 + v3), nên bản mới **cài đè** lên bản
-            trước mà không mất dữ liệu.
+            APK ký bằng một chứng chỉ cố định (**v1 JAR SHA-256 + v2 + v3**), nên bản mới **cài đè**
+            lên bản trước mà không mất dữ liệu.
 
-            Chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại. Nếu bộ cài vivo/OriginOS vẫn
-            báo "gói có vẻ không hợp lệ / thiếu chứng chỉ nhà phát triển", thử bản cùng tên có hậu tố
-            `-sha1` (`app-arm64-v8a-release-sha1.apk`): vẫn ký bằng đúng chứng chỉ đó, nhưng chữ ký
-            v1 dùng SHA-1 thay vì SHA-256 để bộ cài cũ đọc được.
+            Chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại. Từ bản 2.6.22 không còn bản
+            `-sha1`: chữ ký v1 dùng SHA-1 bị Android/MT Manager hiện đại coi là yếu và báo
+            "Verified failed".
 
             Nếu máy đang có bản **2.6.5 trở về trước** (chứng chỉ cũ), hãy **gỡ ứng dụng một lần**
             rồi cài bản này — điện thoại sẽ báo "gói có vẻ không hợp lệ / thiếu chứng chỉ nhà phát
-            triển" khi cài đè. Từ bản này trở đi mọi bản cập nhật lại cài đè bình thường.
+            triển" khi cài đè. Từ bản 2.6.6 trở đi mọi bản cập nhật lại cài đè bình thường.
+
+            Nếu APK đúng kích thước/SHA-256 mà vivo/OriginOS vẫn báo thiếu chứng chỉ: thử bật chế
+            độ máy bay rồi mở file bằng **Quản lý tệp** của hệ thống, hoặc tắt tạm "Chặn cài đặt
+            ứng dụng độc hại / Xác minh ứng dụng" trong Cài đặt → Bảo mật, hoặc cài qua
+            `adb install -r app-arm64-v8a-release.apk`.
           generate_release_notes: true
