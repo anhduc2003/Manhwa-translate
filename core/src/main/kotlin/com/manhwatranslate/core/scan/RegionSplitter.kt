@@ -12,10 +12,11 @@ import com.manhwatranslate.core.model.TextRegion
  * single region carrying both bubbles' lines. The region then gets one long translation drawn
  * across both outlines, which reads as nonsense and spills over the artwork.
  *
- * Two signals separate the pair. Inside one bubble the lines are packed tightly, so the gap
- * between two bubbles stands out as several times the gap between lines; and where the two
- * bubbles touch, the band between their lines crosses the upper bubble's edge. A region is cut
- * at every line break where either signal fires.
+ * Three signals separate the pair. Inside one bubble the lines are packed tightly, so the gap
+ * between two bubbles stands out as several times the gap between lines; where the two bubbles
+ * touch, the band between their lines crosses the upper bubble's edge; and a panel border can
+ * change the paper from white page to shaded panel without leaving a stroke in the gap. A region
+ * is cut at every line break where any signal fires.
  */
 object RegionSplitter {
 
@@ -32,6 +33,15 @@ object RegionSplitter {
         val minGapPx: Int = 10,
         /** Trimmed from both lines so their own glyphs never read as an outline. */
         val bandInset: Int = 2,
+        /**
+         * Colour distance between the paper around two lines that makes them separate regions.
+         * A panel border can run between two lines without a stroke inside the gap itself: the
+         * upper line sits on the white page and the lower one on the shaded panel. Their boxes are
+         * still close enough to group, and a fill that spans both paints the panel's edge white.
+         */
+        val backgroundShift: Float = 40f,
+        /** Thickness of the paper ring sampled around each line, in pixels. */
+        val ringThickness: Int = 5,
     )
 
     fun split(
@@ -51,7 +61,10 @@ object RegionSplitter {
             val upper = lines[index - 1]
             val lower = lines[index]
             val gap = lower.box.top - upper.box.bottom
-            if (gap > threshold || crossesOutline(image, upper, lower, options)) {
+            if (gap > threshold ||
+                crossesOutline(image, upper, lower, options) ||
+                backgroundShifts(image, upper, lower, options)
+            ) {
                 groups += current
                 current = arrayListOf(lower)
             } else {
@@ -133,6 +146,51 @@ object RegionSplitter {
             }
         }
         return false
+    }
+
+    /**
+     * True when the clean paper around the two lines is not the same colour. A page border, a
+     * bubble's edge or a jump from white margin into a shaded panel can all sit between two lines
+     * without leaving a dark stroke in the gap, and a region that spans it erases across the edge.
+     */
+    private fun backgroundShifts(
+        image: ArgbImage,
+        upper: TextLine,
+        lower: TextLine,
+        options: Options,
+    ): Boolean {
+        val above = stripColour(image, upper.box.left, upper.box.right, upper.box.top - options.ringThickness, upper.box.top)
+            ?: return false
+        val below = stripColour(image, lower.box.left, lower.box.right, lower.box.bottom, lower.box.bottom + options.ringThickness)
+            ?: return false
+        if (Colors.luminance(above) < 50f || Colors.luminance(below) < 50f) return false
+        return Colors.distance(above, below) >= options.backgroundShift
+    }
+
+    /** Median colour of the pixels in a thin strip, used to read the paper past a line. */
+    private fun stripColour(image: ArgbImage, left: Int, right: Int, top: Int, bottom: Int): Int? {
+        val l = left.coerceIn(0, image.width)
+        val r = right.coerceIn(0, image.width)
+        val t = top.coerceIn(0, image.height)
+        val b = bottom.coerceIn(0, image.height)
+        if (l >= r || t >= b) return null
+        val reds = ArrayList<Int>()
+        val greens = ArrayList<Int>()
+        val blues = ArrayList<Int>()
+        for (y in t until b) {
+            for (x in l until r) {
+                val pixel = image.get(x, y)
+                reds += Colors.red(pixel)
+                greens += Colors.green(pixel)
+                blues += Colors.blue(pixel)
+            }
+        }
+        if (reds.isEmpty()) return null
+        reds.sort()
+        greens.sort()
+        blues.sort()
+        val middle = reds.size / 2
+        return Colors.opaque(reds[middle], greens[middle], blues[middle])
     }
 
     private fun medianHeight(lines: List<TextLine>): Int {

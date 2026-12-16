@@ -46,6 +46,8 @@ class TextMask(
     val frame: GlyphSegmenter.Frame? = null,
     /** Per-line background colours, in page coordinates, when the region has more than one. */
     val lineTints: List<LineTint> = emptyList(),
+    /** The detected text lines in page coordinates, for a fill that follows each line's ground. */
+    val lineBoxes: List<RectI> = emptyList(),
 ) {
     init {
         require(data.size == width * height) { "Mask size mismatch" }
@@ -93,6 +95,7 @@ class TextMask(
             inkColours = inkColours,
             frame = frame,
             lineTints = emptyList(),
+            lineBoxes = lineBoxes,
         )
     }
 
@@ -114,5 +117,6 @@ class TextMask(
         inkColours = inkColours,
         frame = frame,
         lineTints = lineTints.map { it.copy(box = it.box.translated(dx, dy)) },
+        lineBoxes = lineBoxes.map { it.translated(dx, dy) },
     )
 }

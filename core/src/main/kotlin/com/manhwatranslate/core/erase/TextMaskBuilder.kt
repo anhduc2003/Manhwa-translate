@@ -195,7 +195,7 @@ class TextMaskBuilder(
         val metrics = InkAnalyzer.analyze(mask, width, height)
         Morphology.close(mask, width, height, minOf(options.closingRadius, 2))
         val lineHeight = medianLineHeight(region)
-        val baseDilate = if (lineHeight < 40) minOf(options.dilation, 1) else minOf(options.dilation, 2)
+        val baseDilate = if (lineHeight < 40) minOf(options.dilation, 3) else minOf(options.dilation, 2)
         Morphology.dilateOctagonal(mask, width, height, baseDilate)
         val extraHalo = (options.dilation - baseDilate).coerceIn(0, 1)
         if (extraHalo > 0) {
@@ -293,6 +293,7 @@ class TextMaskBuilder(
             inkColours = segmented.inks,
             frame = segmented.frame ?: panelFrame,
             lineTints = lineTints,
+            lineBoxes = region.lineBoxes.ifEmpty { listOf(region.box) },
         )
     }
 
