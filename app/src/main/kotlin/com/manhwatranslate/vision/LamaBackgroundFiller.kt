@@ -89,11 +89,18 @@ class LamaBackgroundFiller(
         val width = shape[3].toInt()
         if (side <= 0 || width <= 0) return null
         val plane = side * width
-        val scale = minOf(width.toFloat() / crop.width, side.toFloat() / crop.height)
+        // A region that fits in one window keeps native pixels, exactly like the desktop harness:
+        // upscaling a bubble to fill the square softens the lettering halo and the art around it.
+        // Only a region larger than 512 is scaled down to fit.
+        val scale = if (crop.width <= width && crop.height <= side) {
+            1f
+        } else {
+            minOf(width.toFloat() / crop.width, side.toFloat() / crop.height)
+        }
         val targetWidth = (crop.width * scale).roundToInt().coerceIn(1, width)
         val targetHeight = (crop.height * scale).roundToInt().coerceIn(1, side)
-        val offsetX = (width - targetWidth) / 2
-        val offsetY = (side - targetHeight) / 2
+        val offsetX = if (scale == 1f) 0 else (width - targetWidth) / 2
+        val offsetY = if (scale == 1f) 0 else (side - targetHeight) / 2
 
         val image = FloatArray(3 * plane)
         val hole = FloatArray(plane)
