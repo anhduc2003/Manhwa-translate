@@ -116,7 +116,14 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: |
+          # Cold runners occasionally fail to resolve the Roborazzi plugin from Maven Central on the
+          # first attempt; a second run a few seconds later succeeds, so retry once before failing.
+          ./gradlew :app:assembleRelease --stacktrace || {
+            echo "::warning::Release build failed on the first attempt; retrying once."
+            sleep 20
+            ./gradlew :app:assembleRelease --stacktrace
+          }
 
       # Some vivo/OriginOS installers read the v1 certificate and reject an APK whose JAR
       # digests are SHA-256 with "gói có vẻ không hợp lệ / thiếu chứng chỉ nhà phát triển".

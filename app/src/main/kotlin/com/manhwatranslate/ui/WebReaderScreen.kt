@@ -2,6 +2,7 @@ package com.manhwatranslate.ui
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -196,6 +198,7 @@ fun WebReaderScreen(
     // The sheet answers the everyday toggles; the long list lives one tap away.
     var showAllSettings by remember { mutableStateOf(false) }
     var detailsOpen by remember { mutableStateOf(false) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     var skillsDialogOpen by remember { mutableStateOf(false) }
     val currentPolicy by rememberUpdatedState(state.autoPolicy)
@@ -432,6 +435,40 @@ fun WebReaderScreen(
         )
     }
 
+    if (diagnosticsOpen) {
+        val diagnostics = remember(state.translatedCount, state.failedCount, state.phase) {
+            viewModel.diagnosticsText()
+        }
+        AlertDialog(
+            onDismissRequest = { diagnosticsOpen = false },
+            title = { Text("Chẩn đoán web") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = diagnostics,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(
+                        ClipData.newPlainText("Chẩn đoán web", diagnostics),
+                    )
+                    diagnosticsOpen = false
+                }) { Text("Sao chép") }
+            },
+            dismissButton = {
+                TextButton(onClick = { diagnosticsOpen = false }) { Text("Đóng") }
+            },
+        )
+    }
+
     if (skillsDialogOpen) {
         WebAutoSkillsCatalogDialog(
             state = state,
@@ -478,6 +515,9 @@ fun WebReaderScreen(
                             IconButton(onClick = { exportOpen = true }, enabled = !state.exporting) {
                                 Icon(Icons.Outlined.Archive, contentDescription = "Xuất chương ZIP")
                             }
+                        }
+                        IconButton(onClick = { diagnosticsOpen = true }) {
+                            Icon(Icons.Outlined.Info, contentDescription = "Chẩn đoán web")
                         }
                         IconButton(onClick = { webView?.reload() }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = "Tải lại")
