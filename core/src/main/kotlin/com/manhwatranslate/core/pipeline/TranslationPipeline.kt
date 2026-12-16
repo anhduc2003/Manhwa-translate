@@ -955,7 +955,7 @@ class TranslationPipeline(
             maxLines = style.maxLines,
             font = font,
             strokeWidthFactor = effectiveStroke,
-            preferredLines = region.lines.size,
+            preferredLines = if (isVerticalCjk(region)) 1 else region.lines.size,
             alignment = override?.alignment ?: typography.alignment,
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
@@ -972,13 +972,22 @@ class TranslationPipeline(
      * Zero when there is only one line or the boxes do not describe a plausible pitch.
      */
     private fun sourceLinePitch(region: TextRegion): Float {
-        if (region.lines.size < 2) return 0f
+        if (region.lines.size < 2 || isVerticalCjk(region)) return 0f
         val centers = region.lines.map { it.box.centerY }.sorted()
         val deltas = centers.zipWithNext { first, second -> (second - first).toFloat() }.filter { it > 0f }
         if (deltas.isEmpty()) return 0f
         val median = deltas.sorted()[deltas.size / 2]
         val average = region.box.height.toFloat() / region.lines.size
         return if (median > average * 2.4f) 0f else median
+    }
+
+    /** Japanese columns run across the box, not down it; their centres are not a line pitch. */
+    private fun isVerticalCjk(region: TextRegion): Boolean {
+        val cjk = region.text.any {
+            it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
+        }
+        return cjk && region.lines.isNotEmpty() &&
+            region.lines.all { it.box.height > it.box.width * 1.4f }
     }
 
     /**

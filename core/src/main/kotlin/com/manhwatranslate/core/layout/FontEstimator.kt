@@ -41,7 +41,21 @@ object FontEstimator {
         minSizePx: Float,
     ): Result {
         val lineCount = region.lines.size.coerceAtLeast(1)
-        val lineHeight = region.box.height.toFloat() / lineCount
+        val cjk = region.text.any {
+            it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
+        }
+        val widths = region.lines.map { it.box.width }.filter { it > 0 }.sorted()
+        val medianWidth = widths.getOrNull(widths.size / 2) ?: 0
+        val vertical = cjk && medianWidth > 0 &&
+            region.lines.all { it.box.height > it.box.width * 1.4f }
+        // Tategaki columns are one character wide; their font size is the column width, not the
+        // bubble height divided by the number of columns. The latter reads a 20px Japanese glyph
+        // as a 50px one and sets every translation larger than its bubble.
+        val lineHeight = if (vertical) {
+            medianWidth.toFloat()
+        } else {
+            region.box.height.toFloat() / lineCount
+        }
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD

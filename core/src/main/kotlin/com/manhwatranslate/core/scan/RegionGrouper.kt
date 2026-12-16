@@ -64,7 +64,17 @@ object RegionGrouper {
                 }
             }
         }
-        return working.sortedBy { it.box.top }.mapIndexed { index, region -> region.copy(id = index) }
+        return working.sortedBy { it.box.top }.mapIndexed { index, region ->
+            val ordered = if (isVerticalText(region) && region.lines.size > 1) {
+                val lines = region.lines.sortedWith(
+                    compareByDescending<TextLine> { it.box.centerX }.thenBy { it.box.top },
+                )
+                region.copy(lines = lines, text = lines.joinToString("") { it.text }.trim())
+            } else {
+                region
+            }
+            ordered.copy(id = index)
+        }
     }
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
