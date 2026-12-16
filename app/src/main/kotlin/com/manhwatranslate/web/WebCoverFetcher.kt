@@ -3,6 +3,7 @@ package com.manhwatranslate.web
 import android.webkit.CookieManager
 import com.manhwatranslate.core.web.WebChapterIndex
 import com.manhwatranslate.data.WebChapterStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -55,6 +56,10 @@ class WebCoverFetcher(private val chapterStore: WebChapterStore) {
                 val bytes = fetchImage(coverUrl, chapter) ?: continue
                 if (chapterStore.putCover(chapter, bytes) != null) return@withContext true
             }
+            false
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
             false
         } finally {
             inFlight.remove(chapter)

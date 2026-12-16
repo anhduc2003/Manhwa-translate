@@ -122,5 +122,6 @@ class WebChapterStoreTest {
 
         store.delete(url)
         assertNull(store.coverFile(record))
+        assertNull(store.putCover(url, "<html>not an image</html>".toByteArray()))
     }
 }
