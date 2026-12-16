@@ -211,6 +211,10 @@ class WebImageBridge(
     /** Strips the reader is looking at, promoted ahead of pages queued earlier. */
     private val focusedSources = ConcurrentHashMap.newKeySet<String>()
 
+    private val tasks = WebTaskTracker()
+    private val diagnostics = WebDiagnostics()
+    private val rateLimitUntil = AtomicLong(0)
+
     /** The page the images belong to; its URL becomes the Referer the sites check. */
     fun setPageUrl(url: String) {
         if (url != pageUrl) {
@@ -225,6 +229,7 @@ class WebImageBridge(
             storedPages.clear()
             focusedSources.clear()
             if (chapter.isNotEmpty()) {
+                diagnostics.event("chapter", "mở $chapter")
                 runCatching { chapterStore.allPages(chapter) }
                     .getOrDefault(emptyList())
                     .forEach { page ->
@@ -301,6 +306,8 @@ class WebImageBridge(
      */
     fun translate(images: List<PageImage>) {
         if (images.isEmpty()) return
+        val accepted = images.filter { tasks.discover(it.index, it.src) }
+        if (accepted.isEmpty()) return
         if (completed.get() >= pending.get()) {
             pending.set(0)
             completed.set(0)
@@ -312,9 +319,10 @@ class WebImageBridge(
         }
         val freshChapter = completed.get() == 0
         val gen = sessionGeneration.get()
-        pending.addAndGet(images.size)
+        pending.addAndGet(accepted.size)
         onProgress(completed.get(), pending.get())
-        val ordered = PageQueue.order(images)
+        diagnostics.event("scan", "thấy ${images.size}, nhận ${accepted.size}, chờ ${pending.get()}")
+        val ordered = PageQueue.order(accepted)
         // The first strip of a fresh chapter runs alone: it is usually the tallest, and starting
         // three pages at once made it lose the memory race to the shorter strip below it, so the
         // reader saw page 2 translated while page 1 stayed in the original language. The rest
@@ -356,6 +364,7 @@ class WebImageBridge(
         allowBudgetRetry: Boolean = true,
         waitFor: CompletableDeferred<Unit>? = null,
         releaseGate: CompletableDeferred<Unit>? = null,
+        retryAttempt: Int = 0,
     ) {
         scope.launch(Dispatchers.Default) {
             if (sessionGeneration.get() != generation) {
@@ -367,20 +376,26 @@ class WebImageBridge(
                 return@launch
             }
             var retryBudgetMb: Int? = null
+            var delayedRetryMs: Long? = null
             try {
                 waitFor?.await()
                 if (sessionGeneration.get() != generation) return@launch
+                val rateWait = rateLimitUntil.get() - System.currentTimeMillis()
+                if (rateWait > 0) delay(rateWait)
                 val policy = policyProvider()
+                tasks.update(image.src, WebTaskState.QUEUED, "chờ slot")
                 var held = 0
                 // The permit is taken before the download so the pages that are still waiting their
                 // turn hold nothing: a chapter queues every strip at once, and holding each strip's
                 // bytes while it waits would keep the whole chapter in memory for no gain.
                 pageGate.acquire(image.src, priorityOf(image))
                 try {
+                    tasks.update(image.src, WebTaskState.DOWNLOADING)
                     onActivity("Đang tải ảnh ${image.index + 1}")
                     val fetched = download(image.src, policy)
                     if (sessionGeneration.get() != generation) return@launch
                     val bytes = fetched.bytes ?: throw IOException(fetched.reason ?: "Máy chủ ảnh từ chối tải")
+                    tasks.update(image.src, WebTaskState.READING)
                     onActivity("Đang đọc ảnh ${image.index + 1}")
                     val pageBudgetMb = minOf(
                         PageMemory.budgetMb(policy.pixelBudgetUnits, heapBytes),
@@ -455,6 +470,7 @@ class WebImageBridge(
                     held = pixelBudget.acquire(readingMb)
                     try {
                         if (sessionGeneration.get() != generation) return@launch
+                        tasks.update(image.src, WebTaskState.TRANSLATING)
                         val translationContext = TranslationContext(
                             pageUrl = pageUrl,
                             pageIndex = image.index + 1,
@@ -477,7 +493,10 @@ class WebImageBridge(
                                     publishBitmap(image.index, image.src, bitmap, quality, generation)
                                 },
                             )
-                            if (sliced) return@launch
+                            if (sliced) {
+                                tasks.update(image.src, WebTaskState.DONE)
+                                return@launch
+                            }
                             // The native-width slices could not be built on this image; fall
                             // back to the one-page path with its smaller reservation.
                             pixelBudget.release(held)
@@ -540,9 +559,11 @@ class WebImageBridge(
                         describe(image, result)
                         noteResolution(image, page, plan)
                         if (!policy.enableSafeOriginalPreserve || translated > 0) {
+                            tasks.update(image.src, WebTaskState.PUBLISHING)
                             onActivity("Đang áp dụng ảnh ${image.index + 1}")
                             publish(image, result.image, policy.jpegQuality, generation)
                         }
+                        tasks.update(image.src, WebTaskState.DONE)
                     } finally {
                         if (isScriptLeader) {
                             scriptBootstrapDone = true
@@ -574,6 +595,7 @@ class WebImageBridge(
                 pixelBudget.resize(shrunk)
                 if (allowBudgetRetry) {
                     retryBudgetMb = (shrunk / 2).coerceAtLeast(1)
+                    tasks.update(image.src, WebTaskState.QUEUED, "thử lại với ít RAM hơn")
                 } else {
                     reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
                     onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
@@ -586,12 +608,32 @@ class WebImageBridge(
                 val reason = error.message ?: error.javaClass.simpleName
                 if (reason.contains("429") || reason.contains("403")) {
                     onFeedback(false, true)
+                    rateLimitUntil.set(
+                        maxOf(
+                            rateLimitUntil.get(),
+                            System.currentTimeMillis() + WebRetryPolicy.delayMs(retryAttempt),
+                        ),
+                    )
                 }
                 android.util.Log.d("WebImageBridge", "lỗi ảnh ${image.index}: ${image.src} — $reason")
-                reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
-                onFailed(image.index, reason)
+                if (WebRetryPolicy.isRetryable(error, retryAttempt)) {
+                    val delayMs = if (reason.contains("429") || reason.contains("403")) {
+                        5_000L
+                    } else {
+                        WebRetryPolicy.delayMs(retryAttempt)
+                    }
+                    tasks.update(image.src, WebTaskState.QUEUED, "thử lại: $reason")
+                    diagnostics.event("retry", "ảnh ${image.index + 1} sau ${delayMs}ms: $reason")
+                    delayedRetryMs = delayMs
+                } else {
+                    tasks.update(image.src, WebTaskState.FAILED, reason)
+                    diagnostics.event("fail", "ảnh ${image.index + 1}: $reason")
+                    reports[image.index] = "không dịch được: $reason (${image.src.takeLast(48)})"
+                    onFailed(image.index, reason)
+                }
             } finally {
                 val retry = retryBudgetMb
+                val delayedRetry = delayedRetryMs
                 if (retry != null && sessionGeneration.get() == generation) {
                     queue(
                         image = image,
@@ -601,7 +643,24 @@ class WebImageBridge(
                         budgetOverrideMb = retry,
                         allowBudgetRetry = false,
                         releaseGate = releaseGate,
+                        retryAttempt = retryAttempt,
                     )
+                } else if (delayedRetry != null && sessionGeneration.get() == generation) {
+                    scope.launch {
+                        delay(delayedRetry)
+                        if (sessionGeneration.get() == generation) {
+                            queue(
+                                image = image,
+                                generation = generation,
+                                isScriptLeader = isScriptLeader,
+                                scriptGate = scriptGate,
+                                releaseGate = releaseGate,
+                                retryAttempt = retryAttempt + 1,
+                            )
+                        } else {
+                            releaseGate?.complete(Unit)
+                        }
+                    }
                 } else {
                     releaseGate?.complete(Unit)
                     if (sessionGeneration.get() == generation) {
@@ -625,6 +684,7 @@ class WebImageBridge(
 
     /** Hands one rendered page to the WebView under a stable token. */
     private suspend fun publish(image: PageImage, page: ArgbImage, jpegQuality: Int, session: Long) {
+        tasks.update(image.src, WebTaskState.PUBLISHING)
         val jpeg = encodeJpeg(page, jpegQuality) ?: throw IOException("Không mã hoá được ảnh")
         if (sessionGeneration.get() != session) return
         val stored = withContext(Dispatchers.IO) { persist(image.index, image.src, jpeg) }
@@ -633,6 +693,7 @@ class WebImageBridge(
         withContext(Dispatchers.Main) {
             if (sessionGeneration.get() == session) onTranslated(image.index, token, session, jpeg)
         }
+        tasks.update(image.src, WebTaskState.DONE)
     }
 
     /**
@@ -673,6 +734,7 @@ class WebImageBridge(
                 onTranslated(image.index, stored.token, generation, bytes)
             }
         }
+        tasks.update(image.src, WebTaskState.DONE)
         val done = completed.incrementAndGet()
         onProgress(done, pending.get())
         if (done >= pending.get()) onFinished(report())
@@ -852,6 +914,7 @@ class WebImageBridge(
 
     /** Encodes one stitched native bitmap and hands it to the WebView under a stable token. */
     private suspend fun publishBitmap(index: Int, src: String, bitmap: Bitmap, jpegQuality: Int, session: Long) {
+        tasks.update(src, WebTaskState.PUBLISHING)
         val jpeg = withContext(Dispatchers.Default) {
             try {
                 ByteArrayOutputStream().use { out ->
@@ -871,6 +934,7 @@ class WebImageBridge(
         withContext(Dispatchers.Main) {
             if (sessionGeneration.get() == session) onTranslated(index, token, session, jpeg)
         }
+        tasks.update(src, WebTaskState.DONE)
     }
 
     /**
@@ -945,6 +1009,10 @@ class WebImageBridge(
         }
         pageGate.abandonWaiting()
         focusedSources.clear()
+        tasks.clear()
+        diagnostics.clear()
+        rateLimitUntil.set(0)
+        diagnostics.event("session", "bắt đầu phiên mới")
         cache.clear()
         pending.set(0)
         completed.set(0)
@@ -968,6 +1036,48 @@ class WebImageBridge(
         val dominantLetters = regions.filter { it.script == dominant }.sumOf { it.letterCount }
         if (scripts.distinct().size == 1 && (scripts.size >= policy.lockChapterScriptThreshold || dominantLetters >= 10)) {
             chapterScript = dominant
+        }
+    }
+
+    /** The state the diagnostics sheet shows: per-strip lifecycle plus recent events. */
+    fun diagnosticsSnapshot(): WebDiagnosticsSnapshot {
+        val active = WebTaskState.entries
+            .filter { it in setOf(WebTaskState.DOWNLOADING, WebTaskState.READING, WebTaskState.TRANSLATING, WebTaskState.PUBLISHING) }
+            .sumOf { tasks.count(it) }
+        return WebDiagnosticsSnapshot(
+            capturedAt = System.currentTimeMillis(),
+            chapterUrl = chapterUrl,
+            chapterKey = if (chapterUrl.isBlank()) "" else WebChapterIndex.keyOf(chapterUrl),
+            total = pending.get(),
+            done = completed.get(),
+            failed = tasks.count(WebTaskState.FAILED),
+            active = active,
+            memoryBudgetMb = PageMemory.budgetMb(policyProvider().pixelBudgetUnits, heapBytes),
+            focused = focusedSources.toList(),
+            tasks = tasks.snapshot(),
+            events = diagnostics.events(),
+        )
+    }
+
+    /** Clipboard-friendly diagnostics text; no API keys or page bitmaps. */
+    fun diagnosticsText(): String {
+        val snapshot = diagnosticsSnapshot()
+        return buildString {
+            appendLine("Web reader · ${snapshot.total} ảnh, xong ${snapshot.done}, lỗi ${snapshot.failed}, đang chạy ${snapshot.active}")
+            appendLine("Chương: ${snapshot.chapterUrl.ifBlank { "(chưa có)" }}")
+            appendLine("Khoá: ${snapshot.chapterKey.ifBlank { "(chưa có)" }}")
+            appendLine("RAM cho trang: ${snapshot.memoryBudgetMb} MB")
+            if (snapshot.focused.isNotEmpty()) appendLine("Ảnh đang xem: ${snapshot.focused.joinToString()}")
+            snapshot.tasks.forEach { task ->
+                append("- ảnh ${task.index + 1}: ${task.state} lần ${task.attempt}")
+                task.reason?.let { append(" · $it") }
+                appendLine(" · ${task.src.takeLast(48)}")
+            }
+            appendLine()
+            append(snapshot.events.joinToString("\n") { event ->
+                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(java.util.Date(event.at)) + " " + event.level + ": " + event.message
+            })
         }
     }
 

@@ -54,6 +54,9 @@ data class ChapterPrefetchState(
     val failed: Boolean = false,
 )
 
+/** The reader's lifecycle, separate from the counters used by the layout. */
+enum class WebReaderPhase { IDLE, LOADING, SCANNING, TRANSLATING, PAUSED, FINISHED, FAILED }
+
 data class WebReaderUiState(
     val url: String = "",
     val loading: Boolean = false,
@@ -89,6 +92,7 @@ data class WebReaderUiState(
     val nextChapterBusy: Boolean = false,
     val prefetch: ChapterPrefetchState? = null,
     val prefetchEnabled: Boolean = true,
+    val phase: WebReaderPhase = WebReaderPhase.IDLE,
 )
 
 sealed interface WebReaderEvent {
@@ -224,6 +228,7 @@ class WebReaderViewModel(
                         details = report.details,
                         draftPageCount = pages,
                         exportReady = pages > 0,
+                        phase = if (current.translatedCount > 0) WebReaderPhase.FINISHED else WebReaderPhase.FAILED,
                         message = buildString {
                             append(base)
                             if (pages > 0) append(" · sẵn sàng xuất ZIP")
@@ -291,6 +296,7 @@ class WebReaderViewModel(
             rebuildPolicy(
                 current.copy(
                     loading = true,
+                    phase = WebReaderPhase.LOADING,
                     progress = 0,
                     translatedCount = 0,
                     totalImages = 0,
@@ -315,7 +321,12 @@ class WebReaderViewModel(
     }
 
     fun onLoadFinished() {
-        _state.value = _state.value.copy(loading = false)
+        _state.update { current ->
+            current.copy(
+                loading = false,
+                phase = if (current.autoTranslate) WebReaderPhase.SCANNING else WebReaderPhase.IDLE,
+            )
+        }
     }
 
     fun onPageUrl(url: String) {
@@ -544,6 +555,9 @@ class WebReaderViewModel(
         }
     }
 
+    /** Clipboard-friendly state of the current chapter, for a bug report. */
+    fun diagnosticsText(): String = bridge.diagnosticsText()
+
     fun setPrefetchEnabled(enabled: Boolean) {
         _state.update { it.copy(prefetchEnabled = enabled, nextChapter = null) }
         viewModelScope.launch {
@@ -643,7 +657,10 @@ class WebReaderViewModel(
         }
         bridge.setPageUrl(pageUrl)
         if (focus) bridge.prioritize(images.filter { it.visible }.map { it.src })
-        _state.value = _state.value.copy(translating = true)
+        _state.value = _state.value.copy(
+            translating = true,
+            phase = WebReaderPhase.TRANSLATING,
+        )
         bridge.translate(images)
     }
 
@@ -678,6 +695,7 @@ class WebReaderViewModel(
             exportReady = false,
             exporting = false,
             translating = false,
+            phase = WebReaderPhase.IDLE,
             clearSignal = _state.value.clearSignal + 1,
         )
     }
