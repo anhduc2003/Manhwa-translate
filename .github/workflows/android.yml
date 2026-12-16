@@ -123,7 +123,7 @@ jobs:
           unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
             || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
 
-      # Four graphs the app fetches on first use instead of shipping: 111 MB of the download that
+      # Five graphs the app fetches on first use instead of shipping: 220 MB of the download that
       # only the people who turn those features on should pay for. What this proves is that none of
       # them came back into the archive, and that the release still serves exactly the bytes the code
       # pins — a truncated upload produces plausible colour, fill or text on every page instead of an
@@ -150,6 +150,15 @@ jobs:
             echo "$NAME: $BASE/$FILE serves ${SERVED:-nothing}, the code expects $PINNED bytes"
             [ "$SERVED" = "$PINNED" ] || { echo "::error::$FILE is ${SERVED:-missing} on the release, expected $PINNED bytes."; exit 1; }
           done
+          LAMA_BASE=$(sed -n 's/.*const val LAMA_BASE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
+          LAMA_FILE=$(sed -n 's/.*const val LAMA_FILE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
+          LAMA_PINNED=$(sed -n 's/.*const val LAMA_BYTES = \([0-9_]*\)L.*/\1/p' "$PINS" | head -1 | tr -d '_')
+          LAMA_SERVED=$(curl -sIL "$LAMA_BASE/$LAMA_FILE" | tr -d '\r' | awk 'tolower($1) == "content-length:" {value=$2} END {print value}')
+          echo "LAMA: $LAMA_BASE/$LAMA_FILE serves ${LAMA_SERVED:-nothing}, the code expects $LAMA_PINNED bytes"
+          [ -n "$LAMA_BASE" ] && [ -n "$LAMA_FILE" ] && [ "$LAMA_SERVED" = "$LAMA_PINNED" ] || {
+            echo "::error::$LAMA_FILE is ${LAMA_SERVED:-missing} on the release, expected $LAMA_PINNED bytes."
+            exit 1
+          }
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

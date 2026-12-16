@@ -16,6 +16,12 @@ internal object ModelRelease {
     const val COLORIZER_BYTES = 66_146_262L
     const val COLORIZER_SHA256 = "6635a423146e10d3e253fd15c118b187c159a7916fa29b8c2c49ccc1c472a552"
 
+    /** LaMa manga, weight-only INT8 ONNX, fixed 512x512 packed input; Apache-2.0. */
+    const val LAMA_BASE = "https://github.com/anhduc2003/Manhwa-translate/releases/download/models-lama-fp16"
+    const val LAMA_FILE = "lama-manga_fp16.onnx"
+    const val LAMA_BYTES = 108_818_588L
+    const val LAMA_SHA256 = "043946afd8c66db5680a76266a4fd5269149a7a91f6d45357b63fb429e340e1e"
+
     /** Picsart MI-GAN core, fp16 ONNX, MIT: 128x256 patches. */
     const val MIGAN_FILE = "migan-core-fp16.onnx"
     const val MIGAN_BYTES = 12_379_555L

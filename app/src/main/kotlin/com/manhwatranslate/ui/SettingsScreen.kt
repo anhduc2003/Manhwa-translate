@@ -2654,7 +2654,7 @@ private fun AdvancedTuningSheet(
                     EraseMode.AUTO to "Tự động",
                     EraseMode.SOLID to "Tô nền",
                     EraseMode.DIFFUSION to "Lan màu",
-                    EraseMode.MODEL to "AI (MI-GAN)",
+                    EraseMode.MODEL to "AI (LaMa)",
                 )
                 modes.forEachIndexed { index, (mode, label) ->
                     SegmentedButton(
