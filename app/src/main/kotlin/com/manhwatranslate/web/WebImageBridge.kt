@@ -310,10 +310,21 @@ class WebImageBridge(
             warnings.clear()
             reports.clear()
         }
+        val freshChapter = completed.get() == 0
         val gen = sessionGeneration.get()
         pending.addAndGet(images.size)
         onProgress(completed.get(), pending.get())
         val ordered = PageQueue.order(images)
+        // The first strip of a fresh chapter runs alone: it is usually the tallest, and starting
+        // three pages at once made it lose the memory race to the shorter strip below it, so the
+        // reader saw page 2 translated while page 1 stayed in the original language. The rest
+        // start as soon as it is published (or has failed and been retried).
+        val firstPage = if (freshChapter && ordered.size > 1) {
+            ordered.firstOrNull { it.index == 0 && it.top >= 0 }
+        } else {
+            null
+        }
+        val firstPageDone = firstPage?.let { CompletableDeferred<Unit>() }
         val bootstrapGate = synchronized(scriptBootstrapLock) {
             if (settingsProvider().sourceScript.isAuto && chapterScript == null && !scriptBootstrapDone && scriptBootstrapDeferred == null) {
                 CompletableDeferred<Unit>().also { scriptBootstrapDeferred = it }
@@ -322,8 +333,17 @@ class WebImageBridge(
             }
         }
         ordered.forEachIndexed { pos, image ->
-            val isLeader = pos == 0 && bootstrapGate != null && !scriptBootstrapDone && chapterScript == null
-            queue(image, gen, isScriptLeader = isLeader, scriptGate = bootstrapGate)
+            val isFirst = image === firstPage
+            val isLeader = (isFirst || (firstPage == null && pos == 0)) &&
+                bootstrapGate != null && !scriptBootstrapDone && chapterScript == null
+            queue(
+                image = image,
+                generation = gen,
+                isScriptLeader = isLeader,
+                scriptGate = bootstrapGate,
+                waitFor = if (isFirst) null else firstPageDone,
+                releaseGate = if (isFirst) firstPageDone else null,
+            )
         }
     }
 
@@ -334,12 +354,22 @@ class WebImageBridge(
         scriptGate: CompletableDeferred<Unit>? = null,
         budgetOverrideMb: Int? = null,
         allowBudgetRetry: Boolean = true,
+        waitFor: CompletableDeferred<Unit>? = null,
+        releaseGate: CompletableDeferred<Unit>? = null,
     ) {
         scope.launch(Dispatchers.Default) {
-            if (sessionGeneration.get() != generation) return@launch
-            if (serveStored(image, generation)) return@launch
+            if (sessionGeneration.get() != generation) {
+                releaseGate?.complete(Unit)
+                return@launch
+            }
+            if (serveStored(image, generation)) {
+                releaseGate?.complete(Unit)
+                return@launch
+            }
             var retryBudgetMb: Int? = null
             try {
+                waitFor?.await()
+                if (sessionGeneration.get() != generation) return@launch
                 val policy = policyProvider()
                 var held = 0
                 // The permit is taken before the download so the pages that are still waiting their
@@ -537,12 +567,17 @@ class WebImageBridge(
                 }
             } catch (error: OutOfMemoryError) {
                 if (sessionGeneration.get() != generation) return@launch
-                // The rest of the chapter runs under the smaller budget the reader's memory
-                // pressure applies, and the image is offered again on the next scan.
+                // Shrink the shared budget and try this page once more at half of it. A failed
+                // first strip used to stay in the original language for the rest of the chapter.
                 onFeedback(true, false)
-                pixelBudget.resize(PageMemory.budgetMb(policyProvider().pixelBudgetUnits, heapBytes))
-                reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
-                onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
+                val shrunk = PageMemory.budgetMb(policyProvider().pixelBudgetUnits, heapBytes)
+                pixelBudget.resize(shrunk)
+                if (allowBudgetRetry) {
+                    retryBudgetMb = (shrunk / 2).coerceAtLeast(1)
+                } else {
+                    reports[image.index] = "ảnh quá lớn so với bộ nhớ máy"
+                    onFailed(image.index, "Ảnh quá lớn so với bộ nhớ máy")
+                }
             } catch (error: Throwable) {
                 // A page that fails must never take the process with it: a decoder or an OCR
                 // backend can throw an Error (a missing native library, a stack overflow) and an
@@ -565,11 +600,15 @@ class WebImageBridge(
                         scriptGate = scriptGate,
                         budgetOverrideMb = retry,
                         allowBudgetRetry = false,
+                        releaseGate = releaseGate,
                     )
-                } else if (sessionGeneration.get() == generation) {
-                    val done = completed.incrementAndGet()
-                    onProgress(done, pending.get())
-                    if (done >= pending.get()) onFinished(report())
+                } else {
+                    releaseGate?.complete(Unit)
+                    if (sessionGeneration.get() == generation) {
+                        val done = completed.incrementAndGet()
+                        onProgress(done, pending.get())
+                        if (done >= pending.get()) onFinished(report())
+                    }
                 }
             }
         }
