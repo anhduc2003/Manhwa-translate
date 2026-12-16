@@ -12,9 +12,11 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.data.PageGroup
 import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.data.WebChapterRecord
+import com.manhwatranslate.data.WebChapterStore
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.pipeline.TranslationWarnings
 import com.manhwatranslate.translate.TranslationException
+import com.manhwatranslate.web.WebCoverFetcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class ProcessingState(
     val title: String,
@@ -83,6 +86,8 @@ class HomeViewModel(
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
     private var job: Job? = null
+    private val coverFetcher = WebCoverFetcher(container.webChapterStore)
+    private val coverAttempts = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Which import is allowed to write the dialog state.
@@ -112,6 +117,16 @@ class HomeViewModel(
         viewModelScope.launch {
             container.webChapterStore.historyFlow.collectLatest { history ->
                 _state.value = _state.value.copy(webHistory = history)
+                history.forEach { record ->
+                    val hasCover = record.cover.isNotBlank() &&
+                        WebChapterStore.coverFile(getApplication<Application>(), record) != null
+                    if (!hasCover && record.pages.isNotEmpty() && coverAttempts.add(record.key)) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val saved = runCatching { coverFetcher.fetch(record.url) }.getOrDefault(false)
+                            if (!saved) coverAttempts.remove(record.key)
+                        }
+                    }
+                }
             }
         }
     }

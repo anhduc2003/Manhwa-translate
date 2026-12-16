@@ -104,4 +104,23 @@ class WebChapterStoreTest {
         assertTrue(store.history().isEmpty())
         assertNull(store.lastSessionUrl())
     }
+
+    @Test
+    fun `a series cover is cached beside the pages and survives later writes`() {
+        store.clearHistory()
+        val png = ByteArray(16) { if (it < 4) byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)[it] else it.toByte() }
+        store.putPage(url, 0, "https://cdn.example.com/4/1.jpg", jpeg, 2, "Ace", "Ace", "4", "variant-a")
+
+        assertEquals("cover.png", store.putCover(url, png))
+        store.putPage(url, 1, "https://cdn.example.com/4/2.jpg", jpeg, 2, "Ace", "Ace", "4", "variant-a")
+        store.touch(url, title = "Ace", series = "Ace", chapter = "4", read = true)
+
+        val record = store.history().single()
+        assertEquals("cover.png", record.cover)
+        assertArrayEquals(png, store.coverFile(record)!!.readBytes())
+        assertNotNull(WebChapterStore.coverFile(context, record))
+
+        store.delete(url)
+        assertNull(store.coverFile(record))
+    }
 }

@@ -47,6 +47,8 @@ object WebChapterIndex {
         """(?i)(?:^|\b)(?:prev|previous|trước|truoc|trước đó|前の|上一)(?:\b|$)|«""",
     )
     private val IMG_TAG = Regex("""(?is)<img\b[^>]*>""")
+    private val META_TAG = Regex("""(?is)<meta\b[^>]*>""")
+    private val LINK_TAG = Regex("""(?is)<link\b[^>]*>""")
     private val SOURCE_TAG = Regex("""(?is)<source\b[^>]*>""")
     private val ANCHOR_TAG = Regex("""(?is)<a\b[^>]*>""")
     private val ATTRIBUTE = Regex(
@@ -59,6 +61,9 @@ object WebChapterIndex {
     private val IMAGE_EXTENSION = Regex("""(?i)\.(?:jpe?g|png|webp|avif)(?:\?|$)""")
     private val REJECT_WORDS = Regex(
         """(?i)(logo|avatar|icon|favicon|sprite|placeholder|loading|spinner|blank|spacer|banner|ads?[-_/]|advert|emoji|badge|cover|thumbnail|thumb)""",
+    )
+    private val COVER_FALLBACK_REJECT = Regex(
+        """(?i)(logo|avatar|icon|favicon|sprite|placeholder|loading|spinner|blank|spacer|banner|ads?[-_/]|advert|emoji|badge)""",
     )
 
     /** The canonical form two loads of the same chapter share. */
@@ -243,6 +248,67 @@ object WebChapterIndex {
             }
         }
         return found.keys.toList()
+    }
+
+    /**
+     * The cover artwork the page advertises for its series.
+     *
+     * Series pages carry a single portrait cover in `og:image`. Chapter pages on Omega Scans put a
+     * landscape chapter preview first and the real cover second, so the last `og:image` wins.
+     * A site without the meta tags still gets its cover-looking `<img>` picked as a fallback.
+     */
+    fun coverUrl(html: String, pageUrl: String): String? {
+        val openGraph = ArrayList<String>()
+        val twitter = ArrayList<String>()
+        for (tag in META_TAG.findAll(html)) {
+            val attrs = attributes(tag.value)
+            val property = attrs["property"] ?: attrs["name"] ?: continue
+            val content = attrs["content"].orEmpty()
+            val target = when {
+                property.equals("og:image", ignoreCase = true) -> openGraph
+                property.equals("twitter:image", ignoreCase = true) -> twitter
+                else -> continue
+            }
+            val resolved = resolveUrl(pageUrl, content) ?: continue
+            if (resolved.startsWith("data:") || resolved.startsWith("blob:")) continue
+            target += resolved
+        }
+        openGraph.lastOrNull()?.let { return it }
+        twitter.lastOrNull()?.let { return it }
+        for (tag in LINK_TAG.findAll(html)) {
+            val attrs = attributes(tag.value)
+            if (!attrs["rel"].orEmpty().equals("image_src", ignoreCase = true)) continue
+            val resolved = resolveUrl(pageUrl, attrs["href"].orEmpty()) ?: continue
+            coverFallbackAllowed(resolved)?.let { return it }
+        }
+        for (tag in IMG_TAG.findAll(html)) {
+            val attrs = attributes(tag.value)
+            val hint = listOf(
+                attrs["class"].orEmpty(),
+                attrs["id"].orEmpty(),
+                attrs["alt"].orEmpty(),
+                attrs["src"].orEmpty(),
+            ).joinToString(" ").lowercase()
+            if (!hint.contains("cover") && !hint.contains("poster") && !hint.contains("thumbnail")) continue
+            val raw = listOf(
+                attrs["data-src"],
+                attrs["data-original"],
+                attrs["data-lazy-src"],
+                attrs["data-image"],
+                biggestSrcset(attrs["data-srcset"]),
+                biggestSrcset(attrs["srcset"]),
+                attrs["src"],
+            ).firstOrNull { !it.isNullOrBlank() } ?: continue
+            val resolved = resolveUrl(pageUrl, raw) ?: continue
+            coverFallbackAllowed(resolved)?.let { return it }
+        }
+        return null
+    }
+
+    private fun coverFallbackAllowed(url: String): String? {
+        if (!IMAGE_EXTENSION.containsMatchIn(url)) return null
+        if (COVER_FALLBACK_REJECT.containsMatchIn(url)) return null
+        return url
     }
 
     /** The largest candidate in a `srcset`, or its only URL. */

@@ -37,6 +37,8 @@ data class WebChapterRecord(
     val scrollY: Int = 0,
     /** Backend + target + prompt fingerprint the pages were produced with. */
     val variant: String = "",
+    /** File name of the cached series cover under the chapter directory, when there is one. */
+    val cover: String = "",
 ) {
     val translated: Int get() = pages.size
     val displayName: String
@@ -51,6 +53,9 @@ data class WebChapterRecord(
         }
 }
 
+/** The saved series cover for this chapter, when it still exists on disk. */
+fun WebChapterRecord.coverFile(context: Context): File? = WebChapterStore.coverFile(context, this)
+
 /**
  * The web reader's chapter history and its translated pages on disk.
  *
@@ -63,7 +68,21 @@ data class WebChapterRecord(
  */
 class WebChapterStore(context: Context) {
 
-    private val root = File(context.filesDir, "web-chapters").apply { mkdirs() }
+    companion object {
+        private const val COVER_DIR = "web-chapters"
+        private const val RECORD_FILE = "chapter.json"
+        private const val MAX_COVER_BYTES = 4 * 1024 * 1024
+
+        fun coverFile(context: Context, record: WebChapterRecord): File? =
+            coverFile(File(File(context.filesDir, COVER_DIR), record.key), record.cover)
+
+        fun coverFile(dir: File, name: String): File? {
+            if (name.isBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) return null
+            return File(dir, name).takeIf { it.isFile && it.length() > 0 }
+        }
+    }
+
+    private val root = File(context.filesDir, COVER_DIR).apply { mkdirs() }
     private val sessionFile = File(root, "session.json")
     private val json = Json {
         ignoreUnknownKeys = true
@@ -172,6 +191,7 @@ class WebChapterStore(context: Context) {
                 lastReadAt = existing?.lastReadAt ?: now,
                 scrollY = existing?.scrollY ?: 0,
                 variant = variant.ifBlank { existing?.variant.orEmpty() },
+                cover = existing?.cover.orEmpty(),
             )
             writeRecord(record)
             // A page on disk is already a resumable session, even if the process dies before the
@@ -180,6 +200,60 @@ class WebChapterStore(context: Context) {
         }
         refreshHistory()
         return page
+    }
+
+    /**
+     * Caches the series cover beside the chapter's pages so the history keeps showing it after
+     * the site is offline or the image cache is cleared. Returns the saved file name.
+     */
+    fun putCover(url: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty() || bytes.size > MAX_COVER_BYTES) return null
+        val normalized = WebChapterIndex.normalizeUrl(url) ?: return null
+        val key = load(normalized)?.key ?: WebChapterIndex.keyOf(normalized)
+        val dir = File(root, key).apply { mkdirs() }
+        val name = coverName(bytes) ?: return null
+        val target = File(dir, name)
+        val written = runCatching {
+            val temp = File(dir, "$name.tmp")
+            temp.writeBytes(bytes)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            target.isFile && target.length() > 0
+        }.getOrDefault(false)
+        if (!written) return null
+        synchronized(lock) {
+            val existing = readRecord(key)
+            val previous = existing?.cover.orEmpty()
+            if (previous.isNotBlank() && previous != name) File(dir, previous).delete()
+            val now = System.currentTimeMillis()
+            val record = (existing ?: WebChapterRecord(url = normalized, key = key, updatedAt = now, lastReadAt = now))
+                .copy(cover = name)
+            writeRecord(record)
+        }
+        refreshHistory()
+        return name
+    }
+
+    /** The cached cover file for [record], or null when it was never saved or was pruned. */
+    fun coverFile(record: WebChapterRecord): File? = coverFile(File(root, record.key), record.cover)
+
+    private fun coverName(bytes: ByteArray): String? = when {
+        bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "cover.png"
+        bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte() -> "cover.webp"
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "cover.jpg"
+        bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte() -> "cover.gif"
+        else -> null
     }
 
     /** Saves the page's title and identity once the reader knows them. */
@@ -360,8 +434,4 @@ class WebChapterStore(context: Context) {
 
     @Serializable
     private data class SessionFile(val url: String)
-
-    private companion object {
-        const val RECORD_FILE = "chapter.json"
-    }
 }

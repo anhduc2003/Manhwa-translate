@@ -161,4 +161,44 @@ class WebChapterIndexTest {
         assertEquals("Chapter 4", WebChapterIndex.cleanTitle("  Chapter\n4  "))
         assertEquals("fallback", WebChapterIndex.cleanTitle("", "fallback"))
     }
+
+    @Test
+    fun `the series cover is read from the last open graph image`() {
+        val html = """
+            <html><head>
+              <meta property="og:image" content="https://media.omegascans.org/preview-wide.jpg"/>
+              <meta property="og:image:width" content="120"/>
+              <meta property="og:image" content="https://media.omegascans.org/file/cover.webp"/>
+              <meta name="twitter:image" content="https://media.omegascans.org/preview-wide.jpg"/>
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://media.omegascans.org/file/cover.webp",
+            WebChapterIndex.coverUrl(html, "https://omegascans.org/series/currently-filming/chapter-2"),
+        )
+    }
+
+    @Test
+    fun `the cover resolves a relative meta image and falls back to a cover img`() {
+        assertEquals(
+            "https://manga18fx.com/webtoon/ace-3905.jpg",
+            WebChapterIndex.coverUrl(
+                """<meta property="og:image" content="/webtoon/ace-3905.jpg">""",
+                "https://manga18fx.com/manga/ace/chapter-147",
+            ),
+        )
+        assertEquals(
+            "https://cdn.example/covers/ace.png",
+            WebChapterIndex.coverUrl(
+                """<img class="series-cover" src="https://cdn.example/covers/ace.png">""",
+                "https://site.example/manga/ace/chapter-1",
+            ),
+        )
+        assertNull(
+            WebChapterIndex.coverUrl(
+                """<img class="site-logo" src="https://cdn.example/logo.png">""",
+                "https://site.example/manga/ace/chapter-1",
+            ),
+        )
+    }
 }
