@@ -137,7 +137,8 @@ class TextEraser(
                 }
             }
         } else if (requested == EraseMode.SOLID) {
-            erased = fillWithLineTints(target, mask)
+            if (usesLineGradients(target, mask)) erased = fillWithLineGradients(target, mask)
+            if (erased == 0) erased = fillWithLineTints(target, mask)
             if (erased == 0) erased = eraseSolid(target, mask, mask.surface)
         } else if (requested == EraseMode.PATCH) {
             erased = fillWithPatches(target, mask) + finishRegion(target, mask)
@@ -169,7 +170,22 @@ class TextEraser(
     private fun eraseAuto(target: ArgbImage, mask: TextMask): EraseStats {
         // A bubble whose tone changes between its lines cannot be described by one surface: the
         // fit follows the brighter half and paints it over the darker half. Each line's own
-        // median colour is the local answer, so use it before asking the surface or the model.
+        // ground is the local answer, so follow it before asking the surface or the model.
+        // A bubble whose ground changes from one line to the next — or a single line cut by a panel
+        // border — is the case a line-by-line fill answers. An ordinary bubble on uniform paper
+        // keeps the fitted surface or patch path below, where it is already exact.
+        if (usesLineGradients(target, mask)) {
+            val gradient = fillWithLineGradients(target, mask)
+            if (gradient > 0) {
+                val residual = if (options.removeResidualInk) eraseResidualInk(target, mask) else 0
+                return EraseStats(
+                    mode = EraseMode.SOLID,
+                    pixelsErased = gradient + residual,
+                    usedSurface = true,
+                    choice = "line gradients across ${mask.lineBoxes.size} lines",
+                )
+            }
+        }
         val tinted = fillWithLineTints(target, mask, allowFlat = true)
         if (tinted > 0) {
             return EraseStats(
@@ -742,7 +758,163 @@ class TextEraser(
         return erased
     }
 
-    /** Cleanup that is the same whichever fill won: leftover ink and the compression halo. */
+    /**
+     * True when the lines sit on more than one ground: a bubble crossing from page to panel, or a
+     * translucent bubble whose tone changes between its lines. Uniform paper and a single fitted
+     * surface stay on the cheaper path.
+     */
+    private fun usesLineGradients(target: ArgbImage, mask: TextMask): Boolean {
+        val boxes = mask.lineBoxes
+        if (boxes.isEmpty() || boxes.toSet().size != boxes.size) return false
+        if (boxes.size == 1) {
+            // A single line on one ground keeps the fitted surface. The exception is the line that
+            // sits exactly on a panel border: white above, shaded below. The jump is large and
+            // unmistakable, unlike the gentle gradient of a shaded bubble.
+            val line = boxes.first()
+            val above = stripColour(target, line.left, line.right, line.top - SIDE_SAMPLE + 1, line.top)
+            val below = stripColour(target, line.left, line.right, line.bottom, line.bottom + SIDE_SAMPLE - 1)
+            return above != null && below != null &&
+                !isInkStrip(above) && !isInkStrip(below) &&
+                Colors.distance(above, below) >= PANEL_SHIFT
+        }
+        var spread = 0f
+        val tints = mask.lineTints.map { it.argb }
+        for (i in tints.indices) {
+            for (j in i + 1 until tints.size) {
+                spread = maxOf(spread, Colors.distance(tints[i], tints[j]))
+            }
+        }
+        return spread >= SPLIT_TINT_MIN
+    }
+
+    private fun isInkStrip(colour: Int): Boolean = Colors.luminance(colour) < 50f
+
+    /**
+     * Rebuilds each line from the background beside it, in both directions.
+     *
+     * A bubble that crosses the page and a panel has one tone at the top and another at the bottom;
+     * a single fitted surface follows the brighter half and a flat median leaves a coloured band.
+     * The ground beside each line moves with the same gradient the line crosses, so every row takes
+     * the colours just outside its box on the left and right, every column takes the clean strips
+     * above and below, and the two are mixed. The fill covers the line's own outline too, which is
+     * what removes the white ghost a tight glyph mask leaves behind, and it never reaches past the
+     * frame or across a panel border.
+     */
+    private fun fillWithLineGradients(target: ArgbImage, mask: TextMask): Int {
+        if (!options.matchBackground) return 0
+        val lines = mask.lineBoxes
+        if (lines.isEmpty()) return 0
+        val source = ArgbImage(target.width, target.height, target.pixels.copyOf())
+        var written = 0
+        val ring = mask.frame?.ring
+        // The glyph mask stops at the black body of the lettering. The outline around it is the
+        // same white as a page or a bright bubble, so measuring it as a second ink fails exactly
+        // where it matters; growing the mask by the outline's width covers it geometrically.
+        val grown = mask.data.copyOf()
+        Morphology.dilateOctagonal(grown, mask.width, mask.height, OUTLINE_GROW)
+        for (line in lines) {
+            val tint = mask.lineTints.firstOrNull { it.box == line }?.argb ?: 0
+            val below = stripColour(source, line.left, line.right, line.bottom, line.bottom + SIDE_SAMPLE - 1)
+            val above = stripColour(source, line.left, line.right, line.top - SIDE_SAMPLE + 1, line.top)
+            val reference = when {
+                tint != 0 -> tint
+                below != null -> below
+                above != null -> above
+                else -> 0
+            }
+            if (reference == 0) continue
+            val reach = OUTLINE_GROW + 1
+            val fill = RectI(
+                line.left - reach,
+                line.top - reach,
+                line.right + reach,
+                line.bottom + reach,
+            ).clamped(target.width, target.height) ?: continue
+            if (fill.width <= 1 || fill.height <= 1) continue
+            // The same ground may run above or below the line; a panel border is the case where it
+            // does not. Only strips that match the measured ground take part, so a line sitting at
+            // the page's edge does not pull the white margin down into the bubble.
+            val topGround = above?.takeIf { sameGround(it, reference) }
+            val bottomGround = below?.takeIf { sameGround(it, reference) }
+            for (y in fill.top until fill.bottom) {
+                val leftColour = stripColour(source, fill.left - SIDE_SAMPLE, fill.left - 1, y, y + 1)
+                    ?.takeIf { sameGround(it, reference) }
+                val rightColour = stripColour(source, fill.right, fill.right + SIDE_SAMPLE - 1, y, y + 1)
+                    ?.takeIf { sameGround(it, reference) }
+                val horizontal = when {
+                    leftColour != null && rightColour != null -> leftColour to rightColour
+                    leftColour != null -> leftColour to leftColour
+                    rightColour != null -> rightColour to rightColour
+                    else -> null
+                }
+                val verticalShare = (y - line.top).toFloat() / line.height.coerceAtLeast(1)
+                val vertical = when {
+                    topGround != null && bottomGround != null ->
+                        Colors.blend(topGround, bottomGround, verticalShare.coerceIn(0f, 1f))
+                    topGround != null -> topGround
+                    bottomGround != null -> bottomGround
+                    else -> reference
+                }
+                for (x in fill.left until fill.right) {
+                    val localX = x - mask.left
+                    val localY = y - mask.top
+                    if (localX !in 0 until mask.width || localY !in 0 until mask.height) continue
+                    val local = localY * mask.width + localX
+                    if (grown[local].toInt() == 0) continue
+                    if (ring != null && ring[local].toInt() != 0) continue
+                    val colour = if (horizontal != null) {
+                        val share = (x - line.left).toFloat() / line.width.coerceAtLeast(1)
+                        val side = Colors.blend(horizontal.first, horizontal.second, share.coerceIn(0f, 1f))
+                        // The row says which way the ground moves across the line; the clean strips
+                        // above and below say how it moves down the bubble. Mixing both keeps a
+                        // translucent bubble's gradient instead of a band of one side's colour.
+                        Colors.blend(side, vertical, VERTICAL_MIX)
+                    } else {
+                        vertical
+                    }
+                    target.set(x, y, colour)
+                    written++
+                }
+            }
+        }
+        return written
+    }
+
+    /** Median colour of a horizontal or vertical strip, or null when it lies off the page. */
+    private fun stripColour(
+        image: ArgbImage,
+        left: Int,
+        right: Int,
+        top: Int,
+        bottom: Int,
+    ): Int? {
+        val l = left.coerceIn(0, image.width)
+        val r = right.coerceIn(0, image.width)
+        val t = top.coerceIn(0, image.height)
+        val b = bottom.coerceIn(0, image.height)
+        if (l >= r || t >= b) return null
+        val reds = ArrayList<Int>(maxOf(1, (r - l) * (b - t)))
+        val greens = ArrayList<Int>(reds.size)
+        val blues = ArrayList<Int>(reds.size)
+        for (y in t until b) {
+            for (x in l until r) {
+                val pixel = image.get(x, y)
+                reds += Colors.red(pixel)
+                greens += Colors.green(pixel)
+                blues += Colors.blue(pixel)
+            }
+        }
+        if (reds.isEmpty()) return null
+        reds.sort()
+        greens.sort()
+        blues.sort()
+        val middle = reds.size / 2
+        return Colors.opaque(reds[middle], greens[middle], blues[middle])
+    }
+
+    private fun sameGround(strip: Int?, reference: Int): Boolean =
+        strip != null && reference != 0 && Colors.distance(strip, reference) < GROUND_SHIFT
+
     /**
      * Fills a hole whose bubble changes tone between lines with each line's own background colour.
      *
@@ -847,6 +1019,16 @@ class TextEraser(
         const val MAX_LINE_TINT_TEXTURE = 6f
         /** A mask this large covers the bubble itself, not just its letters. */
         const val OVERGROWN_COVERAGE = 0.35f
+        /** Width of the clean strip read beside a line, in pixels. */
+        const val SIDE_SAMPLE = 6
+        /** Colour distance above which a strip is a different ground, not the same bubble. */
+        const val GROUND_SHIFT = 38f
+        /** How far the glyph mask grows to cover the outline drawn around the letters. */
+        const val OUTLINE_GROW = 4
+        /** Share of the clean ground above and below a line mixed into its left-to-right fill. */
+        const val VERTICAL_MIX = 0.45f
+        /** Ground jump that marks a single line sitting on a panel border. */
+        const val PANEL_SHIFT = 70f
         const val MODEL_MARGIN_FLOOR = 2f
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f

@@ -60,6 +60,20 @@ class RegionSplitterTest {
         assertEquals(RectI(572, 1241, 825, 1350), split[1].box)
     }
 
+    /** A panel border with no stroke in the gap: the ground jumps from white page to shaded panel. */
+    @Test
+    fun `lines are cut where the page turns into a shaded panel`() {
+        val image = page()
+        for (y in 44 until 100) {
+            for (x in 0 until 1080) image.set(x, y, Colors.opaque(150, 130, 135))
+        }
+        val double = region(
+            line(96, 20, 404, 40, "ABOVE"),
+            line(96, 48, 404, 68, "BELOW"),
+        )
+        assertEquals(2, RegionSplitter.split(image, listOf(double)).size)
+    }
+
     /** Two bubbles that touch, so the gap alone cannot separate them: the edge in the band does. */
     @Test
     fun `bubbles that touch are cut at the edge between them`() {
