@@ -779,6 +779,30 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             return restored;
           };
 
+          // A WebView's own scroll callback is not guaranteed to see the page scroll, so the
+          // script watches the DOM scroll and tells the app which strip is in view. The app only
+          // uses it to promote that strip; the page never receives anything back.
+          window.__mtWatchScroll = function () {
+            if (window.__mtScrollBound) return;
+            window.__mtScrollBound = true;
+            var timer = 0;
+            function scheduleFocus() {
+              clearTimeout(timer);
+              timer = setTimeout(function () {
+                try {
+                  if (window.MTFocus && window.__mtFocusImage) {
+                    var src = window.__mtFocusImage();
+                    if (src) window.MTFocus.focus(src);
+                  }
+                } catch (e) {}
+              }, 120);
+            }
+            // The window scrolls on most sites; a reader that puts the chapter in an inner
+            // scroll container only reports the event to document in the capture phase.
+            window.addEventListener('scroll', scheduleFocus, { passive: true });
+            document.addEventListener('scroll', scheduleFocus, true);
+          };
+
           if (typeof MutationObserver === 'function' && !window.__mtReapplyObserver) {
             var reapplyScheduled = false;
             window.__mtReapplyObserver = new MutationObserver(function () {

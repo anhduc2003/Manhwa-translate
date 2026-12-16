@@ -59,6 +59,8 @@ class AdBlockerTest {
         assertTrue(script.contains("__mtScan"))
         assertTrue(script.contains("__mtApply"))
         assertTrue(script.contains("__mtReset"))
+        assertTrue(script.contains("__mtFocusImage"))
+        assertTrue(script.contains("__mtWatchScroll"))
         assertTrue(script.contains("JSON.stringify"))
         assertFalse(script.contains("toDataURL"))
         assertFalse(script.contains("ManhwaTranslate.submit"))

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -304,7 +305,7 @@ fun WebReaderScreen(
      */
     fun scanVisible(target: WebView? = webView) {
         val view = target ?: return
-        if (!pageLoaded || !viewModel.state.value.autoTranslate) return
+        if (view !== webView || !pageLoaded || !viewModel.state.value.autoTranslate) return
         view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
             val focused = unwrapJavascriptJson(raw)
             if (focused.startsWith("http")) viewModel.focusImage(focused)
@@ -379,6 +380,7 @@ fun WebReaderScreen(
         var quietRounds = 0
         while (isActive) {
             if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
+            visibleImage(view)?.let { src -> viewModel.focusImage(src) }
             val found = scanImages(view)
             if (found.isEmpty()) {
                 quietRounds++
@@ -738,6 +740,20 @@ fun WebReaderScreen(
                         }
 
                         webView = this
+                        val host = this
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun focus(src: String?) {
+                                    host.post {
+                                        if (webView !== host) return@post
+                                        viewModel.focusImage(src)
+                                        scanVisible(host)
+                                    }
+                                }
+                            },
+                            "MTFocus",
+                        )
                         var scrollScanToken = 0
                         setOnScrollChangeListener { _, _, scrollY, _, _ ->
                             viewModel.onScroll(scrollY)
@@ -961,6 +977,14 @@ private const val QUIET_SCANS_BEFORE_SLOWING = 10
 private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->
     view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { raw ->
         continuation.resume(parseScannedImages(raw))
+    }
+}
+
+/** The source URL of the strip nearest the middle of the viewport, if the page reports one. */
+private suspend fun visibleImage(view: WebView): String? = suspendCancellableCoroutine { continuation ->
+    view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
+        val value = unwrapJavascriptJson(raw)
+        continuation.resume(value.takeIf { it.startsWith("http") })
     }
 }
 
@@ -1859,6 +1883,7 @@ private fun injectReaderScripts(
     view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
     view.evaluateJavascript(blocker.imageBridgeScript, null)
     viewModel.primeScript(url)?.let { prime -> view.evaluateJavascript(prime, null) }
+    view.evaluateJavascript("window.__mtWatchScroll && window.__mtWatchScroll()", null)
     if (state.adBlockEnabled) {
         val css = JSONObject.quote(blocker.cssFor(url))
         view.evaluateJavascript(
