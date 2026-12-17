@@ -70,6 +70,31 @@ class RubyFilterTest {
     }
 
     @Test
+    fun `a separated furigana block inside the bubble is absorbed, not translated`() {
+        val main = region(
+            TextLine(RectI(100, 100, 160, 220), "残った"),
+            TextLine(RectI(70, 100, 100, 220), "二流"),
+        )
+        val ruby = region(TextLine(RectI(130, 110, 142, 150), "のこ"))
+
+        val absorbed = RubyFilter.absorbFragments(listOf(main, ruby))
+
+        assertEquals(1, absorbed.size)
+        assertEquals(1, absorbed.first().ruby.size)
+        assertEquals("のこ", absorbed.first().ruby.first().text)
+    }
+
+    @Test
+    fun `a separate short bubble is not mistaken for furigana`() {
+        val main = region(TextLine(RectI(100, 100, 160, 220), "残った"))
+        val shout = region(TextLine(RectI(300, 120, 340, 200), "えっ"))
+
+        val absorbed = RubyFilter.absorbFragments(listOf(main, shout))
+
+        assertEquals(2, absorbed.size)
+    }
+
+    @Test
     fun `a non-Japanese page is left untouched`() {
         val line = TextLine(RectI(100, 100, 300, 140), "Hello there")
         val original = region(line)

@@ -86,6 +86,37 @@ class SfxFilterTest {
     }
 
     @Test
+    fun `a giant white effect on a black panel is kept as artwork`() {
+        val image = ArgbImage.filled(1115, 1600, Colors.opaque(10, 10, 10))
+        val box = RectI(386, 928, 540, 1174)
+        val region = TextRegion(
+            id = 8,
+            box = box,
+            lines = listOf(
+                TextLine(RectI(box.left, box.top, box.right, box.centerY), "0"),
+                TextLine(RectI(box.left, box.centerY, box.right, box.bottom), "N"),
+            ),
+            text = "0 N",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a small two character bubble shout is dialogue`() {
+        val image = ArgbImage.filled(1115, 1600, Colors.opaque(250, 250, 250))
+        val box = RectI(283, 611, 322, 678)
+        val region = TextRegion(
+            id = 9,
+            box = box,
+            lines = listOf(TextLine(box, "えっ")),
+            text = "えっ",
+        )
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
     fun `turning the filter off never skips anything`() {
         val (image, region) = artworkPage()
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.OFF)
