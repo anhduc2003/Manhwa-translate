@@ -29,6 +29,63 @@ object RubyFilter {
     /** How far the search for the kanji a ruby run belongs to reaches, in ruby heights. */
     private const val ADJACENCY_HEIGHTS = 2.2f
 
+    /**
+     * Absorbs small kana/OCR fragments that sit inside a larger dialogue region.
+     *
+     * ML Kit can return each furigana run as its own block, so grouping sees two regions at the
+     * same place and only the large one reaches [refine]. The leftover block is then translated
+     * and drawn as a tiny line of its own. When a tiny block lies inside a larger Japanese region
+     * and is shorter than that region's lettering, it is part of the same lettering: move its box
+     * into the main region's ruby spans (so the eraser still covers it) and drop the separate
+     * region. Small separate speech bubbles are not contained by the main box and stay untouched.
+     */
+    fun absorbFragments(regions: List<TextRegion>): List<TextRegion> {
+        if (regions.size < 2) return regions
+        val working = ArrayList(regions)
+        var changed = true
+        while (changed) {
+            changed = false
+            outer@ for (index in working.indices) {
+                val candidate = working[index]
+                if (!isFragment(candidate)) continue
+                val mainIndex = working.indices
+                    .filter { it != index && isFragmentHost(candidate, working[it]) }
+                    .maxByOrNull { working[it].box.area }
+                    ?: continue
+                val main = working[mainIndex]
+                val spans = candidate.lines
+                    .ifEmpty { listOf(TextLine(candidate.box, candidate.text)) }
+                    .filter { it.text.isNotBlank() }
+                    .map { RubySpan(it.box, it.text) }
+                working[mainIndex] = main.copy(ruby = main.ruby + candidate.ruby + spans)
+                working.removeAt(index)
+                changed = true
+                break@outer
+            }
+        }
+        return working
+    }
+
+    private fun isFragment(region: TextRegion): Boolean =
+        region.text.isNotBlank() &&
+            region.letterCount <= 8 &&
+            region.lines.size <= 2 &&
+            !region.text.contains('?') && !region.text.contains('!') &&
+            !region.text.contains('？') && !region.text.contains('！')
+
+    private fun isFragmentHost(fragment: TextRegion, main: TextRegion): Boolean {
+        if (main === fragment || main.text.isBlank()) return false
+        if (main.box.area < fragment.box.area * 2) return false
+        if (main.box.height < fragment.box.height * 1.25f) return false
+        val median = median(main.lines.map { it.box.height })
+        if (fragment.box.height > median * 0.75f) return false
+        if (!main.box.expanded(6).contains(fragment.box.centerX, fragment.box.centerY)) return false
+        // A fragment whose own box carries a full sentence is a separate caption/bubble that
+        // happens to share a parent box; only the short ruby-like runs belong to the main block.
+        return fragment.letterCount < main.letterCount ||
+            fragment.lines.all { line -> isKanaOnly(line.text) || containsKanji(line.text) }
+    }
+
     fun refine(region: TextRegion): TextRegion {
         if (region.lines.isEmpty() || !hasJapanese(region.text)) return region
         val ruby = ArrayList<RubySpan>()

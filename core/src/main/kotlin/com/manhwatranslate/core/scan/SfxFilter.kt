@@ -51,13 +51,29 @@ object SfxFilter {
 
         val lineCount = region.lines.size.coerceAtLeast(1)
         val charHeight = region.box.height.toFloat() / lineCount
-        val relativeHeight = charHeight / pageWidth.toFloat()
+        // A vertical Japanese column's box is as tall as the whole sentence, not one glyph. Divide
+        // by the letters it holds before comparing with the page, or every tategaki line looks
+        // like display lettering. A single drawn effect such as "8" or "ワッ" still stays large.
+        val vertical = region.box.height > region.box.width * 1.4f
+        val glyphHeight = if (vertical && letters > 0) {
+            region.box.height.toFloat() / letters.coerceAtMost(12)
+        } else {
+            charHeight
+        }
+        val relativeHeight = glyphHeight / pageWidth.toFloat()
         if (relativeHeight > 0.055f) {
             score += 2
             reasons += "chữ quá lớn so với trang"
         } else if (relativeHeight > 0.04f) {
             score += 1
             reasons += "chữ lớn"
+        }
+        // White-on-black effects and giant hand-drawn kana have a quiet surround too: the black
+        // panel behind them looks like uniform paper. A single glyph several percent of the page
+        // wide is artwork, not a bubble line, even when that test would otherwise subtract points.
+        if (letters <= 2 && relativeHeight > 0.06f) {
+            reasons += "một ký tự hiển thị lớn trên tranh"
+            return SfxAnalysis(true, maxOf(score, sensitivity.threshold), reasons)
         }
 
         val surround = surroundStats(image, region)

@@ -1424,10 +1424,11 @@ class TranslationPipeline(
             }
         // Furigana is filtered before the reading order is fixed: a ruby run that OCR returned as
         // its own tiny line would otherwise be ordered as a line of dialogue.
+        val withFragments = if (profile.rubyFilter) RubyFilter.absorbFragments(split) else split
         val withoutRuby = if (profile.rubyFilter) {
-            split.map { RubyFilter.refine(it) }.filter { it.text.isNotBlank() }
+            withFragments.map { RubyFilter.refine(it) }.filter { it.text.isNotBlank() }
         } else {
-            split
+            withFragments
         }
         val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(
             page,
