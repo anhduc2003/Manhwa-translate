@@ -13,6 +13,45 @@ import org.junit.jupiter.api.Test
 
 class TextMaskBuilderTest {
 
+    @Test
+    fun `a vertical column mask leaves the bubble outline alone`() {
+        val image = ArgbImage.filled(300, 300, Colors.opaque(252, 252, 252))
+        val outline = RectI(40, 40, 260, 260)
+        for (y in outline.top until outline.bottom) {
+            for (x in outline.left until outline.right) {
+                if (x < outline.left + 5 || x >= outline.right - 5 ||
+                    y < outline.top + 5 || y >= outline.bottom - 5
+                ) {
+                    image.set(x, y, Colors.opaque(12, 12, 12))
+                }
+            }
+        }
+        val columns = listOf(70, 110, 150, 190).map { x ->
+            for (y in 75 until 225) {
+                for (dx in 0 until 6) image.set(x + dx, y, Colors.opaque(12, 12, 12))
+            }
+            TextLine(RectI(x, 75, x + 6, 225), "縦")
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(70, 75, 196, 225),
+            lines = columns,
+            text = "縦縦縦縦",
+            orientation = com.manhwatranslate.core.model.LetteringOrientation.VERTICAL,
+        )
+        val mask = TextMaskBuilder().build(image, region) ?: error("no mask")
+        TextEraser(EraseOptions(mode = EraseMode.SOLID)).erase(image, mask)
+
+        assertTrue(
+            Colors.luminance(image.get(42, 150)) < 50f,
+            "the bubble outline was painted over by the vertical-column mask",
+        )
+        assertTrue(
+            Colors.luminance(image.get(72, 150)) > 200f,
+            "the vertical column glyph was not erased",
+        )
+    }
+
     private val builder = TextMaskBuilder()
 
     private val textBlock = RectI(120, 90, 180, 110)
