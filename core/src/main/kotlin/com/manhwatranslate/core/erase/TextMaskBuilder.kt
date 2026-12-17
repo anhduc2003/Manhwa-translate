@@ -168,10 +168,18 @@ class TextMaskBuilder(
         val splitError = if (hasSecondaryBackgroundInCollar(pixels, roi, paper)) 40f else 0f
         val surfaceError = maxOf(surface?.fitError ?: 0f, splitError)
         val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region))
-        val segmentLineHeight = maxOf(
-            medianLineHeight(region),
-            ((region.eraseBoxes.maxOfOrNull { it.height } ?: 0) * 0.75f).toInt(),
-        )
+        // In tategaki a line box is a whole column: its height is the sentence, not the font.
+        // Using that height as the segmenter's line height makes its neighbourhood as tall as the
+        // bubble, so the corridor and the fill swallow the bubble outline. The line's thickness is
+        // the glyph size on the vertical axis.
+        val segmentLineHeight = if (isVerticalRegion(region)) {
+            medianLineHeight(region)
+        } else {
+            maxOf(
+                medianLineHeight(region),
+                ((region.eraseBoxes.maxOfOrNull { it.height } ?: 0) * 0.75f).toInt(),
+            )
+        }
         val segmented = segmenter.segment(
             pixels = pixels,
             width = width,
@@ -1197,6 +1205,15 @@ class TextMaskBuilder(
             it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' || it in '\uAC00'..'\uD7AF'
         }
         return if (cjk && medianHeight > medianWidth * 1.4f) medianWidth else medianHeight
+    }
+
+    private fun isVerticalRegion(region: TextRegion): Boolean {
+        if (region.orientation == com.manhwatranslate.core.model.LetteringOrientation.VERTICAL) return true
+        val lines = region.eraseBoxes
+        if (lines.isEmpty()) return false
+        val heights = lines.map { it.height.coerceAtLeast(1) }.sorted()
+        val widths = lines.map { it.width.coerceAtLeast(1) }.sorted()
+        return heights[heights.size / 2] > widths[widths.size / 2] * 1.4f
     }
 
     /**
