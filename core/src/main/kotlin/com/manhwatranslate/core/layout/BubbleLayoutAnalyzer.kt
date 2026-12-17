@@ -476,43 +476,63 @@ object BubbleLayoutAnalyzer {
         image: ArgbImage,
         regions: List<TextRegion>,
         rightToLeft: Boolean = false,
+        panels: List<RectI> = emptyList(),
     ): List<TextRegion> {
         if (regions.size <= 1) return regions
+        if (panels.isNotEmpty()) {
+            val remaining = regions.toMutableList()
+            val ordered = ArrayList<TextRegion>(regions.size)
+            val sortedPanels = panels.sortedWith(
+                compareBy<RectI> { it.top / 48 }.thenBy { if (rightToLeft) -it.left else it.left },
+            )
+            for (panel in sortedPanels) {
+                val inside = remaining.filter { panel.contains(it.box.centerX, it.box.centerY) }
+                if (inside.isEmpty()) continue
+                remaining.removeAll(inside)
+                ordered += sortWithin(inside, rightToLeft)
+            }
+            if (remaining.isNotEmpty()) ordered += sortWithin(remaining, rightToLeft)
+            return ordered.mapIndexed { index, region -> region.copy(id = index) }
+        }
         val sortedByTop = regions.sortedBy { it.box.top }
-        val panels = ArrayList<MutableList<TextRegion>>()
-        var currentPanel = mutableListOf(sortedByTop.first())
-        var panelBottom = sortedByTop.first().box.bottom
+        val bands = ArrayList<MutableList<TextRegion>>()
+        var currentBand = mutableListOf(sortedByTop.first())
+        var bandBottom = sortedByTop.first().box.bottom
 
         for (index in 1 until sortedByTop.size) {
             val region = sortedByTop[index]
-            val gap = region.box.top - panelBottom
-            if (gap > 20 && hasHorizontalGutter(image, panelBottom, region.box.top)) {
-                panels += currentPanel
-                currentPanel = mutableListOf(region)
-                panelBottom = region.box.bottom
+            val gap = region.box.top - bandBottom
+            if (gap > 20 && hasHorizontalGutter(image, bandBottom, region.box.top)) {
+                bands += currentBand
+                currentBand = mutableListOf(region)
+                bandBottom = region.box.bottom
             } else {
-                currentPanel += region
-                panelBottom = maxOf(panelBottom, region.box.bottom)
+                currentBand += region
+                bandBottom = maxOf(bandBottom, region.box.bottom)
             }
         }
-        panels += currentPanel
+        bands += currentBand
 
         val ordered = ArrayList<TextRegion>(regions.size)
-        for (panel in panels) {
-            val sorted = panel.sortedWith(
-                if (rightToLeft) {
-                    // Manga bubbles that share a row can differ by a few pixels in their top edge;
-                    // a wider row bucket keeps a right-hand bubble ahead of the left one while
-                    // still putting a genuinely lower row below.
-                    compareBy<TextRegion> { it.box.top / 48 }.thenByDescending { it.box.right }
-                } else {
-                    compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left }
-                },
-            )
-            ordered += sorted
+        for (band in bands) {
+            ordered += sortWithin(band, rightToLeft)
         }
         return ordered.mapIndexed { index, region -> region.copy(id = index) }
     }
+
+    /**
+     * Reading order inside one panel: rows first, then the page direction. Manga bubbles that share
+     * a row can differ by a few pixels in their top edge; a wider row bucket keeps a right-hand
+     * bubble ahead of the left one while still putting a genuinely lower row below.
+     */
+    private fun sortWithin(regions: List<TextRegion>, rightToLeft: Boolean): List<TextRegion> =
+        regions.sortedWith(
+            if (rightToLeft) {
+                compareBy<TextRegion> { it.box.top / 48 }.thenByDescending { it.box.right }
+            } else {
+                compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left }
+            },
+        )
 
     private fun hasHorizontalGutter(image: ArgbImage, fromY: Int, toY: Int): Boolean {
         val yStart = (fromY + 2).coerceIn(0, image.height - 1)

@@ -4,6 +4,7 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FaceCoverage
+import com.manhwatranslate.core.model.ComicPagePlan
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
@@ -142,9 +143,16 @@ class TranslationEngine(
             script = options.script,
             target = options.target,
             minLetterCount = options.minLetterCount,
+            comicMode = result.comicPlan?.mode ?: options.comicMode,
         )
         val translations = mergeTranslations(result.translations, batch.translations)
-        val image = recompose(result.cleanedImage, result.regions, translations, settings)
+        val image = recompose(
+            cleaned = result.cleanedImage,
+            regions = result.regions,
+            translations = translations,
+            settings = settings,
+            comicPlan = result.comicPlan,
+        )
         return result.copy(
             image = image,
             translations = translations,
@@ -168,7 +176,13 @@ class TranslationEngine(
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-    ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
+        comicPlan: ComicPagePlan? = null,
+    ): ArgbImage = createPipeline(settings).recompose(
+        cleaned,
+        regions,
+        translations,
+        if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
+    )
 
     /**
      * The page image and the face each block on it was set in, from one layout pass. The editor
@@ -180,8 +194,13 @@ class TranslationEngine(
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-    ): TranslationPipeline.PageRender =
-        createPipeline(settings).render(cleaned, regions, translations, options)
+        comicPlan: ComicPagePlan? = null,
+    ): TranslationPipeline.PageRender = createPipeline(settings).render(
+        cleaned,
+        regions,
+        translations,
+        if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
+    )
 
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))

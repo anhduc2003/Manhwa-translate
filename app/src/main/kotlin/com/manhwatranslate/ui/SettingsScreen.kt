@@ -114,7 +114,7 @@ import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.LetteringCoverage
 import com.manhwatranslate.core.layout.ManhwaFonts
-import com.manhwatranslate.core.model.ComicMode
+import com.manhwatranslate.core.model.ComicModePreference
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceLanguage
@@ -325,8 +325,12 @@ internal fun SettingsContent(
                 item {
                     ComicModeCard(
                         palette = palette,
-                        selected = settings.comicMode,
-                        onSelect = { mode -> onUpdate { it.switchComicMode(mode) } },
+                        selected = settings.comicModePreference,
+                        colorizeManga = settings.colorizeManga,
+                        onColorizeManga = { value -> onUpdate { it.copy(colorizeManga = value) } },
+                        translateSfx = settings.translateSfx,
+                        onTranslateSfx = { value -> onUpdate { it.copy(translateSfx = value) } },
+                        onSelect = { preference -> onUpdate { it.withComicModePreference(preference) } },
                     )
                 }
 
@@ -649,8 +653,12 @@ private fun SettingsTopBar(
 @Composable
 private fun ComicModeCard(
     palette: SettingsPalette,
-    selected: ComicMode,
-    onSelect: (ComicMode) -> Unit,
+    selected: ComicModePreference,
+    colorizeManga: Boolean,
+    onColorizeManga: (Boolean) -> Unit,
+    translateSfx: Boolean,
+    onTranslateSfx: (Boolean) -> Unit,
+    onSelect: (ComicModePreference) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSectionLabel("Chế độ truyện", palette)
@@ -668,13 +676,13 @@ private fun ComicModeCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ComicMode.entries.forEachIndexed { index, mode ->
+                    ComicModePreference.entries.forEachIndexed { index, preference ->
                         SegmentedButton(
-                            selected = selected == mode,
-                            onClick = { onSelect(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(index, ComicMode.entries.size),
+                            selected = selected == preference,
+                            onClick = { onSelect(preference) },
+                            shape = SegmentedButtonDefaults.itemShape(index, ComicModePreference.entries.size),
                         ) {
-                            Text(mode.shortLabel, maxLines = 1)
+                            Text(preference.shortLabel, maxLines = 1)
                         }
                     }
                 }
@@ -684,20 +692,60 @@ private fun ComicModeCard(
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
-                if (selected.isManga) {
-                    Text(
-                        text = "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái",
-                        color = palette.accentPink,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                } else {
-                    Text(
-                        text = "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống",
-                        color = palette.accentPurple,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                Text(
+                    text = when (selected) {
+                        ComicModePreference.AUTO ->
+                            "Đọc màu và bố cục trang để chọn · có thể đổi cho từng chương"
+                        ComicModePreference.MANGA ->
+                            "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái · giữ đen trắng"
+                        ComicModePreference.MANHWA ->
+                            "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống · giữ màu gốc"
+                    },
+                    color = if (selected == ComicModePreference.MANGA) {
+                        palette.accentPink
+                    } else {
+                        palette.accentPurple
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Tô màu trang manga",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Tắt mặc định để giữ nét mực đen trắng của bản gốc.",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(checked = colorizeManga, onCheckedChange = onColorizeManga)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Dịch hiệu ứng âm thanh (SFX)",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Tắt để giữ chữ tượng thanh nằm trong tranh.",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(checked = translateSfx, onCheckedChange = onTranslateSfx)
                 }
             }
         }

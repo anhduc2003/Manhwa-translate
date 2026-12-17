@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
+import com.manhwatranslate.core.model.TextPart
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.scan.ImageTile
@@ -111,7 +112,15 @@ class MlKitTextRecognizer : TileRecognizer {
 
     private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {
         fun toPage(box: RectI) = OcrGeometry.toPage(box, scale, tile.rect.left, tile.rect.top)
-        return copy(box = toPage(box), lines = lines.map { it.copy(box = toPage(it.box)) })
+        return copy(
+            box = toPage(box),
+            lines = lines.map { line ->
+                line.copy(
+                    box = toPage(line.box),
+                    parts = line.parts.map { part -> part.copy(box = toPage(part.box)) },
+                )
+            },
+        )
     }
 
     private suspend fun recognizeWith(
@@ -126,7 +135,18 @@ class MlKitTextRecognizer : TileRecognizer {
             if (block.text.isBlank()) continue
             val lineShapes = block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
-                TextLine(box = RectI(box.left, box.top, box.right, box.bottom), text = line.text) to lineShape(line)
+                val parts = line.elements.mapNotNull { element ->
+                    val partBox = element.boundingBox ?: return@mapNotNull null
+                    TextPart(
+                        box = RectI(partBox.left, partBox.top, partBox.right, partBox.bottom),
+                        text = element.text,
+                    )
+                }
+                TextLine(
+                    box = RectI(box.left, box.top, box.right, box.bottom),
+                    text = line.text,
+                    parts = parts,
+                ) to lineShape(line)
             }.filter { it.first.text.isNotBlank() }
             val lines = lineShapes.map { it.first }
             if (lines.isEmpty()) continue

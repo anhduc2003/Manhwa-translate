@@ -43,6 +43,14 @@ object RegionGrouper {
         /** Luminance spread of the band between two blocks still counted as quiet bubble paper. */
         val quietBandSpread: Float = 24f,
         /**
+         * Page rows where a panel ends and the next begins. Two blocks on opposite sides of one
+         * of these rows belong to different panels, even when their x ranges overlap and the gap
+         * looks like one tall bubble's line spacing. Manga pages put a bubble at the bottom of one
+         * panel and another at the top of the next; without this cut the columns of both are
+         * merged into one region and translated as a single sentence.
+         */
+        val horizontalCuts: List<Int> = emptyList(),
+        /**
          * Joins side-by-side Japanese columns into one tategaki block. Manhwa mode keeps this off
          * so a Korean/Chinese webtoon's tall boxes are never read as a manga column.
          */
@@ -84,6 +92,7 @@ object RegionGrouper {
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
         if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
+        if (crossesPanelCut(a, b, options.horizontalCuts)) return false
         if (options.verticalColumns && isVerticalText(a) && isVerticalText(b)) {
             return canJoinColumns(image, a, b, options)
         }
@@ -105,6 +114,13 @@ object RegionGrouper {
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
+    }
+
+    private fun crossesPanelCut(a: TextRegion, b: TextRegion, cuts: List<Int>): Boolean {
+        if (cuts.isEmpty()) return false
+        val upper = if (a.box.top <= b.box.top) a else b
+        val lower = if (upper === a) b else a
+        return cuts.any { cut -> upper.box.bottom <= cut && lower.box.top >= cut }
     }
 
     /**
