@@ -21,6 +21,19 @@ class RegionGrouperTest {
     )
 
     @Test
+    fun `a panel cut keeps two bubbles in different rows apart`() {
+        val image = whitePage()
+        val upper = block(RectI(100, 80, 140, 300), "ファルムス")
+        val lower = block(RectI(100, 500, 140, 800), "アンタ等")
+        val grouped = RegionGrouper.group(
+            image,
+            listOf(upper, lower),
+            RegionGrouper.Options(verticalColumns = true, horizontalCuts = listOf(480)),
+        )
+        assertEquals(2, grouped.size, grouped.joinToString())
+    }
+
+    @Test
     fun `two blocks of one bubble become a single region`() {
         val image = whitePage()
         val upper = block(RectI(80, 100, 300, 130), "TOI DA KHONG")

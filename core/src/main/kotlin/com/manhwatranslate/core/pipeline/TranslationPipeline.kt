@@ -30,7 +30,12 @@ import com.manhwatranslate.core.layout.SourceLetteringEstimator
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
 import com.manhwatranslate.core.model.ComicMode
+import com.manhwatranslate.core.model.ComicModePreference
+import com.manhwatranslate.core.model.ComicPagePlan
+import com.manhwatranslate.core.model.ComicProfiles
+import com.manhwatranslate.core.model.LetteringOrientation
 import com.manhwatranslate.core.model.PageProcessingResult
+import com.manhwatranslate.core.model.RegionKind
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.RegionTranslation
@@ -43,14 +48,17 @@ import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.render.SourceLineColorMapper
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
+import com.manhwatranslate.core.scan.CaptionPlateDetector
+import com.manhwatranslate.core.scan.ComicModeDetector
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
+import com.manhwatranslate.core.scan.PanelGridDetector
+import com.manhwatranslate.core.scan.RegionClassifier
 import com.manhwatranslate.core.scan.RegionGrouper
 import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
-import com.manhwatranslate.core.scan.CreditFilter
-import com.manhwatranslate.core.scan.SfxFilter
+import com.manhwatranslate.core.scan.RubyFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.scan.TextProposalRefiner
@@ -95,6 +103,15 @@ data class PipelineOptions(
     val script: SourceScript = SourceScript.AUTO,
     /** Chooses the reading model: horizontal webtoon panels or Japanese right-to-left columns. */
     val comicMode: ComicMode = ComicMode.MANHWA,
+    /**
+     * Lets the page pick its own mode when the reader chose "auto". Null keeps [comicMode] fixed,
+     * which is what callers that have already resolved a page use.
+     */
+    val comicModePreference: ComicModePreference? = null,
+    /** Allows a manga page to be colorized; off by default because manga is drawn in ink. */
+    val colorizeManga: Boolean = false,
+    /** Translates sound effects that are inside a clean bubble; effects drawn on art stay. */
+    val translateSfx: Boolean = false,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val eraseMode: EraseMode = EraseMode.AUTO,
     val render: RenderStyle = RenderStyle(),
@@ -241,7 +258,13 @@ class TranslationPipeline(
     private var activeRecognizer: TileRecognizer = recognizer
     @Volatile
     private var pageScript: SourceScript? = null
+    @Volatile
+    private var activePlan: ComicPagePlan? = null
     private val scriptLock = Any()
+
+    /** The plan of the page being processed, or a safe concrete default outside a page run. */
+    private val plan: ComicPagePlan
+        get() = activePlan ?: ComicModeDetector.planFor(ComicMode.MANHWA)
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
         linePadding = 6,
         globalTolerance = 26f,
@@ -273,9 +296,17 @@ class TranslationPipeline(
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         pageScript = null
-        val bands = planBands(page, options)
+        val pagePlan = ComicModeDetector.resolve(
+            page = page,
+            preference = options.comicModePreference,
+            fallback = options.comicMode,
+            scriptHint = options.script,
+        )
+        activePlan = pagePlan
+        val effective = options.copy(comicMode = pagePlan.mode)
+        val bands = planBands(page, effective)
         if (bands.size > 1) {
-            return processBands(page, bands, options, onTranslating, onDetected, onProgress, translationContext)
+            return processBands(page, bands, effective, onTranslating, onDetected, onProgress, translationContext)
         }
         return processBand(
             page = page,
@@ -283,7 +314,7 @@ class TranslationPipeline(
             bandBottom = page.height,
             contextTop = 0,
             contextBottom = page.height,
-            options = options,
+            options = effective,
             onTranslating = onTranslating,
             onDetected = onDetected,
             progressBase = 0f,
@@ -582,6 +613,7 @@ class TranslationPipeline(
                     warnings = warnings.distinct(),
                     elapsedMillis = System.currentTimeMillis() - started,
                     pagePixelsInMask = pagePixelsInMask,
+                    comicPlan = plan,
                 )
             }
 
@@ -663,6 +695,7 @@ class TranslationPipeline(
                 warnings = warnings.distinct(),
                 elapsedMillis = System.currentTimeMillis() - started,
                 pagePixelsInMask = pagePixelsInMask,
+                comicPlan = plan,
             )
         }
     }
@@ -765,6 +798,7 @@ class TranslationPipeline(
                     unerased = prepared.unerased,
                     warnings = warnings,
                     elapsedMillis = System.currentTimeMillis() - started,
+                    comicPlan = plan,
                 )
             }
 
@@ -805,6 +839,7 @@ class TranslationPipeline(
                 warnings = warnings,
                 elapsedMillis = System.currentTimeMillis() - started,
                 pagePixelsInMask = prepared.pagePixelsInMask,
+                comicPlan = plan,
             )
         }
     }
@@ -821,6 +856,7 @@ class TranslationPipeline(
         target = options.target,
         minLetterCount = options.minLetterCount,
         context = translationContext,
+        comicMode = options.comicMode,
         onProgress = { fraction ->
             if (reportProgress) {
                 onProgress(
@@ -907,15 +943,32 @@ class TranslationPipeline(
         // A container that cannot hold most of the box it was fitted around is not the bubble: ink
         // that survived the fill, or artwork beside the letters, was read as a wall, and drawing in
         // it squeezes the translation into a sliver of the space the lettering occupied.
-        val container = measured?.takeIf {
+        val detected = measured?.takeIf {
             it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE &&
                 it.bounds.width.toLong() * it.bounds.height <=
                 baseBox.width.toLong() * baseBox.height * MAX_CONTAINER_AREA_GROWTH &&
                 it.bounds.width <= baseBox.width * MAX_CONTAINER_DIMENSION_GROWTH &&
                 it.bounds.height <= baseBox.height * MAX_CONTAINER_DIMENSION_GROWTH
-        } ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
+        }
+        // A measured plate is a stronger container than a ray-marched bubble: its border is a real
+        // rectangle, and the caption may be a white box on artwork with no bubble walls at all.
+        val plateBox = region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
+        val container = if (plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
+            plateBox.height >= baseBox.height * 0.95f
+        ) {
+            val pad = maxOf(2f, minOf(plateBox.width, plateBox.height) * 0.06f)
+            com.manhwatranslate.core.layout.TextContainer.rectangle(
+                box = plateBox.expanded(-pad.toInt()).let { expanded ->
+                    if (expanded.width > 0 && expanded.height > 0) expanded else plateBox
+                },
+                paddingPx = pad,
+            )
+        } else {
+            detected ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
+        }
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
+        val profile = ComicProfiles.of(options.comicMode)
         val font = fontFor(region, style)
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
@@ -940,7 +993,8 @@ class TranslationPipeline(
             Float.MAX_VALUE
         }
         val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
-        val minSize = explicitSize ?: (style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f))
+        val minSize = explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
+            style.textSizeScale.coerceAtLeast(0.2f))
         val maxSize = explicitSize ?: (
             minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
                 style.textSizeScale.coerceAtLeast(0.2f)
@@ -955,10 +1009,10 @@ class TranslationPipeline(
             } else {
                 typography.lineSpacing
             },
-            maxLines = style.maxLines,
+            maxLines = minOf(style.maxLines, profile.maxPreferredLines),
             font = font,
             strokeWidthFactor = effectiveStroke,
-            preferredLines = if (isVerticalCjk(region)) 1 else region.lines.size,
+            preferredLines = preferredLinesFor(region, text, container, options, profile),
             alignment = override?.alignment ?: typography.alignment,
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
@@ -968,6 +1022,33 @@ class TranslationPipeline(
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
         return layout.copy(facePath = face)
+    }
+
+    /**
+     * How many lines the translation should aim for.
+     *
+     * A Japanese bubble is tall and narrow: its source columns are not the shape of a horizontal
+     * Vietnamese sentence, and forcing one line (the old rule) left the layout engine only one to
+     * four lines to try. The estimate follows the bubble width and the translation length instead,
+     * then lets the layout engine score around it.
+     */
+    private fun preferredLinesFor(
+        region: TextRegion,
+        text: String,
+        container: com.manhwatranslate.core.layout.TextContainer,
+        options: PipelineOptions,
+        profile: com.manhwatranslate.core.model.ComicProfile,
+    ): Int {
+        if (text.isBlank()) return 1
+        val sourceLines = region.lines.size.coerceAtLeast(1)
+        if (!options.comicMode.isManga || !isVerticalCjk(region)) {
+            return minOf(sourceLines, profile.maxPreferredLines)
+        }
+        val width = container.maxWidth.coerceAtLeast(1f)
+        val glyphWidth = maxOf(4.5f, minOf(profile.minTextSizePx, options.render.maxTextSizePx) * 0.58f)
+        val perLine = maxOf(4, (width / glyphWidth).toInt())
+        val estimated = (text.length + perLine - 1) / perLine
+        return maxOf(2, minOf(profile.maxPreferredLines, maxOf(sourceLines + 1, estimated)))
     }
 
     /**
@@ -1173,7 +1254,12 @@ class TranslationPipeline(
             for (region in regions) {
                 val box = rotation.toSource(region.box)
                 if (box.width < 8 || box.height < 8) continue
-                val lines = region.lines.map { it.copy(box = rotation.toSource(it.box)) }
+                val lines = region.lines.map { line ->
+                    line.copy(
+                        box = rotation.toSource(line.box),
+                        parts = line.parts.map { part -> part.copy(box = rotation.toSource(part.box)) },
+                    )
+                }
                 val mapped = region.copy(
                     box = box,
                     lines = lines,
@@ -1319,26 +1405,52 @@ class TranslationPipeline(
             refined
         }
         val reread = rereadLowConfidence(page, withMissed, options)
-        val manga = options.comicMode.isManga
+        val profile = ComicProfiles.of(options.comicMode)
+        val panels = if (profile.panelLayout) PanelGridDetector.detect(page) else emptyList()
+        val panelCuts = panels.map { it.top }.distinct().sorted()
         val joined = RegionGrouper.group(
             page,
             reread,
-            grouperOptions.copy(verticalColumns = manga),
+            grouperOptions.copy(verticalColumns = profile.verticalColumns, horizontalCuts = panelCuts),
         )
         val split = RegionSplitter.split(
             page,
             joined,
-            splitterOptions.copy(verticalColumns = manga),
+            splitterOptions.copy(verticalColumns = profile.verticalColumns),
         )
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
             }
-        val grouped = BubbleLayoutAnalyzer.sortPanelReadingOrder(
+        // Furigana is filtered before the reading order is fixed: a ruby run that OCR returned as
+        // its own tiny line would otherwise be ordered as a line of dialogue.
+        val withoutRuby = if (profile.rubyFilter) {
+            split.map { RubyFilter.refine(it) }.filter { it.text.isNotBlank() }
+        } else {
+            split
+        }
+        val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(
             page,
-            split,
-            rightToLeft = manga,
+            withoutRuby,
+            rightToLeft = profile.rightToLeft,
+            panels = panels,
         )
+        // A plate/bubble is measured on the original page, where its outline is still visible. It
+        // is the container the later erase and layout stages use; the tight OCR box is only a hint.
+        val grouped = if (profile.plateDetection) {
+            ordered.map { region ->
+                val plate = CaptionPlateDetector.detect(page, region.box)
+                if (plate == null || !plate.box.contains(region.box) ||
+                    plate.box.area < region.box.area * 1.08f
+                ) {
+                    region
+                } else {
+                    region.copy(plate = plate.box)
+                }
+            }
+        } else {
+            ordered
+        }
         onProgress(
             PipelineProgress.of(
                 PipelineStage.DETECTING,
@@ -1512,9 +1624,17 @@ class TranslationPipeline(
         working: ArgbImage,
         regions: List<TextRegion>,
         warnings: MutableList<String>,
-        style: RenderStyle,
+        options: PipelineOptions,
     ) {
         val engine = colorizer ?: return
+        if (options.comicMode.isManga && !options.colorizeManga) {
+            // Manga is meant to stay ink on paper. The colorizer used to run on every grayscale
+            // page as soon as its 66 MB graph had downloaded, which silently recoloured the art.
+            lastColorize = null
+            lastPaletteStability = null
+            return
+        }
+        val style = options.render
         // Most webtoon pages are already in colour. Measuring that first keeps the stage from
         // copying a full page only to hand the copy back untouched.
         val gate = engine.gate(working)
@@ -1559,17 +1679,25 @@ class TranslationPipeline(
     ): ClassifiedRegions {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
+        val profile = ComicProfiles.of(options.comicMode)
         for (region in detected) {
-            val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
+            val kind = RegionClassifier.classify(page, region, options.comicMode, options.sfxSensitivity)
+            val annotated = region.copy(kind = kind)
             when {
-                CreditFilter.isPageCredit(region) -> skipped += region
-                analysis.isSoundEffect -> skipped += region
-                else -> kept += region
+                kind == RegionKind.CREDIT || kind == RegionKind.PAGE_NUMBER ||
+                    kind == RegionKind.WATERMARK -> skipped += annotated
+                kind == RegionKind.SOUND_EFFECT && (!profile.keepSoundEffects || !options.translateSfx) ->
+                    skipped += annotated
+                else -> kept += annotated
             }
         }
-        if (skipped.isNotEmpty()) {
-            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
+        val sfx = skipped.count { it.kind == RegionKind.SOUND_EFFECT }
+        val credits = skipped.count {
+            it.kind == RegionKind.CREDIT || it.kind == RegionKind.PAGE_NUMBER ||
+                it.kind == RegionKind.WATERMARK
         }
+        if (sfx > 0) warnings += "Bỏ qua $sfx vùng hiệu ứng âm thanh"
+        if (credits > 0) warnings += "Bỏ qua $credits vùng credit/số trang/watermark"
         return ClassifiedRegions(kept, skipped)
     }
 
@@ -1591,7 +1719,7 @@ class TranslationPipeline(
     )
 
     private fun lineArea(region: TextRegion): Int {
-        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
         return boxes.sumOf { it.width.coerceAtLeast(1) * it.height.coerceAtLeast(1) }
     }
 
@@ -1612,7 +1740,7 @@ class TranslationPipeline(
         val paper = mask.backgroundArgb
         if (paper == 0) return 0f
         val paperLum = Colors.luminance(paper)
-        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
         var strong = 0
         var remaining = 0
         for (line in boxes) {
@@ -1657,15 +1785,27 @@ class TranslationPipeline(
         warnings: MutableList<String>,
     ): PreparedPage {
         val working = page.copy()
+        val profile = ComicProfiles.of(options.comicMode)
+        // Manga is ink on paper, not a gradient: AUTO's patch/neural branches can copy screentone
+        // into a white bubble, so the profile gives the reader a solid, measured fill unless they
+        // explicitly asked for another mode.
+        val eraseMode = if (options.eraseMode == EraseMode.AUTO && profile.preferredEraseMode != null) {
+            profile.preferredEraseMode
+        } else {
+            options.eraseMode
+        }
         val eraser = TextEraser(
-            EraseOptions(mode = options.eraseMode, matchBackground = options.matchBackgroundColor),
+            EraseOptions(mode = eraseMode, matchBackground = options.matchBackgroundColor),
             filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
         val unerased = ArrayList<TextRegion>()
         val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
-            var mask = maskBuilder.build(page, region)
+            val eraseBounds = if (profile.bubbleBoundedErase) region.plate else null
+            fun clipped(mask: TextMask): TextMask =
+                if (eraseBounds == null) mask else mask.clippedTo(eraseBounds)
+            var mask = maskBuilder.build(page, region)?.let { clipped(it) }
             if (mask == null) {
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
@@ -1690,11 +1830,11 @@ class TranslationPipeline(
             if ((reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
                 leftover > CONTRAST_FALLBACK_LEFTOVER
             ) {
-                val fallback = maskBuilder.buildLineContrastFallback(page, region)
+                val fallback = maskBuilder.buildLineContrastFallback(page, region)?.let { clipped(it) }
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
                     restore(working, page, erased.union(maskRect(fallback)))
                     styleMask = fallback
-                    eraseMask = fallbackFillMask(region, fallback, page)
+                    eraseMask = clipped(fallbackFillMask(region, fallback, page))
                     lettering = estimateLettering(page, region, styleMask, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
                     updated = measuredRegion(page, region, styleMask, lettering)
@@ -1712,7 +1852,7 @@ class TranslationPipeline(
                 }
             }
             if (residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
-                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
+                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)?.let { clipped(it) }
                 if (retry != null) {
                     eraser.erase(working, retry)
                     erased = erased.union(maskRect(retry))
@@ -1758,7 +1898,7 @@ class TranslationPipeline(
         if (eraser.budgetSkips > 0) {
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
         }
-        applyColorize(working, measured, warnings, options.render)
+        applyColorize(working, measured, warnings, options)
         return PreparedPage(measured, skipped, working, pagePixels, unerased)
     }
 
@@ -1773,7 +1913,7 @@ class TranslationPipeline(
      * wider one, so colours and faces are not read from the panel behind the words.
      */
     private fun fallbackFillMask(region: TextRegion, mask: TextMask, page: ArgbImage): TextMask {
-        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
             .mapNotNull { it.expanded(3).clamped(page.width, page.height) }
         if (boxes.isEmpty()) return mask
         val union = boxes.drop(1).fold(boxes.first()) { acc, rect -> acc.union(rect) }

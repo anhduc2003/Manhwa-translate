@@ -2,6 +2,7 @@ package com.manhwatranslate.core.scan
 
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.TextRegion
 
 enum class SfxSensitivity(val threshold: Int) {
@@ -30,10 +31,23 @@ object SfxFilter {
         region: TextRegion,
         pageWidth: Int,
         sensitivity: SfxSensitivity = SfxSensitivity.MEDIUM,
+        mode: ComicMode = ComicMode.MANHWA,
     ): SfxAnalysis {
         if (sensitivity == SfxSensitivity.OFF) return SfxAnalysis(false, 0)
         val reasons = ArrayList<String>()
         var score = 0
+        val letters = region.text.count { it.isLetter() }
+
+        // Japanese prose has no spaces, so the old "one word" test read a whole tategaki column as
+        // a single shout. Kana or kanji in a run of several characters is dialogue; the katakana
+        // lexicon below is what remains available for the actual effects.
+        val japaneseProse = mode == ComicMode.MANGA && letters >= 5 && region.text.any { character ->
+            character in '\u3040'..'\u309F' || character in '\u3400'..'\u9FFF'
+        }
+        if (japaneseProse) {
+            reasons += "câu thoại tiếng Nhật có kana/kanji"
+            return SfxAnalysis(false, 0, reasons)
+        }
 
         val lineCount = region.lines.size.coerceAtLeast(1)
         val charHeight = region.box.height.toFloat() / lineCount
@@ -68,7 +82,14 @@ object SfxFilter {
             }
         }
 
-        val letters = region.text.count { it.isLetter() }
+        // A short onomatopoeia painted on the artwork is the case the lexicon is for. Inside a
+        // clean bubble the same word is dialogue and must keep the generic test's decision.
+        val onomatopoeia = SfxLexicon.match(region.text, mode)
+        if (onomatopoeia != null && (surround.dominantShare < 0.55f || surround.stdDev > 26f)) {
+            score += 3
+            reasons += "từ tượng thanh trên nền tranh: $onomatopoeia"
+        }
+
         if (letters <= 5) {
             score += 1
             reasons += "quá ít ký tự"

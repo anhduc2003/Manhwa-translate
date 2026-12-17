@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.translate
 
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
@@ -56,6 +57,7 @@ class TranslationService(
         target: TranslationLanguage,
         minLetterCount: Int = 1,
         context: TranslationContext? = null,
+        comicMode: ComicMode? = null,
         onProgress: (Float) -> Unit = {},
     ): TranslationBatchResult {
         val warnings = ArrayList<String>()
@@ -90,6 +92,7 @@ class TranslationService(
         val pageContext = (context ?: TranslationContext()).copy(
             sourceLines = context?.sourceLines?.takeIf { it.isNotEmpty() }
                 ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() },
+            comicMode = comicMode ?: context?.comicMode,
         )
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
         val resultMap = HashMap<Pair<SourceScript, String>, String>()

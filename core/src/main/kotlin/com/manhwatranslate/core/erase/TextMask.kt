@@ -99,6 +99,42 @@ class TextMask(
         )
     }
 
+    /**
+     * The part of this mask inside [rect], with the fitted background surface dropped.
+     *
+     * A surface is fitted in the mask's own local coordinates; cropping the mask without dropping
+     * it would make the fill read the wrong part of the gradient. The flat paper colour is measured
+     * on the same crop, so it remains usable and is the safe choice for a bubble-bounded fill.
+     */
+    fun clippedTo(rect: RectI): TextMask {
+        if (rect.left <= left && rect.top <= top && rect.right >= right && rect.bottom >= bottom) {
+            return this
+        }
+        val clipped = subRegion(rect)
+        return TextMask(
+            left = clipped.left,
+            top = clipped.top,
+            width = clipped.width,
+            height = clipped.height,
+            data = clipped.data,
+            backgroundArgb = clipped.backgroundArgb,
+            backgroundContrast = clipped.backgroundContrast,
+            inkArgb = clipped.inkArgb,
+            surface = null,
+            metrics = clipped.metrics,
+            secondaryInkArgb = clipped.secondaryInkArgb,
+            surfaceError = clipped.surfaceError,
+            // The ROI is sized to the original crop; keeping it after a second crop would index
+            // a smaller buffer with the old coordinates. Null means "measure the whole mask".
+            roiMask = null,
+            inkColours = clipped.inkColours,
+            pagePixelsInMask = clipped.pagePixelsInMask,
+            frame = clipped.frame,
+            lineTints = clipped.lineTints,
+            lineBoxes = clipped.lineBoxes,
+        )
+    }
+
     /** The same mask seen from another origin, sharing its pixel buffer. */
     fun translated(dx: Int, dy: Int): TextMask = TextMask(
         left = left + dx,

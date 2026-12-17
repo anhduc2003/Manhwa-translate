@@ -111,7 +111,7 @@ class TextMaskBuilder(
     ): BooleanArray {
         val corridor = BooleanArray(width * height)
         val reach = maxOf(glyphReachPx, lineHeight * 2)
-        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val lines = region.eraseBoxes.ifEmpty { listOf(region.box) }
         for (line in lines) {
             val rect = line.expanded(reach).intersection(bounds)?.translated(-bounds.left, -bounds.top) ?: continue
             for (y in rect.top until rect.bottom) {
@@ -170,7 +170,7 @@ class TextMaskBuilder(
         val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region))
         val segmentLineHeight = maxOf(
             medianLineHeight(region),
-            ((region.lineBoxes.maxOfOrNull { it.height } ?: 0) * 0.75f).toInt(),
+            ((region.eraseBoxes.maxOfOrNull { it.height } ?: 0) * 0.75f).toInt(),
         )
         val segmented = segmenter.segment(
             pixels = pixels,
@@ -293,7 +293,7 @@ class TextMaskBuilder(
             inkColours = segmented.inks,
             frame = segmented.frame ?: panelFrame,
             lineTints = lineTints,
-            lineBoxes = region.lineBoxes.ifEmpty { listOf(region.box) },
+            lineBoxes = region.eraseBoxes.ifEmpty { listOf(region.box) },
         )
     }
 
@@ -308,7 +308,7 @@ class TextMaskBuilder(
      * about colour, which is what makes it a useful second opinion beside [build].
      */
     fun buildLineContrastFallback(image: ArgbImage, region: TextRegion): TextMask? {
-        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val lines = region.eraseBoxes.ifEmpty { listOf(region.box) }
         val union = lines.drop(1).fold(lines.first()) { acc, rect -> acc.union(rect) }
         val bounds = union.expanded(8).clamped(image.width, image.height) ?: return null
         val crop = image.crop(bounds)
@@ -442,7 +442,7 @@ class TextMaskBuilder(
             surfaceError = 0f,
             roiMask = roi,
             inkColours = listOf(ink),
-            lineBoxes = region.lineBoxes.ifEmpty { listOf(region.box) },
+            lineBoxes = region.eraseBoxes.ifEmpty { listOf(region.box) },
         )
     }
 
@@ -1104,11 +1104,11 @@ class TextMaskBuilder(
                     }
                 }
             }
-            if (anySet && (region.lineBoxes.size <= 1 || region.lineBoxes.any { it.area * 1.0f >= region.box.area * 0.85f })) {
+            if (anySet && (region.eraseBoxes.size <= 1 || region.eraseBoxes.any { it.area * 1.0f >= region.box.area * 0.85f })) {
                 return roi
             }
         }
-        val lineRects = region.lineBoxes
+        val lineRects = region.eraseBoxes
         if (lineRects.isEmpty()) {
             if (!anySet) java.util.Arrays.fill(roi, 1)
             return roi
@@ -1147,7 +1147,7 @@ class TextMaskBuilder(
         paper: Int,
         surface: BackgroundSurface?,
     ): List<LineTint> {
-        val lines = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val lines = region.eraseBoxes.ifEmpty { listOf(region.box) }
         if (lines.size < 2) return emptyList()
         return lines.map { line ->
             val local = line.translated(-bounds.left, -bounds.top)
@@ -1184,7 +1184,7 @@ class TextMaskBuilder(
         if (region.rotationDegrees != 0f && region.uprightHeightPx > 0) {
             return region.uprightHeightPx / region.lines.size.coerceAtLeast(1)
         }
-        val lines = region.lineBoxes
+        val lines = region.eraseBoxes
         if (lines.isEmpty()) return region.box.height
         val heights = lines.map { it.height.coerceAtLeast(1) }.sorted()
         val widths = lines.map { it.width.coerceAtLeast(1) }.sorted()
@@ -1301,7 +1301,7 @@ class TextMaskBuilder(
         region: TextRegion,
         paper: Int,
     ): Boolean {
-        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
         var total = 0
         var contrasting = 0
         for (line in boxes) {
