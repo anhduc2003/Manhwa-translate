@@ -80,6 +80,18 @@ tasks.register<JavaExec>("inpaintProbe") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("comicProbe") {
+    group = "application"
+    description = "Print mode, panels and plates for an image: -Pargs=\"image.jpg [x,y,x,y ...]\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.ComicProbeKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx2g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("realPage") {
     group = "application"
     description = "Run the pipeline on a real page: -Pargs=\"image.jpg [ocr.json] outDir\" (-Ptruth=ocr.json scores the reading)"
@@ -98,6 +110,8 @@ tasks.register<JavaExec>("realPage") {
     (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
     (project.findProperty("erasemode") as String?)?.let { systemProperty("erase.mode", it) }
     (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
+    (project.findProperty("comic") as String?)?.let { systemProperty("comicmode", it) }
+    (project.findProperty("comicauto") as String?)?.let { systemProperty("comicauto", it) }
     args = ((project.findProperty("args") as String?) ?: "")
         .split(" ")
         .filter { it.isNotBlank() }

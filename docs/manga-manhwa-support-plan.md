@@ -3,6 +3,11 @@
 **Trạng thái:** đề xuất để duyệt · **Ngày:** 17/12/2026 · **Phạm vi:** pipeline ảnh, trình đọc web, cài đặt
 **Tài liệu liên quan:** [README](../README.md) · [STABILITY_AND_QUALITY_IMPLEMENTATION.md](../STABILITY_AND_QUALITY_IMPLEMENTATION.md)
 
+**Trạng thái triển khai (17/12/2026):** phần P0 của kế hoạch đã được triển khai trong nhánh này:
+`ComicProfile`/`ComicPagePlan`, tự động nhận manga–manhwa, panel RTL, lọc furigana, plate/bong bóng,
+SFX/credit/số trang, policy tô màu và giao diện Tự động/Manhwa/Manga. Các mục P1–P3 còn lại là
+việc đo trên thiết bị thật và tinh chỉnh ngưỡng; kế hoạch bên dưới giữ nguyên làm tài liệu thiết kế.
+
 ---
 
 ## 0. Tóm tắt điều hành
@@ -25,7 +30,7 @@ Kế hoạch này tách pipeline thành **hai profile vận hành thật sự** 
 
 Năm thay đổi lớn nhất:
 
-1. **Tách profile**: `ComicProfile` + `ResolvedComicPlan` thay cho chuỗi `if (isManga)`.
+1. **Tách profile**: `ComicProfile` + `ComicPagePlan` thay cho chuỗi `if (isManga)`.
 2. **Manga**: phân tích panel RTL, đọc tategaki, lọc furigana, giữ SFX, xoá trong lòng bong bóng, không tô màu.
 3. **Manhwa**: plate detection, bỏ credit/watermark, fill theo màu/gradient/plate, layout gọn.
 4. **Tự động nhận mode** theo số đo trang + script, có badge và ghi đè.
@@ -166,7 +171,7 @@ enum class ComicModePreference { AUTO, MANHWA, MANGA }
 ```
 
 - `MANHWA` / `MANGA`: người dùng chốt; pipeline không tự đổi.
-- `AUTO`: `ComicModeDetector` chọn mode cho **từng trang**, trả về `ResolvedComicPlan` kèm confidence và lý do; UI hiển thị badge và cho ghi đè cho trang/chương hiện tại.
+- `AUTO`: `ComicModeDetector` chọn mode cho **từng trang**, trả về `ComicPagePlan` kèm confidence và lý do; UI hiển thị badge và cho ghi đè cho trang/chương hiện tại.
 - Với web reader: phiếu bầu trên 3 ảnh đầu của chương; nếu ≥ 2 ảnh cùng mode thì giữ mode đó cho cả chương, trừ khi người dùng ghi đè.
 
 `ComicModeDetector` dùng lại phép đo sẵn có (`GrayscaleGate`) và thêm tỉ lệ khung:
@@ -201,7 +206,7 @@ data class ComicProfile(
 `PipelineOptions.comicMode` vẫn giữ để tương thích, nhưng đầu mỗi trang pipeline resolve:
 
 ```kotlin
-data class ResolvedComicPlan(
+data class ComicPagePlan(
     val mode: ComicMode,
     val source: ModeSource,              // USER | AUTO_PAGE | AUTO_CHAPTER
     val confidence: Float,
@@ -212,7 +217,7 @@ data class ResolvedComicPlan(
 )
 ```
 
-Mọi tầng nhận `ResolvedComicPlan` thay vì tự đọc `comicMode`. Đây là thay đổi quan trọng nhất về kiến trúc: nó chấm dứt chuỗi `if (isManga)` rải rác.
+Mọi tầng nhận `ComicPagePlan` thay vì tự đọc `comicMode`. Đây là thay đổi quan trọng nhất về kiến trúc: nó chấm dứt chuỗi `if (isManga)` rải rác.
 
 ### 5.3 Luồng xử lý
 
@@ -220,7 +225,7 @@ Mọi tầng nhận `ResolvedComicPlan` thay vì tự đọc `comicMode`. Đây 
 flowchart TD
     A[Ảnh vào] --> B{ComicModePreference}
     B -->|AUTO| C[ComicModeDetector]
-    B -->|MANGA / MANHWA| D[ResolvedComicPlan]
+    B -->|MANGA / MANHWA| D[ComicPagePlan]
     C --> D
     D --> E{PageLayout}
     E -->|PAGED| F[PanelGridDetector + thứ tự RTL]
@@ -382,7 +387,7 @@ flowchart TD
 
 ### 6.8 Web reader
 
-- `WebChapterSession`/`WebImageBridge` truyền `ResolvedComicPlan` theo ảnh; lưu mode dự kiến của chương vào `WebChapterRecord`.
+- `WebChapterSession`/`WebImageBridge` truyền `ComicPagePlan` theo ảnh; lưu mode dự kiến của chương vào `WebChapterRecord`.
 - AUTO: 3 ảnh đầu bầu; nếu đổi mode giữa chương, chỉ áp dụng cho ảnh mới và cảnh báo.
 - Band seam: kiểm tra không cắt giữa bubble/plate; credit lặp lại ở mỗi band chỉ bỏ một lần.
 - Giữ `WebPipelineProfile` tốc độ; chỉ thêm panel/plate analysis khi mode tương ứng và speed ≠ FAST (hoặc theo ngưỡng).
@@ -412,7 +417,7 @@ flowchart TD
 | # | Việc | File chính | Tiêu chí xong |
 |---|---|---|---|
 | P0.1 | `ComicModePreference` + `ComicModeDetector` + UI Auto/override | `AppSettings`, `HomeScreen`, `SettingsScreen`, `ComicModeDetector.kt` | Hai ảnh tham chiếu nhận đúng mode; confidence hiển thị |
-| P0.2 | `ComicProfile` skeleton + `ResolvedComicPlan` truyền qua pipeline | `ComicProfile.kt`, `TranslationPipeline.kt` | Không đổi hành vi ngoài default; test compile |
+| P0.2 | `ComicProfile` skeleton + `ComicPagePlan` truyền qua pipeline | `ComicProfile.kt`, `TranslationPipeline.kt` | Không đổi hành vi ngoài default; test compile |
 | P0.3 | Tắt colorize cho manga; setting opt-in | `AppContainer`, `PipelineOptions`, `ColorizeEngine` | Trang manga không bị tô màu |
 | P0.4 | Mở rộng credit/page-number/watermark filter | `CreditFilter.kt`, `RegionClassifier.kt` | “RANGER SCAN”, “OMEGA SCAN”, “20” bị bỏ; thoại không bị bỏ |
 | P0.5 | Sửa `preferredLines` cho vertical CJK + test layout | `TranslationPipeline.layoutFor`, `TextLayoutEngine` | Bubble cao hẹp không còn 1 dòng; không tràn |

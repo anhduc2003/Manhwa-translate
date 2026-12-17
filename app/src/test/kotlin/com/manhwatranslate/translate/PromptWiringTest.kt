@@ -1,5 +1,6 @@
 package com.manhwatranslate.translate
 
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
@@ -63,6 +64,20 @@ class PromptWiringTest {
         assertTrue(body.contains("tao–mày"), body)
         assertTrue(body.contains("BLOCK_NONE"), body)
         assertTrue(body.contains("\"temperature\":0.4"), body)
+    }
+
+    @Test
+    fun `the page's resolved mode overrides the saved mode in the prompt`() {
+        val payload = chatPayload(
+            model = "m",
+            texts = listOf("残った"),
+            target = TranslationLanguage.VIETNAMESE,
+            context = TranslationContext(comicMode = ComicMode.MANGA),
+            tuning = TranslationTuning(comicMode = ComicMode.MANHWA),
+            source = com.manhwatranslate.core.model.SourceLanguage.JAPANESE,
+        ).toString()
+        assertTrue(payload.contains("manga Nhật"), payload)
+        assertFalse(payload.contains("Đây là manhwa/webtoon"), payload)
     }
 
     @Test

@@ -94,7 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.manhwatranslate.core.model.ComicMode
+import com.manhwatranslate.core.model.ComicModePreference
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.data.AppSettings
@@ -183,7 +183,9 @@ fun HomeScreen(
         },
         onOpenSettings = onOpenSettings,
         onOpenWebReader = onOpenWebReader,
-        onSelectComicMode = { mode -> viewModel.updateSettings { it.switchComicMode(mode) } },
+        onSelectComicModePreference = { preference ->
+            viewModel.updateSettings { it.withComicModePreference(preference) }
+        },
         onOpenPage = onOpenPage,
         onOpenGroup = onOpenGroup,
         onDeletePage = { viewModel.deletePage(it) },
@@ -281,7 +283,7 @@ internal fun HomeContent(
     onCapture: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
-    onSelectComicMode: (ComicMode) -> Unit = {},
+    onSelectComicModePreference: (ComicModePreference) -> Unit = {},
     onOpenPage: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onDeletePage: (String) -> Unit,
@@ -406,7 +408,7 @@ internal fun HomeContent(
                                 ConfigRow(
                                     settings = state.settings,
                                     onOpenSettings = onOpenSettings,
-                                    onSelectComicMode = onSelectComicMode,
+                                    onSelectComicModePreference = onSelectComicModePreference,
                                 )
                             }
 
@@ -571,7 +573,7 @@ private fun HomeHeader(
 private fun ConfigRow(
     settings: AppSettings,
     onOpenSettings: () -> Unit,
-    onSelectComicMode: (ComicMode) -> Unit,
+    onSelectComicModePreference: (ComicModePreference) -> Unit,
 ) {
     GroupCard(glowBorder = true) {
         Row(
@@ -635,10 +637,10 @@ private fun ConfigRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ComicMode.entries.forEach { mode ->
-                val selected = settings.comicMode == mode
+            ComicModePreference.entries.forEach { preference ->
+                val selected = settings.comicModePreference == preference
                 Surface(
-                    onClick = { onSelectComicMode(mode) },
+                    onClick = { onSelectComicModePreference(preference) },
                     shape = RoundedCornerShape(50),
                     color = if (selected) {
                         MaterialTheme.colorScheme.secondaryContainer
@@ -652,7 +654,7 @@ private fun ConfigRow(
                     },
                 ) {
                     Text(
-                        text = mode.shortLabel,
+                        text = preference.shortLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) {

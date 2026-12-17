@@ -44,6 +44,24 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Ảnh sắc nét như gốc** | Ảnh chương được giữ đúng chiều rộng mà màn hình vẽ ra: trang dài được cắt thành dải cùng độ phân giải gốc, phần thu nhỏ dùng lọc vùng thay vì lấy mẫu bilinear. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 
+### Manga và manhwa
+
+App có ba lựa chọn ở Home và Cài đặt: **Tự động**, **Manhwa**, **Manga**. Tự động đo màu và tỉ lệ
+trang để chọn loại truyện; người đọc vẫn đổi được cho trang/chương đang mở. Mỗi loại có một
+pipeline riêng:
+
+- **Manga**: đọc panel phải sang trái, gộp cột tategaki, bỏ furigana khỏi câu dịch, giữ SFX viết
+  tay, bỏ số trang/credit, xoá chữ trong lòng bong bóng và **không tô màu** trang gốc. Chữ Việt
+  được đặt ngang, nhiều dòng theo đúng hình bong bóng thay vì ép thành một dòng.
+- **Manhwa/webtoon**: đọc trên xuống, nhận plate/bong bóng trên nền màu, bỏ banner credit và
+  watermark, fill theo màu/gradient/plate, giữ SFX Hàn nằm trong tranh.
+- **Chung**: `ComicProfile` quyết định một lần cho mỗi trang; auto mode, panel, ruby, SFX, credit
+  và layout đều đọc cùng quyết định đó.
+
+Tô màu trang manga mặc định tắt; bật trong Cài đặt nếu muốn dùng colorizer (model 66 MB chỉ được
+tải khi bật). SFX mặc định được giữ nguyên trong tranh; bật **Dịch hiệu ứng âm thanh** nếu muốn
+dịch cả chúng.
+
 ## Cài đặt
 
 Tải APK từ **Releases** — chọn `app-arm64-v8a-release.apk` cho hầu hết điện thoại.

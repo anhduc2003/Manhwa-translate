@@ -105,9 +105,30 @@ fun main(args: Array<String>) {
     )
     val forcedEraseMode = System.getProperty("erase.mode")
         ?.let { name -> com.manhwatranslate.core.erase.EraseMode.entries.firstOrNull { it.name.equals(name, true) } }
+    val comicMode = when (System.getProperty("comicmode")?.lowercase()) {
+        "manga" -> com.manhwatranslate.core.model.ComicMode.MANGA
+        "manhwa" -> com.manhwatranslate.core.model.ComicMode.MANHWA
+        else -> com.manhwatranslate.core.model.ComicMode.MANHWA
+    }
+    val comicPreference = when (System.getProperty("comicauto")) {
+        "1", "true" -> com.manhwatranslate.core.model.ComicModePreference.AUTO
+        null -> null
+        else -> if (comicMode == com.manhwatranslate.core.model.ComicMode.MANGA) {
+            com.manhwatranslate.core.model.ComicModePreference.MANGA
+        } else {
+            com.manhwatranslate.core.model.ComicModePreference.MANHWA
+        }
+    }
     val options = PipelineOptions(
         eraseMode = forcedEraseMode ?: com.manhwatranslate.core.erase.EraseMode.AUTO,
         target = TranslationLanguage.VIETNAMESE,
+        comicMode = comicMode,
+        comicModePreference = comicPreference,
+        script = if (comicMode == com.manhwatranslate.core.model.ComicMode.MANGA) {
+            com.manhwatranslate.core.model.SourceScript.JAPANESE
+        } else {
+            com.manhwatranslate.core.model.SourceScript.AUTO
+        },
         // `-Pfont=condensed` sets every block in the shout/title face, which is how a reader picks
         // it in the settings; it is also the face whose glyph coverage a real page exposed.
         render = RenderStyle(fontMode = fontMode(System.getProperty("fontmode"))),
@@ -535,45 +556,29 @@ private fun changedOutside(source: ArgbImage, cleaned: ArgbImage, regions: List<
     return changed
 }
 
-private fun groupLines(boxes: List<OcrBox>, pageWidth: Int): List<TextRegion> {
-    val sorted = boxes.filter { it.text.isNotBlank() }.sortedBy { it.y0 }
-    val groups = ArrayList<MutableList<OcrBox>>()
-    for (box in sorted) {
-        var placed = false
-        for (group in groups) {
-            val last = group.last()
-            val height = (last.y1 - last.y0).coerceAtLeast(1)
-            val gap = box.y0 - last.y1
-            val overlap = minOf(box.x1, last.x1) - maxOf(box.x0, last.x0)
-            val minWidth = minOf(box.x1 - box.x0, last.x1 - last.x0).coerceAtLeast(1)
-            val sameBand = kotlin.math.abs(box.x0 - last.x0) < minWidth * 0.6f
-            if (gap in -height / 2..(height * 0.9f).toInt() && overlap > minWidth * 0.45f && sameBand) {
-                group += box
-                placed = true
-                break
+private fun groupLines(boxes: List<OcrBox>, pageWidth: Int): List<TextRegion> =
+    boxes.filter { it.text.isNotBlank() }
+        .sortedWith(compareBy({ it.y0 }, { it.x0 }))
+        .mapIndexed { index, box ->
+            val rect = RectI(box.x0, box.y0, box.x1, box.y1)
+            val script = when {
+                box.text.any { it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' } ->
+                    SourceScript.JAPANESE
+                box.text.any { it in '\uAC00'..'\uD7A3' } -> SourceScript.KOREAN
+                else -> SourceScript.LATIN
             }
+            TextRegion(
+                id = index,
+                box = rect,
+                lines = listOf(TextLine(rect, box.text)),
+                text = box.text,
+                script = script,
+                rotationDegrees = box.angle,
+                uprightWidthPx = if (box.angle != 0f) rect.width else 0,
+                uprightHeightPx = if (box.angle != 0f) rect.height else 0,
+            )
         }
-        if (!placed) groups += mutableListOf(box)
-    }
-    return groups.mapIndexed { index, group ->
-        val lines = group.map { box ->
-            TextLine(RectI(box.x0, box.y0, box.x1, box.y1), box.text)
-        }.sortedBy { it.box.top }
-        val box = lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }.expanded(1)
-        val angles = group.map { it.angle }.filter { kotlin.math.abs(it) >= 1.5f }
-        val rotation = if (angles.size == group.size) angles.sorted()[angles.size / 2] else 0f
-        TextRegion(
-            id = index,
-            box = box,
-            lines = lines,
-            text = lines.joinToString(" ") { it.text },
-            script = SourceScript.LATIN,
-            rotationDegrees = rotation,
-            uprightWidthPx = if (rotation != 0f) box.width else 0,
-            uprightHeightPx = if (rotation != 0f) box.height else 0,
-        )
-    }.filter { it.letterCount > 0 }
-}
+
 
 /** Hands the pipeline the pre-computed regions for each tile, like an OCR would. */
 private class FixedRegions(private val regions: List<TextRegion>) : TileRecognizer {

@@ -65,12 +65,13 @@ class OpenAiTranslationProvider(
             ?.content
             ?: throw TranslationException("Phản hồi của mô hình không có nội dung")
         val parsed = LlmPrompt.parse(content, texts.size)
+        val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
         return parsed.mapIndexed { index, translated ->
             ComicStyleLocalizer.localize(
                 translated = translated,
                 source = texts[index],
                 target = target,
-                tuning = tuning,
+                tuning = effective,
                 applyComicStyle = false,
             )
         }
@@ -91,13 +92,14 @@ internal fun chatPayload(
     source: SourceLanguage = SourceLanguage.AUTO,
 ): JsonObject = buildJsonObject {
     val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
+    val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
     put("model", model)
-    put("temperature", tuning.llmTemperature.toDouble().coerceIn(0.0, 1.0))
+    put("temperature", effective.llmTemperature.toDouble().coerceIn(0.0, 1.0))
     put("messages", buildJsonArray {
         add(
             buildJsonObject {
                 put("role", "system")
-                put("content", LlmPrompt.system(target, tuning, source = script, language = language))
+                put("content", LlmPrompt.system(target, effective, source = script, language = language))
             },
         )
         add(
@@ -143,12 +145,13 @@ class GeminiTranslationProvider(
             ?.joinToString("") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }
         if (content.isNullOrBlank()) throw TranslationException("Gemini không trả về nội dung")
         val parsed = LlmPrompt.parse(content, texts.size)
+        val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
         return parsed.mapIndexed { index, translated ->
             ComicStyleLocalizer.localize(
                 translated = translated,
                 source = texts[index],
                 target = target,
-                tuning = tuning,
+                tuning = effective,
                 applyComicStyle = false,
             )
         }
@@ -176,7 +179,8 @@ internal fun geminiPayload(
     source: SourceLanguage = SourceLanguage.AUTO,
 ): JsonObject = buildJsonObject {
     val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
-    val prompt = LlmPrompt.system(target, tuning, source = script, language = language) +
+    val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
+    val prompt = LlmPrompt.system(target, effective, source = script, language = language) +
         "\n\n" + LlmPrompt.user(texts, context)
     put("contents", buildJsonArray {
         add(

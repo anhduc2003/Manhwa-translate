@@ -7,6 +7,7 @@ import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.ComicMode
+import com.manhwatranslate.core.model.ComicModePreference
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
@@ -24,6 +25,12 @@ import kotlinx.serialization.Serializable
 data class AppSettings(
     /** Manhwa/webtoon or Japanese manga; persisted so the reader can switch at any time. */
     val comicMode: ComicMode = ComicMode.MANHWA,
+    /** Whether the page may choose its own kind; a concrete value pins the mode. */
+    val comicModePreference: ComicModePreference = ComicModePreference.AUTO,
+    /** Lets the colorizer run on a manga page; off by default so the ink stays black and white. */
+    val colorizeManga: Boolean = false,
+    /** Translates lettering classified as a sound effect; off keeps those effects as artwork. */
+    val translateSfx: Boolean = false,
     val sourceScript: SourceScript = SourceScript.AUTO,
     /**
      * The language printed on the page. Auto reads it from the script and, for a Latin page, from
@@ -109,9 +116,23 @@ data class AppSettings(
         }
         return saved.copy(
             comicMode = mode,
+            comicModePreference = mode.fixedPreference(),
             sourceLanguage = source,
             sourceScript = source.script,
         )
+    }
+
+    /** Switches between automatic page detection and one of the two concrete modes. */
+    fun withComicModePreference(preference: ComicModePreference): AppSettings {
+        val fixed = preference.fixedMode ?: return copy(
+            comicModePreference = preference,
+            // The concrete mode pinned the source script to Japanese when it was picked. Leaving
+            // that hint in place would make the detector treat every AUTO page as manga, so the
+            // release also releases the language the mode switch derived.
+            sourceLanguage = SourceLanguage.AUTO,
+            sourceScript = SourceScript.AUTO,
+        )
+        return switchComicMode(fixed).copy(comicModePreference = preference)
     }
 
     fun withSourceLanguage(language: SourceLanguage): AppSettings = copy(
@@ -178,7 +199,14 @@ data class AppSettings(
         // less on tilt and the manga pipeline instead adds a quarter-turn pass for tategaki.
         rotationAngles = if (comicMode.isManga) listOf(-10f, 10f) else listOf(-20f, 20f),
         detectMissedText = useTextDetector,
+        comicModePreference = comicModePreference,
+        colorizeManga = colorizeManga,
+        translateSfx = translateSfx,
         script = when {
+            // In auto mode the page decides the kind, so a script pinned by the last concrete mode
+            // would make a manhwa page go through the Japanese model. An explicit language still
+            // wins; only an untouched "auto" source is loosened.
+            comicModePreference == ComicModePreference.AUTO && sourceLanguage.isAuto -> SourceScript.AUTO
             comicMode.isManga && sourceScript.isAuto -> SourceScript.JAPANESE
             else -> sourceScript
         },
@@ -192,4 +220,10 @@ data class AppSettings(
         sfxSensitivity = sfxSensitivity,
         matchBackgroundColor = matchBackgroundColor,
     )
+}
+
+/** The concrete preference that pins this mode. */
+private fun ComicMode.fixedPreference(): ComicModePreference = when (this) {
+    ComicMode.MANHWA -> ComicModePreference.MANHWA
+    ComicMode.MANGA -> ComicModePreference.MANGA
 }
