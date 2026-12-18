@@ -1336,8 +1336,9 @@ private fun ColorSwatchEditor(
             Text(title, style = MaterialTheme.typography.labelLarge)
             Row {
                 if (onEyedropper != null) {
-                    IconButton(onClick = onEyedropper, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Colorize, contentDescription = "Hút màu", modifier = Modifier.size(18.dp))
+                    // The icon stays small, but the button keeps the 48dp minimum touch target.
+                    IconButton(onClick = onEyedropper) {
+                        Icon(Icons.Outlined.Colorize, contentDescription = "Hút màu", modifier = Modifier.size(20.dp))
                     }
                 }
                 if (clearLabel != null) {
