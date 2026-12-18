@@ -888,7 +888,7 @@ internal fun ProcessingDialog(state: ProcessingState, onCancel: () -> Unit) {
     val accents = LocalAccents.current
     val progress by animateFloatAsState(
         targetValue = state.progress.coerceIn(0f, 1f),
-        animationSpec = tween(360),
+        animationSpec = tween(Motion.Screen, easing = Motion.Emphasized),
         label = "processing",
     )
     var visible by remember { mutableStateOf(false) }

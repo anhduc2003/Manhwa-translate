@@ -11,6 +11,7 @@ import com.manhwatranslate.core.model.ComicModePreference
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
+import com.manhwatranslate.core.model.ThemeMode
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.TranslationProviderType
@@ -27,6 +28,11 @@ data class AppSettings(
     val comicMode: ComicMode = ComicMode.MANHWA,
     /** Whether the page may choose its own kind; a concrete value pins the mode. */
     val comicModePreference: ComicModePreference = ComicModePreference.AUTO,
+    /**
+     * Light, dark or follow the phone. Dark is the default and also what an older settings blob
+     * decodes to, since the field did not exist when those were written.
+     */
+    val themeMode: ThemeMode = ThemeMode.DARK,
     /** Lets the colorizer run on a manga page; off by default so the ink stays black and white. */
     val colorizeManga: Boolean = false,
     /** Translates lettering classified as a sound effect; off keeps those effects as artwork. */

@@ -31,7 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -134,19 +134,22 @@ fun CustomManhwaHeroCard(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
-                        drawContent()
-                        // Mặt nạ fade mượt từ trong suốt (bên trái) sang hiện rõ (bên phải)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.0f to Color.Transparent,
-                                0.34f to Color.Transparent,
-                                0.62f to Color.Black.copy(alpha = 0.65f),
-                                1.0f to Color.Black,
-                            ),
-                            blendMode = BlendMode.DstIn,
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        // One fade brush per size, built outside the draw pass: this box is redrawn
+                        // whenever the hero scrolls, and a new gradient per frame allocated on the
+                        // way to the GPU was pure garbage.
+                        val fade = Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.34f to Color.Transparent,
+                            0.62f to Color.Black.copy(alpha = 0.65f),
+                            1.0f to Color.Black,
                         )
+                        onDrawWithContent {
+                            drawContent()
+                            // Mặt nạ fade mượt từ trong suốt (bên trái) sang hiện rõ (bên phải)
+                            drawRect(brush = fade, blendMode = BlendMode.DstIn)
+                        }
                     },
             ) {
                 AsyncImage(

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Image
@@ -119,6 +120,7 @@ import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
+import com.manhwatranslate.core.model.ThemeMode
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationSpeedPreset
@@ -203,6 +205,7 @@ private enum class SettingsSheet {
     TYPOGRAPHY,
     FONT_LIBRARY,
     TRANSLATION_TUNING,
+    APPEARANCE,
     ADVANCED,
     ABOUT,
 }
@@ -418,6 +421,16 @@ internal fun SettingsContent(
                         MinimalSettingsCard(palette) {
                             MinimalSettingRow(
                                 palette = palette,
+                                icon = Icons.Outlined.Contrast,
+                                title = "Giao diện",
+                                subtitle = "Sáng, tối hay theo điện thoại",
+                                value = settings.themeMode.label,
+                                boxedIcon = false,
+                                onClick = { activeSheet = SettingsSheet.APPEARANCE },
+                            )
+                            CardHairlineDivider(palette)
+                            MinimalSettingRow(
+                                palette = palette,
                                 icon = Icons.Outlined.TextFields,
                                 title = "Phông chữ & độ đậm",
                                 value = settings.fontMode.label(),
@@ -588,6 +601,18 @@ internal fun SettingsContent(
                     palette = palette,
                     settings = settings,
                     onUpdate = onUpdate,
+                    onClose = { activeSheet = null },
+                )
+
+                SettingsSheet.APPEARANCE -> SelectionListSheet(
+                    palette = palette,
+                    title = "Giao diện",
+                    options = ThemeMode.entries.map { mode -> mode to "${mode.label} — ${mode.description}" },
+                    selected = settings.themeMode,
+                    onSelect = { mode ->
+                        onUpdate { it.copy(themeMode = mode) }
+                        activeSheet = null
+                    },
                     onClose = { activeSheet = null },
                 )
 
