@@ -18,7 +18,8 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
     private fun assetFont(path: String): Font? {
         val dir = fontDir ?: return null
         return assets.getOrPut(path) {
-            val file = java.io.File(dir, path.substringAfterLast('/'))
+            // Assets are addressed from the font root: "fonts/library/X.ttf" is <dir>/library/X.ttf.
+            val file = java.io.File(dir, path.removePrefix("fonts/"))
             if (!file.isFile) return@getOrPut null
             runCatching {
                 java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, file)
@@ -42,11 +43,14 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
             spec.weight == FontWeightLevel.REGULAR || spec.weight == FontWeightLevel.THIN -> Font.PLAIN
             else -> Font.BOLD
         } or if (spec.italic) Font.ITALIC else Font.PLAIN
-        val key = "$sizePx|${spec.family}|${spec.weight}|${spec.italic}|${spec.tracking}".hashCode().toLong()
+        val key = "$sizePx|${spec.family}|${spec.weight}|${spec.italic}|${spec.tracking}|${spec.customFacePath}"
+            .hashCode().toLong()
         return cache.getOrPut(key) {
-            val manhwa = com.manhwatranslate.core.layout.ManhwaFonts
-                .assetFor(spec.family, spec.weight, spec.italic)
-                ?.let { assetFont(it) }
+            // A pinned or swapped face wins, exactly as the Android renderer resolves it.
+            val manhwa = spec.customFacePath?.let { assetFont(it) }
+                ?: com.manhwatranslate.core.layout.ManhwaFonts
+                    .assetFor(spec.family, spec.weight, spec.italic)
+                    ?.let { assetFont(it) }
             val base = manhwa?.deriveFont(sizePx) ?: Font(family, style, 12).deriveFont(sizePx)
             if (spec.tracking == 0f) {
                 base

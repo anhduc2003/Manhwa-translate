@@ -112,10 +112,10 @@ class FaceFallbackTest {
             PipelineOptions(render = RenderStyle(fontMode = FontMode.AUTO)),
         )
 
-        assertEquals(
-            ManhwaFonts.assetFor(FontFamilyKind.SANS, layout.font.weight, layout.font.italic),
-            layout.facePath,
-        )
+        // A sentence-cased Vietnamese line is drawn in the pack's lowercase face, so a bundled
+        // small-caps face reports as replaced rather than as the face the family would pick.
+        assertEquals(ManhwaFonts.DIALOGUE_LOWERCASE, layout.facePath)
+        assertEquals(FontWeightLevel.REGULAR, layout.font.weight)
     }
 
     @Test
@@ -141,10 +141,7 @@ class FaceFallbackTest {
         )
 
         assertEquals(setOf(0, 7), render.faces.keys)
-        assertEquals(
-            ManhwaFonts.assetFor(FontFamilyKind.SANS, FontWeightLevel.BOLD, italic = false),
-            render.faces[7],
-        )
+        assertEquals(ManhwaFonts.DIALOGUE_LOWERCASE, render.faces[7])
     }
 
     @Test
