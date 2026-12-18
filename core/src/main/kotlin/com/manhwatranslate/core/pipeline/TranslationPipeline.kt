@@ -48,6 +48,7 @@ import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.render.SourceLineColorMapper
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
+import com.manhwatranslate.core.scan.BubbleContourSplitter
 import com.manhwatranslate.core.scan.CaptionPlateDetector
 import com.manhwatranslate.core.scan.ComicModeDetector
 import com.manhwatranslate.core.scan.HeatmapRegions
@@ -1413,9 +1414,12 @@ class TranslationPipeline(
             reread,
             grouperOptions.copy(verticalColumns = profile.verticalColumns, horizontalCuts = panelCuts),
         )
+        // Two balloons can overlap until their outlines hide the seam; the outer notch still tells
+        // them apart, and translating the union as one sentence puts two speakers in one bubble.
+        val balloons = if (profile.verticalColumns) BubbleContourSplitter.split(page, joined) else joined
         val split = RegionSplitter.split(
             page,
-            joined,
+            balloons,
             splitterOptions.copy(verticalColumns = profile.verticalColumns),
         )
             .filter { region ->
