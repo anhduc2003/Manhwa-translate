@@ -5,6 +5,8 @@ import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
+import com.manhwatranslate.core.model.TextLine
+import com.manhwatranslate.core.model.TextRegion
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -26,11 +28,11 @@ class LetteringStylerTest {
     private fun blank(): ArgbImage = ArgbImage.filled(width, height, paper)
 
     /** Marks every pixel that is not the paper, the way the eraser's mask would. */
-    private fun maskOf(image: ArgbImage, ink: Int = 0): TextMask {
+    private fun maskOf(image: ArgbImage, ink: Int = 0, background: Int = paper): TextMask {
         val data = ByteArray(width * height)
         for (y in 0 until height) {
             for (x in 0 until width) {
-                if (Colors.distance(image.get(x, y), paper) >= 40f) data[y * width + x] = 1
+                if (Colors.distance(image.get(x, y), background) >= 40f) data[y * width + x] = 1
             }
         }
         return TextMask(
@@ -39,7 +41,7 @@ class LetteringStylerTest {
             width = width,
             height = height,
             data = data,
-            backgroundArgb = paper,
+            backgroundArgb = background,
             backgroundContrast = 200f,
             inkArgb = ink,
         )
@@ -326,5 +328,189 @@ class LetteringStylerTest {
         assertTrue(palette.fellBackToAutoContrast, "the measurement was dropped and the report says so")
         assertTrue(palette.text != style.ink, "the block is drawn in a colour that can be read")
     }
-}
 
+    /**
+     * A block of lettering carrying its own ring: [glyphWidth] wide bars [glyphHeight] tall, [gap]
+     * apart, every one of them outlined [ringWidth] px. With a thick ring and a gap narrower than
+     * two of them the rings run together, which is what tight bold lettering looks like and what
+     * made the ring's deepest corner as deep as the white core it surrounds.
+     */
+    private fun ringedGlyphs(
+        paint: (x: Int, y: Int, argb: Int) -> Unit,
+        fill: Int,
+        ring: Int,
+        glyphWidth: Int = 8,
+        glyphHeight: Int = 34,
+        gap: Int = 6,
+        ringWidth: Int = 6,
+    ) {
+        for (index in 0 until 5) {
+            val left = 60 + index * (glyphWidth + gap)
+            for (y in 40 - ringWidth until 40 + glyphHeight + ringWidth) {
+                for (x in left - ringWidth until left + glyphWidth + ringWidth) paint(x, y, ring)
+            }
+        }
+        for (index in 0 until 5) {
+            val left = 60 + index * (glyphWidth + gap)
+            for (y in 40 until 40 + glyphHeight) {
+                for (x in left until left + glyphWidth) paint(x, y, fill)
+            }
+        }
+    }
+
+    private fun ringedStyle(
+        bubbleArgb: Int,
+        fill: Int,
+        ring: Int,
+        glyphWidth: Int = 8,
+        glyphHeight: Int = 34,
+        gap: Int = 6,
+        ringWidth: Int = 6,
+    ): LetteringStyle {
+        val image = ArgbImage.filled(width, height, bubbleArgb)
+        ringedGlyphs(
+            paint = { x, y, argb ->
+                if (x in 0 until width && y in 0 until height) image.set(x, y, argb)
+            },
+            fill = fill,
+            ring = ring,
+            glyphWidth = glyphWidth,
+            glyphHeight = glyphHeight,
+            gap = gap,
+            ringWidth = ringWidth,
+        )
+        return LetteringStyler.measure(image, maskOf(image, background = bubbleArgb))
+    }
+
+    @Test
+    fun `light letters in a dark ring are light with a dark outline, not dark`() {
+        // The ring and the white core reach as deep as each other where the rings run together, so
+        // the deepest pixel cannot tell them apart. Reading the ring as the ink drew the whole block
+        // black on black: the user's "màu chữ lệch / không lấy được màu chữ gốc".
+        val white = Colors.opaque(249, 249, 251)
+        val black = Colors.opaque(11, 11, 13)
+        val greyBubble = Colors.opaque(140, 140, 146)
+        val redBubble = Colors.opaque(179, 38, 30)
+
+        for (bubble in listOf(greyBubble, redBubble)) {
+            val style = ringedStyle(bubble, white, black)
+
+            assertEquals(white, style.ink, "the ring was read as the ink on ${Integer.toHexString(bubble)}")
+            assertEquals(black, style.outline, "the ring was lost on ${Integer.toHexString(bubble)}")
+            assertTrue(style.outlineShare > 0.2f, "the ring covers ${style.outlineShare} of the block")
+            assertEquals(
+                black,
+                LetteringStyler.usableOutline(style, bubble),
+                "a black ring around white letters is a border the reader can follow",
+            )
+        }
+    }
+
+    @Test
+    fun `a ring the paper can see past is not read as the ink`() {
+        // The same light letters with a thin ring: the letters stay light, the thin ring is found,
+        // and the block keeps the shape the designer drew.
+        val white = Colors.opaque(249, 249, 251)
+        val black = Colors.opaque(11, 11, 13)
+        val bubble = Colors.opaque(140, 140, 146)
+
+        val style = ringedStyle(bubble, white, black, gap = 3, ringWidth = 4)
+
+        assertEquals(white, style.ink)
+        assertEquals(black, style.outline)
+    }
+
+    @Test
+    fun `dark letters in a light ring keep their own ink`() {
+        // The same design inverted: black letters carrying a white ring on a dark plate. The fill is
+        // the ink inside the ring whichever way round the two colours are.
+        val ink = Colors.opaque(8, 8, 12)
+        val ring = Colors.opaque(246, 246, 248)
+        val darkPlate = Colors.opaque(48, 48, 54)
+
+        val style = ringedStyle(darkPlate, ink, ring)
+
+        assertEquals(ink, style.ink, "the light ring was read as the ink")
+        assertEquals(ring, style.outline, "the light ring was lost")
+        assertEquals(ring, LetteringStyler.usableOutline(style, darkPlate))
+    }
+
+    @Test
+    fun `plain letters with no ring are still their own ink with no outline`() {
+        for (ink in listOf(Colors.opaque(20, 20, 24), Colors.opaque(176, 176, 182))) {
+            val image = ArgbImage.filled(width, height, paper)
+            bars(image, ink)
+            val style = LetteringStyler.measure(image, maskOf(image))
+
+            assertEquals(ink, style.ink)
+            assertEquals(0, style.outline, "nothing was drawn around the letters")
+        }
+    }
+
+    /**
+     * A page drawn the way a comic page draws a shout: the bundled bold face, stroked with a black
+     * ring and filled white, on a coloured bubble. Real anti-aliasing leaves blends of the fill and
+     * its ring along every glyph, which are what the fringes below are about.
+     */
+    private fun renderedRingPage(bubbleArgb: Int, fillArgb: Int, ringArgb: Int): ArgbImage {
+        val image = java.awt.image.BufferedImage(
+            width,
+            height,
+            java.awt.image.BufferedImage.TYPE_INT_ARGB,
+        )
+        val graphics = image.createGraphics()
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        graphics.setRenderingHint(
+            java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+            java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
+        )
+        graphics.color = java.awt.Color(bubbleArgb, true)
+        graphics.fillRect(0, 0, width, height)
+        val face = java.awt.Font.createFont(
+            java.awt.Font.TRUETYPE_FONT,
+            java.io.File("../app/src/main/assets/fonts/manhwa_sans_bold.ttf"),
+        )
+        graphics.font = face.deriveFont(34f)
+        val text = "THE GATE OPENS"
+        val glyphs = graphics.font.createGlyphVector(graphics.fontRenderContext, text)
+        val shape = glyphs.getOutline(
+            ((width - glyphs.visualBounds.width) / 2f).toFloat(),
+            (height / 2f + glyphs.visualBounds.height / 2f).toFloat(),
+        )
+        graphics.color = java.awt.Color(ringArgb, true)
+        graphics.stroke = java.awt.BasicStroke(4.5f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+        graphics.draw(shape)
+        graphics.color = java.awt.Color(fillArgb, true)
+        graphics.fill(shape)
+        graphics.dispose()
+        val pixels = IntArray(width * height)
+        image.getRGB(0, 0, width, height, pixels, 0, width)
+        return ArgbImage(width, height, pixels)
+    }
+
+    @Test
+    fun `a rendered ring is taken from the ring, not from the blend beside it`() {
+        // The edge where the fill meets its ring is a blend of exactly those two inks, it hugs the
+        // fill more closely than the ring itself, and there are as many of its pixels as there are
+        // letters. Taking it as the ring drew a grey outline around a black-ringed block.
+        val fill = Colors.opaque(249, 249, 251)
+        val ring = Colors.opaque(11, 11, 13)
+        for (bubbleArgb in listOf(Colors.opaque(140, 140, 146), Colors.opaque(179, 38, 30))) {
+            val image = renderedRingPage(bubbleArgb, fill, ring)
+            val box = RectI(30, 40, width - 30, height - 40)
+            val region = TextRegion(id = 0, box = box, lines = listOf(TextLine(box, "TEXT")))
+            val mask = com.manhwatranslate.core.erase.TextMaskBuilder().build(image, region)
+            assertTrue(mask != null, "the ringed letters produced no mask")
+            val style = LetteringStyler.measure(image, mask!!)
+
+            assertTrue(
+                Colors.luminance(style.ink) > 200f,
+                "the letters were measured as ${Integer.toHexString(style.ink)}",
+            )
+            assertTrue(
+                Colors.distance(style.outline, ring) <= 24f,
+                "the outline came out as ${Integer.toHexString(style.outline)}, not the ring",
+            )
+        }
+    }
+}

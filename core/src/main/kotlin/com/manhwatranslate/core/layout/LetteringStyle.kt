@@ -288,16 +288,18 @@ object LetteringStyler {
         // ink of comparable size sitting off to one side.
         val clusters = cluster(samples)
         val total = samples.size
-        val deepest = clusters.maxOf { it.depth }
-        val fillIndex = clusters.indices
-            .filter { clusters[it].depth == deepest }
-            .maxByOrNull { clusters[it].count } ?: 0
+        val fillIndex = fillIndex(clusters, total)
         val fill = clusters[fillIndex]
         val beside = hugging(clusters, samples, page, paper, fill.argb)
         val ringIndex = clusters.indices
             .filter { it != fillIndex }
             .filter { clusters[it].count >= total * RING_MIN_SHARE && wraps(clusters[it], fill) }
             .filter { !Colors.isOnColorAxis(clusters[it].argb, paper, fill.argb, residualLimit = 46f, minBlend = -0.2f) }
+            // The anti-aliased edge between the fill and the ring around it is a blend of exactly
+            // those two inks, and it touches the letters more closely than the ring itself does —
+            // so it won the "hugs the fill" vote and the block was drawn ringed in its own fringe.
+            // A fringe is a mixture of the fill and a heavier ink, and a ring is not.
+            .filterNot { edgeIndex -> isFringe(clusters, edgeIndex, fillIndex) }
             .maxByOrNull { beside[it].toFloat() / clusters[it].count } ?: -1
         val ring = clusters.getOrNull(ringIndex)
         val secondIndex = if (ring == null) {
@@ -419,6 +421,53 @@ object LetteringStyler {
     }
 
     /**
+     * The ink the letters are filled with.
+     *
+     * A fill occupies the interior of a stroke, so most of its pixels sit deep inside the lettering;
+     * the ink drawn around it is a band along the outside and never does. Reading the deepest
+     * single pixel instead made a black ring the fill of white letters — where letters are set tight
+     * their rings run together into one band, and a corner of that band is as deep as the white core
+     * it surrounds — so the block was measured black with no outline at all, and drawn black on
+     * black. The two are compared by the depth their pixels reach on average, which is what an
+     * interior and a band differ in; an ink that touches the paper is only preferred when they tie.
+     */
+    private fun fillIndex(clusters: List<InkCluster>, total: Int): Int {
+        // A fringe of anti-aliasing is a handful of pixels of every shade around the strokes; it is
+        // no one's fill, and a deep corner of it must not outvote the ink it fringes.
+        val usable = clusters.indices.filter { clusters[it].count >= total * FAMILY_MIN_SHARE }
+        val pool = if (usable.isEmpty()) clusters.indices.toList() else usable
+        return pool.maxWithOrNull(
+            compareBy({ clusters[it].depthMean }, { -clusters[it].exposedShare }, { clusters[it].count }),
+        ) ?: 0
+    }
+
+    /**
+     * True when an ink is the anti-aliased edge of the fill rather than an ink of its own.
+     *
+     * A glyph's pixels are the fill's colour, the colour of whatever is drawn around it, and the
+     * blends the renderer left between the two. Those blends sit exactly on the line between the
+     * fill and the ink beside it and are as numerous as the letters are long, so a cluster of them
+     * can be mistaken for a thin ring. They are a mixture of the fill and a heavier ink, which no
+     * real ink is.
+     */
+    private fun isFringe(clusters: List<InkCluster>, index: Int, fillIndex: Int): Boolean {
+        val candidate = clusters[index]
+        val fill = clusters[fillIndex]
+        return clusters.indices.any { other ->
+            other != index && other != fillIndex &&
+                clusters[other].count > candidate.count &&
+                wraps(clusters[other], fill) &&
+                Colors.isOnColorAxis(
+                    candidate.argb,
+                    fill.argb,
+                    clusters[other].argb,
+                    residualLimit = 40f,
+                    minBlend = 0.2f,
+                )
+        }
+    }
+
+    /**
      * How many pixels of each ink sit directly against pixels of [fill]. An outline hugs the
      * strokes along their whole length; a shadow only reaches past them.
      */
@@ -513,6 +562,13 @@ object LetteringStyler {
         val bottom: Int,
         /** How far inside the strokes this ink reaches, which tells a fill from what wraps it. */
         val depth: Int,
+        /** Depth its pixels reach on average: the interior of a stroke reads higher than a band. */
+        val depthMean: Float,
+        /**
+         * Share of its pixels that sit against the paper: an ink drawn around the letters is
+         * exposed along its outside, while the fill it surrounds is not exposed at all.
+         */
+        val exposedShare: Float,
     )
 
     private data class Sample(val x: Int, val y: Int, val argb: Int, val edge: Boolean, val depth: Int)
@@ -612,6 +668,8 @@ object LetteringStyler {
             .map { (argb, group) ->
                 var sumX = 0L
                 var sumY = 0L
+                var sumDepth = 0L
+                var exposed = 0
                 var left = Int.MAX_VALUE
                 var top = Int.MAX_VALUE
                 var right = Int.MIN_VALUE
@@ -620,6 +678,8 @@ object LetteringStyler {
                 for (sample in group) {
                     sumX += sample.x
                     sumY += sample.y
+                    sumDepth += sample.depth
+                    if (sample.edge) exposed++
                     if (sample.x < left) left = sample.x
                     if (sample.y < top) top = sample.y
                     if (sample.x > right) right = sample.x
@@ -636,6 +696,8 @@ object LetteringStyler {
                     right = right,
                     bottom = bottom,
                     depth = deepest,
+                    depthMean = sumDepth.toFloat() / group.size,
+                    exposedShare = exposed.toFloat() / group.size,
                 )
             }
     }
