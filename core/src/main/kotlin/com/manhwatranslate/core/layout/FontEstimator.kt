@@ -17,6 +17,32 @@ object FontEstimator {
      */
     private const val REGULAR_STROKE_LIMIT = 0.08f
 
+    /** Lettering size as a share of the baseline-to-baseline pitch it is set on. */
+    private const val SIZE_PER_PITCH = 0.78f
+
+    /**
+     * Tategaki glyph size as a share of the column width the glyphs fill. A column is one glyph
+     * wide, so its width is the size itself, not a pitch: reading it as a pitch set every vertical
+     * Japanese block a quarter smaller than the lettering it replaced.
+     */
+    private const val COLUMN_SIZE_FACTOR = 0.9f
+
+    /**
+     * How far the measured line pitch may exceed the pitch the region box implies before it is
+     * disbelieved. Line boxes of one block sit within its box; a pitch much wider than the box means
+     * lines from two blocks were grouped together, and the box-derived pitch is used instead.
+     */
+    private const val MAX_PITCH_GROWTH = 1.5f
+
+    /**
+     * Lettering size as a share of the ink its own line box holds. A line box is the glyphs' ink,
+     * not the size they were set at: the letters of a 34px face ink about 30px, so a face is a
+     * little larger than its ink. The region box is a different measurement the scan stage grows
+     * over the bubble, and reading it as lettering set blocks at twice their size — on the demo
+     * page a two-line block with a 249px box was drawn at 47px where the letters are 30px.
+     */
+    private const val SIZE_PER_INK = 1.12f
+
     /**
      * Slant, in pixels of horizontal shift per row, above which the original counts as italic.
      * About seventeen degrees: the measured shear of a leaning line runs about a tenth under the
@@ -51,11 +77,27 @@ object FontEstimator {
         // Tategaki columns are one character wide; their font size is the column width, not the
         // bubble height divided by the number of columns. The latter reads a 20px Japanese glyph
         // as a 50px one and sets every translation larger than its bubble.
-        val lineHeight = if (vertical) {
-            medianWidth.toFloat()
-        } else {
-            region.box.height.toFloat() / lineCount
+        // A turned block is measured in its own frame: its page box is the axis-aligned hull of a
+        // leaning block, and the upright height it carries is the only measurement of it in the
+        // frame the letters are set in.
+        val uprightBlock = region.rotationDegrees != 0f && region.uprightHeightPx > 0
+        val blockHeight = if (uprightBlock) region.uprightHeightPx.toFloat() else region.box.height.toFloat()
+        val boxPitch = blockHeight / lineCount
+        // The pitch the lettering itself is set on, measured between its own line boxes. The region
+        // box is a different measurement: the scan stage grows it over the bubble around the
+        // lettering, and dividing that grown height by the line count doubled the size every
+        // translation on the page was drawn at. A line box only ever contains its own glyphs.
+        val linePitch = if (lineCount >= 2 && !uprightBlock) medianLinePitch(region) else 0f
+        val lineHeight = when {
+            vertical -> medianWidth.toFloat()
+            linePitch > 0f && linePitch <= boxPitch * MAX_PITCH_GROWTH -> linePitch
+            boxPitch <= 0f -> 0f
+            else -> boxPitch
         }
+        // The ink the block's own line boxes hold, which is what is left of the lettering once the
+        // box around it is disbelieved: a line box cannot be taller than the glyphs it was drawn
+        // around, while the region box can be taller than the whole bubble.
+        val lineInk = if (uprightBlock) boxPitch else medianLineHeight(region)
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD
@@ -65,11 +107,31 @@ object FontEstimator {
         }
         val italic = kotlin.math.abs(metrics.slant) > SLANT_ITALIC_LIMIT
         val family = preferredFamily ?: FontFamilyKind.SANS
-        val size = (lineHeight * 0.78f).coerceIn(minSizePx, maxSizePx)
+        val size = when {
+            vertical -> medianWidth * COLUMN_SIZE_FACTOR
+            linePitch > 0f -> minOf(lineHeight * SIZE_PER_PITCH, lineInk * SIZE_PER_INK)
+            lineInk > 0f -> lineInk * SIZE_PER_INK
+            else -> lineHeight * SIZE_PER_PITCH
+        }.coerceIn(minSizePx, maxSizePx)
         return Result(
             font = FontSpec(family = family, weight = weight, italic = italic),
             strokeRatio = ratio,
             estimatedTextSizePx = size,
         )
+    }
+
+    /** Median height of the region's own line boxes, in pixels. */
+    private fun medianLineHeight(region: TextRegion): Float {
+        val heights = region.lines.map { it.box.height }.filter { it > 0 }.sorted()
+        if (heights.isEmpty()) return 0f
+        return heights[heights.size / 2].toFloat()
+    }
+
+    /** Median baseline-to-baseline distance of the region's own line boxes, in pixels. */
+    private fun medianLinePitch(region: TextRegion): Float {
+        val centres = region.lines.map { it.box.centerY.toFloat() }.sorted()
+        val deltas = centres.zipWithNext { first, second -> second - first }.filter { it > 0f }.sorted()
+        if (deltas.isEmpty()) return 0f
+        return deltas[deltas.size / 2]
     }
 }

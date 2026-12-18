@@ -128,7 +128,7 @@ class FontEstimatorTest {
         assertTrue(result.estimatedTextSizePx in 25f..40f, "size ${result.estimatedTextSizePx}")
     }
 
-@Test
+    @Test
     fun `a japanese column block is sized by its column width`() {
         val columns = (0 until 5).map { index ->
             TextLine(RectI(10 + index * 20, 10, 28 + index * 20, 310), "あ")
@@ -147,5 +147,65 @@ class FontEstimatorTest {
             minSizePx = 6f,
         )
         assertTrue(result.estimatedTextSizePx < 25f, "column width, not a 300px bubble: ${result.estimatedTextSizePx}")
+        // A column is one glyph wide, so the size is the column width — not a pitch measured on it,
+        // which would set every vertical Japanese block a quarter smaller than its lettering.
+        assertEquals(0.9f * 18f, result.estimatedTextSizePx, 0.6f, "an 18px column is an 18px glyph")
+    }
+
+    @Test
+    fun `a region box grown past its lettering does not inflate the estimated size`() {
+        // Two lines of 30px lettering on a 46px pitch. The erase stage grew the region box down
+        // over the bubble, so the box is 154px tall where the lettering itself is 76px: dividing the
+        // box by the line count put the lettering at 60px, and every translation in that bubble was
+        // drawn at nearly twice the size of the original.
+        val lines = listOf(
+            TextLine(RectI(15, 243, 575, 273), "first line"),
+            TextLine(RectI(149, 290, 441, 319), "second line"),
+        )
+        val region = TextRegion(
+            id = 0,
+            box = RectI(13, 227, 577, 381),
+            lines = lines,
+            text = "first line second line",
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.3f, strokeWidthPx = 4f, slant = 0f, inkCount = 400),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 30f..40f,
+            "the grown box set the lettering at ${result.estimatedTextSizePx}px",
+        )
+    }
+
+    @Test
+    fun `a single line is sized by its own line box, not by the region box`() {
+        // A 28px line of lettering inside a region box the scan stage grew to 75px tall: the box
+        // alone reads the lettering as 58px and every translation on the page came out at 52px,
+        // nearly twice the original. The line box is 25px of ink, which is a 28px face.
+        val region = TextRegion(
+            id = 0,
+            box = RectI(94, 51, 306, 126),
+            lines = listOf(TextLine(RectI(94, 51, 306, 76), "Chương 12")),
+            text = "Chương 12",
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.3f, strokeWidthPx = 3f, slant = 0f, inkCount = 200),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 26f..31f,
+            "a 25px line box is a 28px face, not a ${result.estimatedTextSizePx}px one",
+        )
     }
 }
