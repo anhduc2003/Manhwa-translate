@@ -351,6 +351,12 @@ class TextMaskBuilder(
             tolerance = PAPER_TOLERANCE,
             ink = primaryInk,
             glyphStrokePx = metrics.strokeWidthPx,
+            block = RectI(
+                region.box.left - bounds.left,
+                region.box.top - bounds.top,
+                region.box.right - bounds.left,
+                region.box.bottom - bounds.top,
+            ),
         )
         val kept = preserved?.let { keep ->
             var overlap = 0
@@ -454,16 +460,14 @@ class TextMaskBuilder(
     }
 
     /**
-     * Thin strokes among the lettering that are the container's own wall.
+     * The container's own wall, where the mask has grown onto it.
      *
-     * A bubble wall is the same ink as the letters and usually touches them, so the palette test
-     * cannot tell the two apart and the fill paints the outline away with the lettering — the
-     * bubble comes back with a hole in its border. What does separate them is weight and reach:
-     * the wall is a fine, solid line that stands clear of the lettering's heavy parts and reaches
-     * past the block they make, while a letter's own stroke is heavy, or sits inside the block,
-     * or is a shade of the ink rather than the ink itself. Everything this returns is left on the
-     * page, and the checks that ask whether any lettering survived do not count it as something
-     * the fill failed to remove.
+     * A bubble wall is drawn with the same ink as the letters and touches them often enough that
+     * neither colour nor weight can separate the two: a bold bubble with a heavy pen gives the
+     * same numbers as a thin letter in a bold face. Where the ink sits does separate them. The
+     * wall is the stroke between the pocket of page the lettering sits in and the page beyond it,
+     * and it runs for the length of that pocket, while a letter is inside the pocket and only a
+     * letter long.
      */
     private fun containerWall(
         pixels: IntArray,
@@ -473,65 +477,39 @@ class TextMaskBuilder(
         tolerance: Float,
         ink: Int,
         glyphStrokePx: Float,
+        block: RectI,
     ): ByteArray? {
-        if (glyphStrokePx < 4f) return null
+        if (glyphStrokePx < 3f) return null
+        // Only a page that is the lighter side of the region: on a plate whose paper model is the
+        // dark ground the pocket test would keep the lettering rather than the outline.
+        if (Colors.luminance(paper) <= Colors.luminance(ink) + 30f) return null
         val paperish = BooleanArray(width * height) { Colors.distance(pixels[it], paper) <= tolerance }
-        val depth = distanceTo(paperish, width, height)
-        // A wall is at most half the lettering's own weight; anything heavier is a letter stroke.
-        val limit = maxOf(5f, minOf(14f, glyphStrokePx * 1.4f))
-        val heavyLimit = maxOf(9f, glyphStrokePx * 0.8f)
-        val heavy = BooleanArray(width * height) { !paperish[it] && 2 * depth[it] > heavyLimit }
-        // A letter's own edge is thin too — it is the ramp from its ink to the paper — so the thick
-        // part of a stroke claims a margin around itself and only strokes clear of every heavy one
-        // are left as page.
-        val margin = 5
-        val attached = BooleanArray(width * height)
-        for (y in margin until height - margin) {
-            for (x in margin until width - margin) {
-                if (!heavy[y * width + x]) continue
-                for (dy in -margin..margin) {
-                    for (dx in -margin..margin) attached[(y + dy) * width + x + dx] = true
-                }
-            }
-        }
-        // The block the lettering occupies, read from its own weight: the wall runs around it.
-        var textLeft = width
-        var textTop = height
-        var textRight = -1
-        var textBottom = -1
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                if (!heavy[y * width + x]) continue
-                if (x < textLeft) textLeft = x
-                if (x > textRight) textRight = x
-                if (y < textTop) textTop = y
-                if (y > textBottom) textBottom = y
-            }
-        }
-        if (textRight < 0) return null
-        val textWidth = (textRight - textLeft + 1).coerceAtLeast(1)
-        val textHeight = (textBottom - textTop + 1).coerceAtLeast(1)
-        val minLength = maxOf(48, (textHeight * 0.35f).toInt())
-        // A stroke's anti-aliased fringe is thin and clear of the core as well, but it is a shade
-        // of the ink and not the ink; only the region's own colour is kept as the container's line.
+        val thickness = maxOf(4, minOf(10, (glyphStrokePx * 0.9f).toInt()))
+        val inside = enclosedPage(paperish, width, height, block) ?: return null
+        var inner = 0
+        for (index in inside.indices) if (inside[index]) inner++
+        if (inner < 64) return null
+        val outer = BooleanArray(width * height) { paperish[it] && !inside[it] }
+        val outerDistance = distanceTo(outer, width, height)
+        val innerDistance = distanceTo(inside, width, height)
         val inkTolerance = maxOf(64f, tolerance * 2f)
         val candidate = BooleanArray(width * height) { index ->
-            !paperish[index] && 2 * depth[index] <= limit &&
+            innerDistance[index] <= thickness && outerDistance[index] <= thickness &&
                 Colors.distance(pixels[index], ink) <= inkTolerance
         }
+        // A stroke that runs the width or the height of the pocket is the container; a run only a
+        // letter long is lettering that happens to touch the pocket's edge.
+        val minLength = maxOf(40, (maxOf(block.width, block.height) * 0.4f).toInt())
         val labels = IntArray(width * height) { -1 }
         val queue = IntArray(width * height)
         val wall = ByteArray(width * height)
         var found = 0
         for (start in 0 until width * height) {
-            // Only the run that stands clear of every heavy stroke is kept: a wall that is glued
-            // to a letter is one component with that letter's rims, and those must still be filled.
-            if (!candidate[start] || attached[start] || labels[start] >= 0) continue
+            if (!candidate[start] || labels[start] >= 0) continue
             var head = 0
             var tail = 0
             queue[tail++] = start
             labels[start] = start
-            var nearPaper = 0
             var left = width
             var top = height
             var right = -1
@@ -540,13 +518,12 @@ class TextMaskBuilder(
                 val index = queue[head++]
                 val x = index % width
                 val y = index / width
-                if (depth[index] <= 2) nearPaper++
                 if (x < left) left = x
                 if (x > right) right = x
                 if (y < top) top = y
                 if (y > bottom) bottom = y
                 fun step(next: Int) {
-                    if (!candidate[next] || attached[next] || labels[next] >= 0) return
+                    if (!candidate[next] || labels[next] >= 0) return
                     labels[next] = start
                     queue[tail++] = next
                 }
@@ -555,25 +532,83 @@ class TextMaskBuilder(
                 if (y > 0) step(index - width)
                 if (y + 1 < height) step(index + width)
             }
-            if (tail < 16) continue
-            val extent = maxOf(right - left + 1, bottom - top + 1)
-            val spansAcross = right - left + 1 >= textWidth * 0.8f
-            val spansDown = bottom - top + 1 >= textHeight * 0.8f
-            // The wall reaches past the block the lettering makes; a stroke wholly inside it is
-            // part of a letter and has to be filled.
-            val apart = left < textLeft - 2 || right > textRight + 2 ||
-                top < textTop - 2 || bottom > textBottom + 2
-            if (extent < minLength) continue
-            if (nearPaper * 5 < tail) continue
-            if (!spansAcross && !spansDown && !apart) continue
+            if (maxOf(right - left + 1, bottom - top + 1) < minLength) continue
             for (k in 0 until tail) {
                 wall[queue[k]] = 1
                 found++
             }
         }
-        if (found < 32) return null
+        if (found < 24) return null
         Morphology.dilateOctagonal(wall, width, height, 1)
         return wall
+    }
+
+    /**
+     * The pocket of page the lettering sits in, or null when the ink around it does not close.
+     *
+     * Page that the crop's border cannot reach is page an outline encloses. Gaps of a few pixels
+     * are normal where a letter crosses the outline or the pen lifts, so the ink is closed at
+     * ever larger radii until the pocket stays inside the crop and still holds the lettering it
+     * was found around. A block set on open paper has no pocket and comes back null, which leaves
+     * such a region to the ordinary mask.
+     */
+    private fun enclosedPage(
+        paperish: BooleanArray,
+        width: Int,
+        height: Int,
+        block: RectI,
+    ): BooleanArray? {
+        val barrier = ByteArray(width * height) { if (paperish[it]) 0 else 1 }
+        val anchorLeft = block.left.coerceIn(0, width - 1)
+        val anchorRight = block.right.coerceIn(1, width)
+        val anchorTop = block.top.coerceIn(0, height - 1)
+        val anchorBottom = block.bottom.coerceIn(1, height)
+        val reached = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        for (radius in intArrayOf(2, 4, 6, 9, 12, 16)) {
+            val closed = barrier.copyOf()
+            Morphology.close(closed, width, height, radius)
+            java.util.Arrays.fill(reached, false)
+            var head = 0
+            var tail = 0
+            fun push(index: Int) {
+                if (reached[index] || !paperish[index] || closed[index].toInt() != 0) return
+                reached[index] = true
+                queue[tail++] = index
+            }
+            for (x in 0 until width) {
+                push(x)
+                push((height - 1) * width + x)
+            }
+            for (y in 0 until height) {
+                push(y * width)
+                push(y * width + width - 1)
+            }
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (x > 0) push(index - 1)
+                if (x + 1 < width) push(index + 1)
+                if (y > 0) push(index - width)
+                if (y + 1 < height) push(index + width)
+            }
+            val inside = BooleanArray(width * height) { paperish[it] && !reached[it] }
+            var count = 0
+            for (y in anchorTop until anchorBottom) {
+                for (x in anchorLeft until anchorRight) {
+                    val index = y * width + x
+                    if (inside[index]) count++
+                }
+            }
+            // The pocket has to be the one the lettering sits in, not a gap inside a letter.
+            if (count < 24) continue
+            var size = 0
+            for (index in inside.indices) if (inside[index]) size++
+            if (size > width * height * 0.9f) continue
+            return inside
+        }
+        return null
     }
 
     /**
