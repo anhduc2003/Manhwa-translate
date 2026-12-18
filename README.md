@@ -105,11 +105,30 @@ trước đây.
 hợp lệ / APK thiếu chứng chỉ nhà phát triển". Từ 2.6.6 trở đi chứng chỉ đứng yên.
 
 `signing/expected-cert.sha256` giữ đúng dấu vân tay này; workflow Release và CI đều kiểm tra APK
-ký ra phải khớp. Thiếu khoá (Actions xoá cache) thì build **thất bại** chứ không tự sinh khoá
+ký ra phải khớp. Khoá được lấy từ Actions cache (`android-release-keystore-v2`); nếu cache bị xoá
+thì workflow đọc tiếp secret `RELEASE_KEYSTORE_BASE64` để dựng lại **đúng khoá cũ** — xem
+"Giữ khoá ký" bên dưới. Thiếu cả hai thì build **thất bại** chứ không tự sinh khoá
 mới — tự sinh khoá mới chính là cách chứng chỉ bị trôi. Muốn xoay khoá có chủ đích: đặt
 `signing/expected-cert.sha256` thành `BOOTSTRAP`, chạy workflow với `bootstrap_signing_key`, rồi
 ghim dấu vân tay mới và nhắc người dùng gỡ app một lần. Mỗi release kèm `SHA256SUMS.txt`,
 `sign-report.txt` và `jarsigner-*.txt` để đối chiếu tệp tải về.
+
+### Giữ khoá ký
+
+Chứng chỉ chỉ đứng yên khi khoá ký còn nguyên. Actions cache có thể bị xoá sau một tuần không
+chạy hoặc khi đầy quota, nên khoá cần một bản sao nằm ngoài cache:
+
+1. Vào **Actions → Caches**, tìm `android-release-keystore-v2`, tải về và giải nén để lấy
+   `.keystore/release.keystore`.
+2. Mã hoá base64 một dòng: `base64 -w0 release.keystore > keystore.b64` (macOS: `base64 -i
+   release.keystore`).
+3. **Settings → Secrets and variables → Actions → New repository secret**: tên
+   `RELEASE_KEYSTORE_BASE64`, dán nội dung `keystore.b64`.
+4. Giữ nguyên `signing/expected-cert.sha256`; đừng chạy `bootstrap_signing_key` trừ khi muốn xoay
+   khoá có chủ đích (khi đó mọi máy phải gỡ app một lần).
+
+Workflow Release và CI đều dựng khoá theo thứ tự: cache → secret → dừng. Không nhánh nào tự sinh
+khoá mới khi chưa đặt `BOOTSTRAP`.
 
 **Lưu ý khi tự build:** chạy `./gradlew assembleRelease` trên máy không có biến
 `MT_DEBUG_KEYSTORE` sẽ ký bằng khoá debug của chính máy đó — APK này **không cài đè** được lên
