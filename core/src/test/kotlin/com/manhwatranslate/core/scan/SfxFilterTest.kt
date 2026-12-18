@@ -241,4 +241,26 @@ class SfxFilterTest {
         val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
         assertFalse(analysis.isSoundEffect, "short dialogue dropped as SFX: ${analysis.score} ${analysis.reasons}")
     }
+
+    @Test
+    fun `a short shout stays dialogue after its box was grown over the bubble`() {
+        val image = ArgbImage.filled(720, 1600, Colors.opaque(238, 238, 238))
+        for (y in 180 until 300) {
+            for (x in 60 until 260) image.set(x, y, Colors.opaque(255, 255, 255))
+        }
+        val line = RectI(90, 200, 190, 237)
+        // The box extender grew the region over the bubble's own paper: the shout is 37px tall and
+        // the box 60. Measuring the box made a normal shout look like display lettering and the
+        // line was skipped instead of translated.
+        val region = TextRegion(
+            id = 0,
+            box = RectI(90, 200, 190, 260),
+            lines = listOf(TextLine(line, "NO!")),
+            text = "NO!",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
 }
