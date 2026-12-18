@@ -182,4 +182,19 @@ class RegionGrouperTest {
         assertEquals("あい", grouped.first().text)
         assertEquals(RectI(240, 120, 314, 300), grouped.first().box)
     }
+
+    @Test
+    fun `a thin bubble wall between two blocks keeps them apart`() {
+        val image = whitePage()
+        // Two stacked bubbles leave their outlines in the gap. A curved outline covers only part
+        // of the gap's width on any one row, so counting dark pixels let the pair through as
+        // "paper with a few stray pixels" and both bubbles became one translated sentence.
+        for (y in 137..138) for (x in 80 until 212) image.set(x, y, Colors.opaque(20, 20, 20))
+        val upper = block(RectI(80, 100, 300, 130), "I CAN'T")
+        val lower = block(RectI(80, 148, 300, 178), "HAVE MY STUDENT")
+
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+
+        assertEquals(2, grouped.size, "a bubble wall in the gap was ignored")
+    }
 }
