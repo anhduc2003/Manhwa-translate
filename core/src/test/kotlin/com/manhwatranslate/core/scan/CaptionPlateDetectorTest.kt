@@ -50,4 +50,31 @@ class CaptionPlateDetectorTest {
         assertTrue(found!!.box.left >= 64)
         assertTrue(found.box.top >= 54)
     }
+
+    @Test
+    fun `lettering on a flat page does not become a plate across the page`() {
+        // A dark page with white lettering drawn straight on it, the way an inverted manhwa panel
+        // or a webtoon caption reads. Every row is the same colour, so the growth has nothing to
+        // stop at and runs to the page edge: the "plate" is the page, and the erase that follows it
+        // covers artwork the lettering never touched.
+        val image = ArgbImage.filled(400, 300, Colors.opaque(24, 30, 42))
+        val text = RectI(120, 100, 320, 200)
+        for (y in text.top until text.bottom) {
+            for (x in text.left until text.right step 3) image.set(x, y, plate)
+        }
+
+        assertNull(CaptionPlateDetector.detect(image, text))
+    }
+
+    @Test
+    fun `a plate that stops well inside the page is still found`() {
+        val image = ArgbImage.filled(400, 300, Colors.opaque(24, 30, 42))
+        for (y in 60 until 240) for (x in 40 until 360) image.set(x, y, plate)
+        val text = RectI(120, 140, 280, 168)
+
+        val found = CaptionPlateDetector.detect(image, text)
+
+        assertNotNull(found)
+        assertTrue(found!!.box.contains(text))
+    }
 }
