@@ -135,6 +135,44 @@ class TextLayoutEngineTest {
     }
 
     @Test
+    fun `a tall bubble uses the lines its height allows instead of the source's few`() {
+        // A manhwa bubble can be twice as tall as it is wide while the Korean it held was two short
+        // columns. The translation is longer than the source, and the block that fits the bubble at
+        // a readable size needs six lines; stopping the search three lines past the source left it
+        // at four lines of half the size, with the bottom half of the bubble empty.
+        val text = "Tôi không thể tin nổi chuyện này lại xảy ra ngay trước mắt mình"
+        val box = RectI(0, 0, 180, 420)
+        val style = { preferred: Int ->
+            LayoutStyle(minTextSizePx = 11f, maxTextSizePx = 30f, preferredLines = preferred)
+        }
+
+        val free = engine.layout(text, box, style(0))
+        val oneLineSource = engine.layout(text, box, style(1))
+        val twoLineSource = engine.layout(text, box, style(2))
+
+        assertEquals(free.textSizePx, oneLineSource.textSizePx, 0.01f, "the shape hint shrank the block")
+        assertEquals(free.lines.size, oneLineSource.lines.size)
+        assertEquals(free.textSizePx, twoLineSource.textSizePx, 0.01f)
+        assertTrue(
+            oneLineSource.blockHeightPx >= box.height * 0.4f,
+            "the block uses ${oneLineSource.blockHeightPx} of ${box.height}px",
+        )
+    }
+
+    @Test
+    fun `a roomy bubble still follows the line count of the original lettering`() {
+        val text = "Chuyện này thật sự rất quan trọng nên đừng có mà bỏ qua nó."
+        val layout = engine.layout(
+            text,
+            RectI(0, 0, 300, 220),
+            LayoutStyle(maxTextSizePx = 22f, preferredLines = 2, preferredSizePx = 20f),
+        )
+
+        assertTrue(layout.lines.size <= 3, "a roomy bubble was filled with ${layout.lines.size} lines")
+        assertTrue(layout.textSizePx >= 18f, "the block was set at ${layout.textSizePx}px")
+    }
+
+    @Test
     fun `wrapped Vietnamese lines are balanced without exceeding the bubble width`() {
         val lines = engine.wrap("Mình cứ nghĩ mọi chuyện sẽ kết thúc như thế này", 10f, 100f)
 
