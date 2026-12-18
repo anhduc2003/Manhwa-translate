@@ -1195,12 +1195,16 @@ class TranslationPipeline(
             return mapped
         }
 
-        // If script is still AUTO and pageScript not yet locked, scan the first tile sequentially
+        // If script is still AUTO and pageScript not yet locked, scan the first tiles sequentially
         // to lock pageScript once so all subsequent tiles only run a single language recognizer.
+        // The probe is bounded: on a strip whose opening tiles are banners or artwork, waiting for
+        // a lock through the whole page would serialise every OCR pass, which is slower than the
+        // per-tile language detection the lock is meant to avoid.
         val perTileResults = ArrayList<List<TextRegion>>(tiles.size)
         var startIndex = 0
         if (options.script.isAuto && pageScript == null) {
-            for (i in tiles.indices) {
+            val probes = minOf(tiles.size, AUTO_SCRIPT_PROBE_TILES)
+            for (i in 0 until probes) {
                 val res = processOneTile(tiles[i])
                 perTileResults += res
                 startIndex = i + 1
@@ -1506,12 +1510,32 @@ class TranslationPipeline(
                             val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
                                 ?: return@withPermit region
                             if ((best.confidence ?: 0f) <= confidence) return@withPermit region
-                            best.translated(rect.left, rect.top).copy(id = region.id)
+                            if (!fitsReread(region, best)) return@withPermit region
+                            // The recognizer already reports page coordinates: it was handed a
+                            // tile anchored at this crop, and every backend adds that origin to
+                            // its own boxes. Translating them again would move the whole region by
+                            // the crop's position, so the page would be erased where the text is
+                            // not and the translation drawn beside it.
+                            best.copy(id = region.id)
                         }
                     }
                 }
             }.awaitAll()
         }
+    }
+
+    /**
+     * Whether a re-read still describes the lettering it was asked about.
+     *
+     * The crop is the region plus half its height, so the recognizer may legitimately return a box
+     * a little wider or taller than the first read. A box far larger than the region is different
+     * text: the padded crop reached the next balloon or the caption under it, and accepting that
+     * answer would replace one line with several speakers' words.
+     */
+    private fun fitsReread(region: TextRegion, reread: TextRegion): Boolean {
+        val maxWidth = (region.box.width * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
+        val maxHeight = (region.box.height * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
+        return reread.box.width <= maxWidth && reread.box.height <= maxHeight
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
@@ -1595,6 +1619,21 @@ class TranslationPipeline(
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400
+
+        /**
+         * Tiles read one at a time while an AUTO page's script is still unknown. A strip whose
+         * first tiles hold no dialogue must not serialise the whole chapter's OCR waiting for a
+         * lock that may never come.
+         */
+        const val AUTO_SCRIPT_PROBE_TILES = 2
+
+        /**
+         * How much larger than the region a low-confidence re-read may be and still describe the
+         * same lettering. The padded crop allows a little growth; a much larger box is the next
+         * balloon, not a better reading of this one.
+         */
+        const val REREAD_MAX_GROWTH = 1.6f
+        const val REREAD_GROWTH_PAD = 8
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16

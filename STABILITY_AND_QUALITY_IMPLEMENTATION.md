@@ -96,3 +96,75 @@ No on-device run and no OCR accuracy benchmark are claimed.
 3. Add post-inpaint residual-ink and color-seam scoring before committing a repaired region.
 4. Use the existing `TextContainer` geometry to score text fit against bubble interiors; expose a review flag when even the minimum readable font cannot fit.
 5. Add Android instrumentation tests for large pages, low-memory conditions, cancellation, and process recreation.
+
+## Phase 7 — the quality gate and the OCR re-read reach the page
+
+This revision connects checks that already existed to the path a reader actually uses, fixes the
+defects found while connecting them, and leaves the algorithms themselves untouched.
+
+### A low-confidence re-read no longer moves the region
+
+`TranslationPipeline.rereadLowConfidence` asked the recognizer to read a padded crop and then
+translated the answer by the crop's origin a second time. Every recognizer in the app already
+reports page coordinates — it adds `tile.rect` to its own boxes — so each re-read region was
+displaced by the crop's position: the eraser painted a different part of the page and the
+translation was laid out where the lettering was not. ML Kit never reached the path because it
+returns no confidence, but both Paddle backends report one, so the pass that exists to rescue
+small or italic lettering was the pass that broke the page for them.
+
+### A re-read is only accepted when it still describes the same lettering
+
+The padded crop lets the recognizer answer with the next balloon or the caption below it. A
+re-read now has to stay within 1.6× the region's own width and height (plus 8 px), so a more
+confident answer about different text cannot replace the line that was asked about.
+
+### A page that never locks its script is read in parallel
+
+AUTO mode probed tiles one at a time until a tile supplied twelve letters of one script. On a
+strip whose opening tiles are banners or artwork that probe ran through the whole page, which
+serialised every OCR pass and made the lock slower than the per-tile language detection it was
+avoiding. The probe is bounded to two tiles; every tile after it runs under the same concurrency
+gate as a page with a known script.
+
+### The quality gate and the repair generation are wired
+
+`DialogueQuality` and `LlmPrompt.repairUser` were implemented and tested but nothing in the app
+called them. `TranslationService` now:
+
+- applies `DialoguePolish` to every answer from a prompt-carrying backend, so a label, a marker,
+  an added quote or a dropped final `?` is fixed without another generation;
+- inspects every line against its source and names the blocking defects;
+- spends one repair generation on a refused line when the backend implements the new
+  `DialogueRepairProvider` interface (the OpenAI-compatible and Gemini providers do), and accepts
+  the answer only when it clears at least one blocking defect;
+- caps a page at three repairs, counted across its parallel batches by a now thread-safe
+  `RepairBudget`, so a broken line can never turn a page into a storm of requests.
+
+Machine-translation backends are deliberately untouched: they never decorate a sentence, so the
+gate would only cost an inspection of every line and could not act on what it found.
+
+### An echo is not retried
+
+A backend that handed a batch back unchanged answered the question it was asked, so repeating the
+same input returned the same text and spent two more round trips before the batch was split. The
+service now splits the batch or moves to the backup immediately. A batch that comes back with the
+wrong number of lines is still retried: that is a truncated answer, not a refusal.
+
+### Small hardening
+
+- `TranslationService` clamps a parallel-batch setting of zero to one instead of waiting forever
+  on a `Semaphore(0)`.
+- `TextMaskBuilder` caps a degenerate (inverted) region's margin at zero instead of asking Kotlin
+  for an empty range, which took the whole page down.
+
+### Validation
+
+- `./gradlew :core:test` — 634 tests, 0 failures, including 13 new tests: nine for the quality
+  pass and the echo/zero-gate handling, three for the OCR probe, the re-read position and its
+  growth limit, and one for the degenerate mask box. The three OCR tests and the mask test were
+  confirmed to fail with the old code restored.
+- `./gradlew :app:testDebugUnitTest` — 133 tests, 0 failures, including two new tests that read
+  the repair request bodies the OpenAI-compatible and Gemini providers build.
+- `./gradlew :app:compileDebugKotlin` — compiles.
+
+No on-device run, no APK build and no OCR accuracy benchmark are claimed.

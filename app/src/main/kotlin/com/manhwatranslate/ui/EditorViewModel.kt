@@ -36,6 +36,7 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.core.pipeline.TranslationPipeline
+import com.manhwatranslate.core.translate.DialogueRepairProvider
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationService
 import com.manhwatranslate.data.AppSettings
@@ -874,12 +875,14 @@ class EditorViewModel(
                 // backend again instead of receiving the line it already remembered, and the prompt,
                 // dictionary, quality gate and backups still apply. The rest of the page travels as
                 // context so pronouns and names stay consistent with the blocks around this one.
+                val provider = container.providerFor(settings)
                 val service = TranslationService(
-                    container.providerFor(settings),
+                    provider,
                     backups = container.backupsFor(settings),
                     memory = null,
                     memoryVariant = settings.translationVariant(),
                     maxParallelBatches = settings.provider.parallelBatches,
+                    repairer = provider as? DialogueRepairProvider,
                 )
                 val answer = service.translate(
                     regions = listOf(region),
@@ -935,12 +938,14 @@ class EditorViewModel(
             try {
                 // The service batches, retries and remembers: one huge request loses lines and
                 // shifts every answer by one when the backend returns fewer texts than asked.
+                val provider = container.providerFor(settings)
                 val service = TranslationService(
-                    container.providerFor(settings),
+                    provider,
                     backups = container.backupsFor(settings),
                     memory = container.translationMemory,
                     memoryVariant = settings.translationVariant(),
                     maxParallelBatches = settings.provider.parallelBatches,
+                    repairer = provider as? DialogueRepairProvider,
                 )
                 val results = service.translate(
                     regions = targets,
