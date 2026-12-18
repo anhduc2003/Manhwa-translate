@@ -4,6 +4,7 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
+import kotlin.math.roundToInt
 
 /**
  * Cuts a region that actually holds two bubbles stacked on top of each other.
@@ -139,25 +140,32 @@ object RegionSplitter {
         if (idx == 0) return false
         val sorted = values.copyOf(idx).apply { sort() }
         val paperLum = sorted[idx / 2]
-        val needed = span * options.outlineCoverage
-
-        if (paperLum >= options.paperLuminance) {
-            for (y in top until bottom) {
-                var dark = 0
-                for (x in left until right) {
-                    if (Colors.luminance(image.get(x, y)) < options.outlineLuminance) dark++
+        // A bubble edge is one stroke running across the gap. Counting dark pixels instead also
+        // counted the accents and tails that reach into a tightly set bubble's line gap, and cut a
+        // single bubble into one fragment per line; the run has to be contiguous to be a stroke.
+        val needed = maxOf(8, (span * options.outlineCoverage).roundToInt())
+        val darkEdge = paperLum >= options.paperLuminance
+        var row = 0
+        while (row + span <= idx) {
+            var run = 0
+            var longest = 0
+            for (x in row until row + span) {
+                val luminance = values[x]
+                val border = if (darkEdge) {
+                    luminance < options.outlineLuminance
+                } else {
+                    // Dark bubble or dark UI window: a glowing/contrasting frame line cuts across.
+                    kotlin.math.abs(luminance - paperLum) >= 55f
                 }
-                if (dark >= needed) return true
-            }
-        } else {
-            // Dark bubble or dark UI window: split when a glowing/contrasting frame line cuts across.
-            for (y in top until bottom) {
-                var edge = 0
-                for (x in left until right) {
-                    if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paperLum) >= 55f) edge++
+                if (border) {
+                    run++
+                    if (run > longest) longest = run
+                } else {
+                    run = 0
                 }
-                if (edge >= needed) return true
             }
+            if (longest >= needed) return true
+            row += span
         }
         return false
     }
