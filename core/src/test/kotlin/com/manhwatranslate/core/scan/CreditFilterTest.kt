@@ -55,4 +55,13 @@ class CreditFilterTest {
         assertFalse(CreditFilter.isPageCredit(region("I kept waiting for you to call.")))
         assertFalse(CreditFilter.isPageCredit(region("read")))
     }
+
+    @Test
+    fun `a sentence ending before a domain-looking word is dialogue`() {
+        // "ME." and "TV." are the end of a sentence, not a domain: the full stop was read as a dot
+        // and the next word as a top-level domain, so the line was skipped as page furniture
+        // instead of translated.
+        assertFalse(CreditFilter.isPageCredit(region("STAY WITH ME. ME AND YOU")))
+        assertFalse(CreditFilter.isPageCredit(region("I SAW IT ON TV. APP ART")))
+    }
 }
