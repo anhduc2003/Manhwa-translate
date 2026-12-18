@@ -1536,6 +1536,46 @@ class TranslationPipeline(
         return kept
     }
 
+    private fun mergeContainedRegions(regions: List<TextRegion>): List<TextRegion> {
+        if (regions.size < 2) return regions
+        val ordered = regions.sortedByDescending { it.box.area }
+        val kept = ArrayList<TextRegion>(ordered.size)
+        for (region in ordered) {
+            val containerIndex = kept.indexOfFirst { existing ->
+                region.box.coverageBy(existing.box) >= 0.70f
+            }
+            if (containerIndex < 0) {
+                kept += region
+                continue
+            }
+            val container = kept[containerIndex]
+            val mergedLines = ArrayList(container.lines)
+            for (line in region.lines) {
+                val alreadyCovered = mergedLines.any { existingLine ->
+                    line.box.coverageBy(existingLine.box) >= 0.55f ||
+                        existingLine.box.iou(line.box) >= 0.40f ||
+                        (line.text.isNotBlank() && existingLine.text.equals(line.text, ignoreCase = true) &&
+                            existingLine.box.intersects(line.box))
+                }
+                if (!alreadyCovered) mergedLines += line
+            }
+            val sortedLines = mergedLines.sortedWith(
+                compareBy<com.manhwatranslate.core.model.TextLine> { it.box.top }.thenBy { it.box.left },
+            )
+            val text = if (sortedLines.isNotEmpty()) {
+                sortedLines.joinToString(" ") { it.text }.trim()
+            } else {
+                container.text
+            }
+            kept[containerIndex] = container.copy(
+                box = container.box.union(region.box),
+                lines = sortedLines,
+                text = text,
+            )
+        }
+        return kept.mapIndexed { index, region -> region.copy(id = index) }
+    }
+
     private fun overlaps(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
         val left = maxOf(a.left, b.left)
         val top = maxOf(a.top, b.top)
@@ -1640,10 +1680,12 @@ class TranslationPipeline(
         // Two balloons can overlap until their outlines hide the seam; the outer notch still tells
         // them apart, and translating the union as one sentence puts two speakers in one bubble.
         val balloons = if (profile.verticalColumns) BubbleContourSplitter.split(page, joined) else joined
-        val split = RegionSplitter.split(
-            page,
-            balloons,
-            splitterOptions.copy(verticalColumns = profile.verticalColumns),
+        val split = mergeContainedRegions(
+            RegionSplitter.split(
+                page,
+                balloons,
+                splitterOptions.copy(verticalColumns = profile.verticalColumns),
+            ),
         )
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2

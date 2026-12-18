@@ -309,4 +309,32 @@ class TextEraserTest {
         assertTrue(Colors.distance(image.get(80, 74), expected) <= 10f, "the fill lost the plate's shading")
         assertTrue(Colors.distance(image.get(160, 74), right) <= 10f, "the fill lost the plate's shading")
     }
+
+    @Test
+    fun `auto mode chooses solid on white bubble near dark outline instead of patch`() {
+        val image = ArgbImage.filled(240, 160, Colors.opaque(255, 255, 255))
+        val ink = Colors.opaque(12, 12, 12)
+        // Tight bubble outline 4px outside the text box.
+        for (x in 30..210) {
+            for (dy in 0..3) {
+                image.set(x, 30 + dy, ink)
+                image.set(x, 126 + dy, ink)
+            }
+        }
+        for (y in 30..129) {
+            for (dx in 0..3) {
+                image.set(30 + dx, y, ink)
+                image.set(207 + dx, y, ink)
+            }
+        }
+        for (y in 50 until 110) {
+            for (x in 60 until 90) image.set(x, y, ink)
+            for (x in 140 until 170) image.set(x, y, ink)
+        }
+        val mask = requireNotNull(builder.build(image, region(RectI(55, 45, 175, 115))))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+        assertEquals(EraseMode.SOLID, stats.mode)
+        assertTrue(Colors.luminance(image.get(31, 80)) < 50f, "bubble outline must remain intact")
+        assertTrue(Colors.luminance(image.get(75, 80)) > 230f, "text inside bubble must be erased")
+    }
 }

@@ -282,5 +282,34 @@ class GlyphMaskTest {
             }
         }
         assertTrue(far <= 40, "$far mask pixels lie out in the hatching rather than on a stroke")
+
+    @Test
+    fun `tight bubble outline enclosing single-line shout is preserved as wall`() {
+        val image = ArgbImage.filled(360, 320, Colors.opaque(255, 255, 255))
+        val ink = Colors.opaque(10, 10, 10)
+        // Draw a closed rectangular bubble outline around the shout; OCR box covers it.
+        for (x in 40..300) {
+            for (dy in 0..3) {
+                image.set(x, 40 + dy, ink)
+                image.set(x, 260 + dy, ink)
+            }
+        }
+        for (y in 40..263) {
+            for (dx in 0..3) {
+                image.set(40 + dx, y, ink)
+                image.set(297 + dx, y, ink)
+            }
+        }
+        // Two tall glyphs inside the bubble.
+        paint(image, RectI(90, 90, 125, 210), ink)
+        paint(image, RectI(190, 90, 225, 210), ink)
+
+        val box = RectI(48, 48, 292, 255)
+        val mask = requireNotNull(builder.build(image, region(box, "AA")))
+
+        assertTrue(mask.masks(105, 150), "glyphs inside bubble must be masked")
+        assertTrue(!mask.masks(170, 41), "top bubble outline must not be masked")
+        assertTrue(!mask.masks(170, 261), "bottom bubble outline must not be masked")
+        assertTrue(!mask.masks(41, 150), "left bubble outline must not be masked")
     }
 }
