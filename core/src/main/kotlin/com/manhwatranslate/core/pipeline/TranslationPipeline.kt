@@ -56,6 +56,7 @@ import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.PanelGridDetector
 import com.manhwatranslate.core.scan.RegionClassifier
+import com.manhwatranslate.core.scan.RegionBoxExtender
 import com.manhwatranslate.core.scan.RegionGrouper
 import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
@@ -1434,9 +1435,13 @@ class TranslationPipeline(
         } else {
             withFragments
         }
+        // A tight OCR box can stop before the last glyph of a column or caption. Grow it over the
+        // page's own ink before the plate is measured, so the eraser and the editor both cover the
+        // whole lettering block instead of leaving a tail under the translation.
+        val extended = withoutRuby.map { RegionBoxExtender.extend(page, it) }
         val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(
             page,
-            withoutRuby,
+            extended,
             rightToLeft = profile.rightToLeft,
             panels = panels,
         )
@@ -1807,10 +1812,27 @@ class TranslationPipeline(
         val unerased = ArrayList<TextRegion>()
         val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
-            val eraseBounds = if (profile.bubbleBoundedErase) region.plate else null
+            val eraseBounds = if (profile.bubbleBoundedErase) {
+                region.plate?.union(region.box)
+            } else {
+                null
+            }
+            // OCR can stop a line short of the bubble wall, leaving the last glyphs outside every
+            // line box. The plate is measured paper, so its interior is safe to include in the
+            // mask search; without this the tail stays on the page below the translation.
+            val coverage = (eraseBounds ?: region.box).let { base ->
+                val shrink = maxOf(6, minOf(base.width, base.height) / 12)
+                base.expanded(-shrink)
+                    .union(region.box)
+                    .takeIf { it.width > 0 && it.height > 0 }
+            }
             fun clipped(mask: TextMask): TextMask =
                 if (eraseBounds == null) mask else mask.clippedTo(eraseBounds)
-            var mask = maskBuilder.build(page, region)?.let { clipped(it) }
+            // The tight line mask is what measures the source lettering's size, weight and shadow.
+            // The plate-wide mask is only for erasing: it catches glyphs OCR left outside the line
+            // boxes without letting their shadow change the typography of the translation.
+            var styleMask = maskBuilder.build(page, region)?.let { clipped(it) }
+            var mask = maskBuilder.build(page, region, coverage = coverage)?.let { clipped(it) } ?: styleMask
             if (mask == null) {
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
@@ -1818,10 +1840,9 @@ class TranslationPipeline(
                 unerased += region
                 continue
             }
-            var styleMask = mask
             var eraseMask = mask
-            var lettering = estimateLettering(page, region, styleMask, options)
-            var updated = measuredRegion(page, region, styleMask, lettering)
+            var lettering = estimateLettering(page, region, styleMask ?: mask, options)
+            var updated = measuredRegion(page, region, styleMask ?: mask, lettering)
             var usedContrastFallback = false
             var erased = maskRect(eraseMask)
             eraser.erase(working, eraseMask)
@@ -1840,9 +1861,9 @@ class TranslationPipeline(
                     restore(working, page, erased.union(maskRect(fallback)))
                     styleMask = fallback
                     eraseMask = clipped(fallbackFillMask(region, fallback, page))
-                    lettering = estimateLettering(page, region, styleMask, options)
+                    lettering = estimateLettering(page, region, fallback, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
-                    updated = measuredRegion(page, region, styleMask, lettering)
+                    updated = measuredRegion(page, region, fallback, lettering)
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
                     val fillEraser = if (backgroundFiller != null) {
@@ -1857,13 +1878,13 @@ class TranslationPipeline(
                 }
             }
             if (residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
-                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)?.let { clipped(it) }
+                val retry = maskBuilder.build(page, region, aggressiveMaskOptions, coverage)?.let { clipped(it) }
                 if (retry != null) {
                     eraser.erase(working, retry)
                     erased = erased.union(maskRect(retry))
                 }
             }
-            val reach = maskReachOutsideBox(eraseMask, region.box)
+            val reach = maskReachOutsideBox(eraseMask, coverage ?: region.box)
             if (reach > MAX_MASK_REACH_BOXES && !usedContrastFallback) {
                 // What was read as lettering spreads far past its own box, so it is the background
                 // rather than text: the page keeps the drawing and the region is reported, instead

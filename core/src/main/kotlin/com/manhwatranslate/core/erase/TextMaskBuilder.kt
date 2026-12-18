@@ -108,6 +108,7 @@ class TextMaskBuilder(
         width: Int,
         height: Int,
         lineHeight: Int,
+        coverage: RectI?,
     ): BooleanArray {
         val corridor = BooleanArray(width * height)
         val reach = maxOf(glyphReachPx, lineHeight * 2)
@@ -119,6 +120,15 @@ class TextMaskBuilder(
                 for (x in rect.left until rect.right) corridor[offset + x] = true
             }
         }
+        // OCR can leave a line's tail outside every line box, especially where two balloons overlap.
+        // The plate is known paper, so its interior is a safe place to look for those leftovers.
+        val plate = coverage?.intersection(bounds)?.translated(-bounds.left, -bounds.top)
+        if (plate != null) {
+            for (y in plate.top until plate.bottom) {
+                val offset = y * width
+                for (x in plate.left until plate.right) corridor[offset + x] = true
+            }
+        }
         return corridor
     }
 
@@ -126,8 +136,12 @@ class TextMaskBuilder(
         image: ArgbImage,
         region: TextRegion,
         options: Options = this.options,
+        coverage: RectI? = null,
     ): TextMask? {
-        val core = region.box.expanded(options.padding).clamped(image.width, image.height) ?: return null
+        val coverageBox = coverage?.clamped(image.width, image.height)
+        val core = (coverageBox?.let { region.box.union(it) } ?: region.box)
+            .expanded(options.padding)
+            .clamped(image.width, image.height) ?: return null
         // A box smaller than the cap may only reach as far as it is itself big: a mis-read 9x16
         // box would otherwise take a 105x112 crop and paint most of it, which is a patch on the art
         // rather than the removal of a letter.
@@ -137,13 +151,25 @@ class TextMaskBuilder(
             (medianLineHeight(region) * options.eraseMarginLines).toInt(),
         ).coerceIn(0, marginCap)
         val bounds = core.expanded(margin).clamped(image.width, image.height) ?: core
-        val context = region.box.expanded(options.contextPadding).clamped(image.width, image.height) ?: bounds
+        val context = (coverageBox?.let { region.box.union(it) } ?: region.box)
+            .expanded(options.contextPadding)
+            .clamped(image.width, image.height) ?: bounds
         val crop = image.crop(bounds)
         val width = crop.width
         val height = crop.height
         val pixels = crop.pixels
 
         val roi = buildRoi(region, bounds, width, height, options.linePadding)
+        // The line ROI is what measures paper and ink; the search ROI also covers the plate so a
+        // glyph OCR left outside every line box can still be seeded. Keeping the two separate
+        // stops the plate border from being read as the paper colour.
+        val searchRoi = roi.copyOf()
+        coverageBox?.intersection(bounds)?.translated(-bounds.left, -bounds.top)?.let { plate ->
+            for (y in plate.top until plate.bottom) {
+                val offset = y * width
+                for (x in plate.left until plate.right) searchRoi[offset + x] = 1
+            }
+        }
         val paper = estimatePaperColor(image, pixels, roi, width, height, bounds, context, region, medianLineHeight(region))
         val inks = estimateInkColors(pixels, roi, width, height, paper, options.globalTolerance)
         val primaryInk = inks.primary
@@ -167,7 +193,7 @@ class TextMaskBuilder(
         val texture = paperTexture(pixels, samples, width, height)
         val splitError = if (hasSecondaryBackgroundInCollar(pixels, roi, paper)) 40f else 0f
         val surfaceError = maxOf(surface?.fitError ?: 0f, splitError)
-        val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region))
+        val corridor = buildCorridor(region, bounds, width, height, medianLineHeight(region), coverageBox)
         // In tategaki a line box is a whole column: its height is the sentence, not the font.
         // Using that height as the segmenter's line height makes its neighbourhood as tall as the
         // bubble, so the corridor and the fill swallow the bubble outline. The line's thickness is
@@ -184,7 +210,7 @@ class TextMaskBuilder(
             pixels = pixels,
             width = width,
             height = height,
-            roi = roi,
+            roi = searchRoi,
             corridor = corridor,
             paper = paper,
             surface = surface,

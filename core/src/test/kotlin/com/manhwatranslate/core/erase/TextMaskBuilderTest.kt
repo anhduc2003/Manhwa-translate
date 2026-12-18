@@ -698,4 +698,47 @@ class TextMaskBuilderTest {
         assertTrue(Colors.luminance(mask.inkArgb) > 200f, "the fallback reads the words' white, not the row")
         assertFalse(mask.at(24 - mask.left, 38 - mask.top), "the panel outside the line is not lettering")
     }
+    @Test
+    fun `plate coverage erases a glyph outside the detected line box`() {
+        val image = ArgbImage.filled(300, 300, Colors.opaque(252, 252, 252))
+        // A caption plate with a border, one detected glyph, and a second glyph that OCR left
+        // outside the line box. The plate is the only reliable bound for the second glyph.
+        for (y in 40 until 260) {
+            for (x in 40 until 260) {
+                if (x < 44 || x >= 256 || y < 44 || y >= 256) {
+                    image.set(x, y, Colors.opaque(12, 12, 12))
+                }
+            }
+        }
+        fun glyph(left: Int, top: Int) {
+            for (y in top until top + 40) {
+                for (x in left until left + 7) image.set(x, y, Colors.opaque(12, 12, 12))
+            }
+            for (y in top until top + 7) {
+                for (x in left until left + 40) image.set(x, y, Colors.opaque(12, 12, 12))
+            }
+        }
+        glyph(100, 100)
+        glyph(100, 180)
+        val line = TextLine(RectI(100, 100, 140, 140), "百")
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 140, 140),
+            lines = listOf(line),
+            text = "百",
+        )
+
+        val without = requireNotNull(builder.build(image, region))
+        assertFalse(
+            without.left <= 103 && 103 < without.right && without.top <= 200 && 200 < without.bottom,
+            "the tight line box must not invent the second glyph",
+        )
+
+        val withPlate = requireNotNull(builder.build(image, region, coverage = RectI(46, 46, 254, 254)))
+        assertTrue(
+            withPlate.at(103 - withPlate.left, 200 - withPlate.top),
+            "the plate interior must include the missed glyph",
+        )
+    }
+
 }
