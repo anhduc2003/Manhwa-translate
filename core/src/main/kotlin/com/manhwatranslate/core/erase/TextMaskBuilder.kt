@@ -48,15 +48,6 @@ private const val PAPER_TOLERANCE = 24f
  */
 private const val ABSORB_MAX_REACH = 48
 
-/**
- * Thin strokes that are page rather than lettering.
- *
- * A bubble wall is drawn with a fine pen — half the weight of the letters it encloses — and it
- * runs clear of them, while a letter's own rim never leaves its letter far behind. [CONTAINER_CLEAR_PX]
- * is how much of a stroke has to stand clear before the whole stroke counts as page.
- */
-private const val CONTAINER_CLEAR_PX = 32
-
 /** Share of a page plate that may sit inside the text box and still count as page. */
 private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
@@ -357,10 +348,9 @@ class TextMaskBuilder(
             width = width,
             height = height,
             paper = paper,
-            tolerance = maxOf(PAPER_TOLERANCE, texture * 2f),
+            tolerance = PAPER_TOLERANCE,
             ink = primaryInk,
             glyphStrokePx = metrics.strokeWidthPx,
-            lettering = roi,
         )
         val kept = preserved?.let { keep ->
             var overlap = 0
@@ -468,9 +458,10 @@ class TextMaskBuilder(
      *
      * A bubble wall is the same ink as the letters and usually touches them, so the palette test
      * cannot tell the two apart and the fill paints the outline away with the lettering — the
-     * bubble comes back with a hole in its border. Weight does separate them: the wall is drawn
-     * with a fine pen, far thinner than the lettering it encloses, and it runs clear around the
-     * block while a letter's own stroke never leaves it. Everything this returns is left on the
+     * bubble comes back with a hole in its border. What does separate them is weight and reach:
+     * the wall is a fine, solid line that stands clear of the lettering's heavy parts and reaches
+     * past the block they make, while a letter's own stroke is heavy, or sits inside the block,
+     * or is a shade of the ink rather than the ink itself. Everything this returns is left on the
      * page, and the checks that ask whether any lettering survived do not count it as something
      * the fill failed to remove.
      */
@@ -482,18 +473,18 @@ class TextMaskBuilder(
         tolerance: Float,
         ink: Int,
         glyphStrokePx: Float,
-        lettering: ByteArray,
     ): ByteArray? {
         if (glyphStrokePx < 4f) return null
         val paperish = BooleanArray(width * height) { Colors.distance(pixels[it], paper) <= tolerance }
         val depth = distanceTo(paperish, width, height)
         // A wall is at most half the lettering's own weight; anything heavier is a letter stroke.
-        val limit = maxOf(4.5f, minOf(14f, glyphStrokePx * 1.5f))
-        val heavy = BooleanArray(width * height) { !paperish[it] && 2 * depth[it] > limit + 2f }
+        val limit = maxOf(5f, minOf(14f, glyphStrokePx * 1.4f))
+        val heavyLimit = maxOf(9f, glyphStrokePx * 0.8f)
+        val heavy = BooleanArray(width * height) { !paperish[it] && 2 * depth[it] > heavyLimit }
         // A letter's own edge is thin too — it is the ramp from its ink to the paper — so the thick
         // part of a stroke claims a margin around itself and only strokes clear of every heavy one
         // are left as page.
-        val margin = maxOf(5, minOf(9, limit.toInt()))
+        val margin = 5
         val attached = BooleanArray(width * height)
         for (y in margin until height - margin) {
             for (x in margin until width - margin) {
@@ -520,7 +511,7 @@ class TextMaskBuilder(
         if (textRight < 0) return null
         val textWidth = (textRight - textLeft + 1).coerceAtLeast(1)
         val textHeight = (textBottom - textTop + 1).coerceAtLeast(1)
-        val minLength = maxOf(64, (textHeight * 0.6f).toInt())
+        val minLength = maxOf(48, (textHeight * 0.35f).toInt())
         // A stroke's anti-aliased fringe is thin and clear of the core as well, but it is a shade
         // of the ink and not the ink; only the region's own colour is kept as the container's line.
         val inkTolerance = maxOf(64f, tolerance * 2f)
@@ -533,13 +524,13 @@ class TextMaskBuilder(
         val wall = ByteArray(width * height)
         var found = 0
         for (start in 0 until width * height) {
-            if (!candidate[start] || labels[start] >= 0) continue
+            // Only the run that stands clear of every heavy stroke is kept: a wall that is glued
+            // to a letter is one component with that letter's rims, and those must still be filled.
+            if (!candidate[start] || attached[start] || labels[start] >= 0) continue
             var head = 0
             var tail = 0
             queue[tail++] = start
             labels[start] = start
-            var free = 0
-            var outside = 0
             var nearPaper = 0
             var left = width
             var top = height
@@ -549,15 +540,13 @@ class TextMaskBuilder(
                 val index = queue[head++]
                 val x = index % width
                 val y = index / width
-                if (!attached[index]) free++
-                if (lettering[index].toInt() == 0) outside++
                 if (depth[index] <= 2) nearPaper++
                 if (x < left) left = x
                 if (x > right) right = x
                 if (y < top) top = y
                 if (y > bottom) bottom = y
                 fun step(next: Int) {
-                    if (!candidate[next] || labels[next] >= 0) return
+                    if (!candidate[next] || attached[next] || labels[next] >= 0) return
                     labels[next] = start
                     queue[tail++] = next
                 }
@@ -568,14 +557,15 @@ class TextMaskBuilder(
             }
             if (tail < 16) continue
             val extent = maxOf(right - left + 1, bottom - top + 1)
-            if (extent < minLength) continue
-            if (nearPaper * 4 < tail) continue
             val spansAcross = right - left + 1 >= textWidth * 0.8f
             val spansDown = bottom - top + 1 >= textHeight * 0.8f
-            val apart = right < textLeft - 2 || left > textRight + 2 ||
-                bottom < textTop - 2 || top > textBottom + 2
+            // The wall reaches past the block the lettering makes; a stroke wholly inside it is
+            // part of a letter and has to be filled.
+            val apart = left < textLeft - 2 || right > textRight + 2 ||
+                top < textTop - 2 || bottom > textBottom + 2
+            if (extent < minLength) continue
+            if (nearPaper * 5 < tail) continue
             if (!spansAcross && !spansDown && !apart) continue
-            if (free < CONTAINER_CLEAR_PX && free * 5 < tail && outside * 2 < tail) continue
             for (k in 0 until tail) {
                 wall[queue[k]] = 1
                 found++
