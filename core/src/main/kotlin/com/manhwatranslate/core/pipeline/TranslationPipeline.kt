@@ -22,11 +22,13 @@ import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
+import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
+import com.manhwatranslate.core.layout.TextContainer
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
 import com.manhwatranslate.core.model.ComicMode
@@ -199,6 +201,10 @@ private const val MIN_CONTAINER_COVERAGE = 0.70f
  */
 private const val MAX_CONTAINER_AREA_GROWTH = 4L
 private const val MAX_CONTAINER_DIMENSION_GROWTH = 2.6f
+
+/** Clearance kept from the box when no bubble was measured, as a share of its smaller side. */
+private const val CONTAINER_PADDING_SHARE = 0.06f
+private const val MIN_CONTAINER_PADDING = 3f
 private const val REREAD_MIN_PADDING = 8
 
 /**
@@ -954,19 +960,24 @@ class TranslationPipeline(
         }
         // A measured plate is a stronger container than a ray-marched bubble: its border is a real
         // rectangle, and the caption may be a white box on artwork with no bubble walls at all.
+        // It is only the container when it actually surrounds the lettering: a plate measured in
+        // another coordinate space (a band rendered from a shifted slice) or latched onto a patch
+        // of artwork is not this block's bubble, and drawing inside it puts the text somewhere
+        // else on the page.
         val plateBox = region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
-        val container = if (plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
+        val plateHoldsBox = plateBox != null && plateBox.contains(baseBox)
+        val container = if (plateHoldsBox && plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
             plateBox.height >= baseBox.height * 0.95f
         ) {
             val pad = maxOf(2f, minOf(plateBox.width, plateBox.height) * 0.06f)
-            com.manhwatranslate.core.layout.TextContainer.rectangle(
+            TextContainer.rectangle(
                 box = plateBox.expanded(-pad.toInt()).let { expanded ->
                     if (expanded.width > 0 && expanded.height > 0) expanded else plateBox
                 },
                 paddingPx = pad,
             )
         } else {
-            detected ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
+            detected ?: containerForBox(baseBox)
         }
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
@@ -978,7 +989,19 @@ class TranslationPipeline(
         val face = override?.customAssetPath
             ?: ManhwaFonts.assetFor(font.family, font.weight, font.italic)
             ?: style.facePath
-        val drawable = faceCoverage.fit(face, text)
+        // The bundled dialogue faces draw lowercase as small capitals, so a Vietnamese sentence
+        // came out looking shouted and filled the bubble with capitals. A sentence-cased line is
+        // drawn in the pack's lowercase face instead; a genuinely all-caps line and a face the
+        // reader pinned keep what they had.
+        val pinnedFace = override?.customAssetPath != null || style.fontMode == FontMode.CUSTOM
+        val drawFace = if (pinnedFace) face else ManhwaFonts.sentenceCaseFace(face, text)
+        val drawFont = if (drawFace != face) {
+            val swapped = font.copy(customFacePath = drawFace, weight = FontWeightLevel.REGULAR)
+            swapped.copy(tracking = override?.letterSpacingEm ?: FontTracking.em(measurer, swapped))
+        } else {
+            font
+        }
+        val drawable = faceCoverage.fit(drawFace, text)
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
@@ -1012,7 +1035,7 @@ class TranslationPipeline(
                 typography.lineSpacing
             },
             maxLines = minOf(style.maxLines, profile.maxPreferredLines),
-            font = font,
+            font = drawFont,
             strokeWidthFactor = effectiveStroke,
             preferredLines = preferredLinesFor(region, text, container, options, profile),
             alignment = override?.alignment ?: typography.alignment,
@@ -1023,7 +1046,7 @@ class TranslationPipeline(
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
-        return layout.copy(facePath = face)
+        return layout.copy(facePath = drawFace)
     }
 
     /**
@@ -1037,7 +1060,7 @@ class TranslationPipeline(
     private fun preferredLinesFor(
         region: TextRegion,
         text: String,
-        container: com.manhwatranslate.core.layout.TextContainer,
+        container: TextContainer,
         options: PipelineOptions,
         profile: com.manhwatranslate.core.model.ComicProfile,
     ): Int {
@@ -1113,6 +1136,23 @@ class TranslationPipeline(
         )
         val defaultTracking = FontTracking.em(measurer, font)
         return font.copy(tracking = override?.letterSpacingEm ?: defaultTracking)
+    }
+
+    /**
+     * The container for a block whose bubble could not be measured.
+     *
+     * The rectangle is the OCR box, which hugs the original letters and in a real bubble ends at,
+     * or a few pixels inside, the wall. Drawing a translation that is a little wider than the
+     * original in that rectangle exactly lets the last line touch the outline, so the box is inset
+     * before it is used as a container. The inset is small on purpose: it must not squeeze a tight
+     * bubble whose original lettering already filled it.
+     */
+    private fun containerForBox(box: com.manhwatranslate.core.geometry.RectI): TextContainer {
+        val pad = maxOf(
+            MIN_CONTAINER_PADDING,
+            minOf(box.width.coerceAtLeast(0), box.height.coerceAtLeast(0)) * CONTAINER_PADDING_SHARE,
+        )
+        return TextContainer.rectangle(box, paddingPx = pad)
     }
 
     private fun expandedBox(

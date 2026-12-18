@@ -42,6 +42,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Thư viện** | Dịch một ảnh thì ảnh đó đứng riêng ở mục Ảnh lẻ; dịch từ hai ảnh trở lên mới thành nhóm có tên. Kéo ảnh lẻ thả lên nhóm để đưa vào nhóm, kéo nhóm lên nhóm để gộp, chọn tất cả để xoá, đổi tên và thêm ảnh vào nhóm có sẵn. |
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
 | **Ảnh sắc nét như gốc** | Ảnh chương được giữ đúng chiều rộng mà màn hình vẽ ra: trang dài được cắt thành dải cùng độ phân giải gốc, phần thu nhỏ dùng lọc vùng thay vì lấy mẫu bilinear. |
+| **Chữ Việt đúng kiểu** | Font thoại đi kèm là font small-caps, nên câu tiếng Việt viết thường được vẽ bằng font có chữ thường thật trong cùng bộ; câu in hoa và font người đọc tự chọn giữ nguyên. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 
 ### Manga và manhwa

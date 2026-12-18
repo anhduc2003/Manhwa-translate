@@ -24,6 +24,26 @@ object ManhwaFonts {
     private const val SERIF_ITALIC = "manhwa_serif_italic.ttf"
     private const val DISPLAY = "manhwa_display.ttf"
 
+    /**
+     * A dialogue face whose lowercase letters are drawn as lowercase.
+     *
+     * The bundled dialogue and narration faces are small-capital designs: their `a` is the same
+     * height as their `A`, so a sentence-cased Vietnamese line is drawn as if it were shouted,
+     * reads slower and takes more of the bubble than the words need. This face from the same pack
+     * keeps the hand-lettered look and draws real lowercase, so it is used for a line that is
+     * written in sentence case.
+     */
+    const val DIALOGUE_LOWERCASE = "$ASSET_DIR/library/Zoinks-Regular.ttf"
+
+    /** Bundled faces that draw lowercase letters as small capitals. */
+    private val SMALL_CAPITAL_FACES = setOf(
+        "$ASSET_DIR/$SANS_REGULAR",
+        "$ASSET_DIR/$SANS_BOLD",
+        "$ASSET_DIR/$SANS_ITALIC",
+        "$ASSET_DIR/$SANS_BOLD_ITALIC",
+        "$ASSET_DIR/$SANS_BLACK",
+    )
+
     /** Families that draw with the bundled set; the rest fall back to the system font. */
     val families: List<FontFamilyKind> = listOf(
         FontFamilyKind.SANS,
@@ -63,6 +83,22 @@ object ManhwaFonts {
         FontFamilyKind.SERIF -> "Kể chuyện"
         FontFamilyKind.CONDENSED -> "Hét / tiêu đề"
         else -> ""
+    }
+
+    /**
+     * The face a block written in [text] should actually be drawn in.
+     *
+     * The bundled dialogue faces draw lowercase as small capitals, which is right for the
+     * all-caps lettering of an English comic and wrong for a Vietnamese sentence: the reader sees
+     * every line as shouting, and the wider capitals fill a bubble the words would otherwise fit.
+     * A sentence-cased line is therefore drawn in [DIALOGUE_LOWERCASE]. A line the source really
+     * does shout (all caps) keeps the face the page was matched to, and a face the reader pinned
+     * is never replaced because it is not one of the bundled small-capital files.
+     */
+    fun sentenceCaseFace(asset: String?, text: String): String? {
+        if (asset == null || asset !in SMALL_CAPITAL_FACES) return asset
+        if (text.none { it.isLowerCase() }) return asset
+        return DIALOGUE_LOWERCASE
     }
 
     /**

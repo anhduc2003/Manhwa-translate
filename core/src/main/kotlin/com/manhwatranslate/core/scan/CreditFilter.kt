@@ -30,6 +30,20 @@ object CreditFilter {
         "翻译", "嵌字", "校正", "润色", "潤色", "字幕", "制作", "製作",
     )
 
+    /** Words that only a chapter's own outro uses: channels, invites and calls for staff. */
+    private val OUTRO_WORDS = setOf(
+        "discord", "patreon", "kofi", "ko-fi", "scanlation", "scanlations", "scanlator",
+        "recruiting", "recruitment", "recruit", "hiring",
+    )
+
+    /** Roles a scanlation group advertises, which no bubble talks about. */
+    private val ROLE_WORDS = setOf(
+        "translator", "translater", "typesetter", "proofreader", "redrawer", "letterer",
+        "cleaner", "editor", "encoder", "recruiter",
+    )
+
+    private val PAID_WORDS = setOf("paid", "apply", "salary", "position", "positions", "vacancy")
+
     private val PAGE_NUMBER = Regex("""^\d{1,3}$""")
 
     fun isPageCredit(
@@ -62,9 +76,23 @@ object CreditFilter {
 
         if (words.size >= 3) {
             val credits = words.count { it in CREDIT_WORDS }
-            return credits >= 2 && credits * 2 >= words.size
+            if (credits >= 2 && credits * 2 >= words.size) return true
         }
-        return false
+
+        // A chapter's outro is lettering too: the Discord invite, the "read early" pitch and the
+        // recruitment ad sit on the last strip over artwork, and translating them paints a block
+        // across the artist's panel. They are set in caps and read as channels or roles, which is
+        // what separates them from a bubble whose line happens to contain "join" or "paid".
+        val caps = region.text.filter { it.isLetter() }.let { it.isNotEmpty() && it.all(Char::isUpperCase) }
+        if (!caps) return false
+        if (words.any { it in OUTRO_WORDS }) return true
+        val roles = words.count { it in ROLE_WORDS }
+        if (roles >= 1 && words.any { it in PAID_WORDS }) return true
+        if (roles >= 2) return true
+        if ("join" in words && ("discord" in words || "server" in words)) return true
+        return "read" in words &&
+            ("chapter" in words || "chapters" in words) &&
+            "early" in words
     }
 
     /**

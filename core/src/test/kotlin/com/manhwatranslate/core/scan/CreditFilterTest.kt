@@ -30,6 +30,26 @@ class CreditFilterTest {
     }
 
     @Test
+    fun `the last strip's outro is page furniture`() {
+        // The lines a real chapter ends on, taken from chapter 113 of Moby Dick: they sit on the
+        // artwork and translating them painted a Vietnamese block over the artist's last panel.
+        assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD SERVER")))
+        assertTrue(CreditFilter.isPageCredit(region("TO READ CHAPTERS EARLY HERE:")))
+        assertTrue(CreditFilter.isPageCredit(region("WE'RE RECRUITING!")))
+        assertTrue(CreditFilter.isPageCredit(region("KOREAN TRANSLATOR (NO MTL) - [PAID]")))
+        assertTrue(CreditFilter.isPageCredit(region("MANGA SFX LETTERER (DO NOT USE FONTS) - [PAID]")))
+        assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD FOR MORE INFO: DISCORD,GG/OSCOM")))
+    }
+
+    @Test
+    fun `dialogue that sounds like an advert is still dialogue`() {
+        assertFalse(CreditFilter.isPageCredit(region("I PAID MONEY?")))
+        assertFalse(CreditFilter.isPageCredit(region("JOIN ME IN THE CAR.")))
+        assertFalse(CreditFilter.isPageCredit(region("READ THE ROOM.")))
+        assertFalse(CreditFilter.isPageCredit(region("BULLSHIT.")))
+    }
+
+    @Test
     fun `dialogue is not page furniture`() {
         assertFalse(CreditFilter.isPageCredit(region("What is this...!")))
         assertFalse(CreditFilter.isPageCredit(region("I kept waiting for you to call.")))

@@ -153,16 +153,16 @@ class TranslationPipelineTest {
     fun `a low-confidence region is read again from its own crop`() {
         val note = RectI(340, 320, 620, 360)
         val ocr = object : TileRecognizer {
+            // Recognizers report page coordinates: they add the tile origin to their own boxes.
             override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
-                val local = RectI(note.left - tile.rect.left, note.top - tile.rect.top, note.right - tile.rect.left, note.bottom - tile.rect.top)
                 val fromCrop = tile.rect.width < 900
                 val text = if (fromCrop) "I SURPRISED YOU" else "OSDINS"
                 val confidence = if (fromCrop) 0.95f else 0.5f
                 return listOf(
                     TextRegion(
                         id = 0,
-                        box = local,
-                        lines = listOf(TextLine(local, text)),
+                        box = note,
+                        lines = listOf(TextLine(note, text)),
                         text = text,
                         script = SourceScript.LATIN,
                         confidence = confidence,
@@ -174,6 +174,10 @@ class TranslationPipelineTest {
             pipeline(ocr).process(grainyBubble(), PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 900))
         }
         assertEquals(listOf("I SURPRISED YOU"), result.regions.map { it.text })
+        assertTrue(
+            result.regions.single().box.contains(note),
+            "the re-read must stay where the text is, was ${result.regions.single().box}",
+        )
     }
 
     @Test

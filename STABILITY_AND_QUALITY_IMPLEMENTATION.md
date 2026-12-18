@@ -168,3 +168,54 @@ wrong number of lines is still retried: that is a truncated answer, not a refusa
 - `./gradlew :app:compileDebugKotlin` — compiles.
 
 No on-device run, no APK build and no OCR accuracy benchmark are claimed.
+
+## Phase 8 — The dialogue face and the block that had no bubble
+
+### The bundled faces are small-capital designs
+
+`manhwa_sans_*`, `manhwa_serif_*` and `manhwa_display` draw their lowercase as small capitals:
+measuring `a` and `A` in each file gives the same height. That is the right look for English
+comic lettering, which is set in full caps, and it is why every Vietnamese translation on a real
+page came back looking shouted — the app was drawing a sentence-cased line in a face that has no
+lowercase. Six real-chapter screenshots showed it on every bubble, and the letters had the
+bundled face's shape, not a system font's.
+
+`ManhwaFonts.sentenceCaseFace` now resolves the face a block is actually drawn in: a line with a
+lowercase letter that would have been drawn in a bundled small-capital dialogue face is drawn in
+`fonts/library/Zoinks-Regular.ttf` instead — the same hand-lettered pack, real lowercase, and the
+full Vietnamese alphabet (all 134 letters present). An all-caps line keeps the face the page was
+matched to, and a face the reader pinned (a per-region override or `FontMode.CUSTOM`) is never
+swapped. A serif narration or a condensed shout keeps its face: those are chosen for a reason and
+a Vietnamese narration line reads correctly in the blockier face.
+
+A swapped block carries the new file on its `FontSpec` (`customFacePath`, weight forced to
+`REGULAR` so no synthetic bold thickens a single-weight face) and its tracking is recomputed for
+that face, so the width the engine measures is the width the renderer draws. `TextLayout.facePath`
+and the page's face tally report the swapped face, so a page report says what it really came out in.
+
+### A block with no measured bubble was drawn edge to edge
+
+When neither a plate nor a bubble could be measured, `layoutFor` handed the layout engine the raw
+OCR box as the container. The box hugs the source letters, so a translation a few pixels wider ran
+its last line into the bubble wall. The fallback container is now the box inset by 6% of its
+smaller side (at least 3px), which is small enough not to squeeze a tight bubble whose original
+lettering already filled it.
+
+### Off-device previews now resolve the same faces
+
+`AwtTextMeasurer` (the demo renderer) ignored `FontSpec.customFacePath` and looked every asset up
+by file name only, so a preview of a swapped or pinned face quietly drew a different file from the
+one the app would. It now resolves `fonts/…` paths from the font root and prefers
+`customFacePath`, which is what made the before/after render in the pull request trustworthy.
+
+### Validation
+
+- `./gradlew :core:test` — 640 tests, 0 failures, six of them new: the sentence-case swap, an
+  all-caps line keeping its face, a pinned per-region face, a pinned `FontMode.CUSTOM` face, the
+  fallback container's clearance, and the drawn face surviving a full page render.
+- `./gradlew :app:testDebugUnitTest` — 133 tests, 0 failures.
+- A real pipeline render of a Vietnamese sentence in a drawn bubble now shows
+  "Xam-bô cứ tăng đơn hàng trong khi đấy chưa chuyển trả tiền." in lowercase; the same layout on
+  the bundled face shows it in capitals. Both renders are attached to the pull request.
+
+No on-device run and no APK build are claimed for this phase.
