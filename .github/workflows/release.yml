@@ -46,6 +46,25 @@ jobs:
           path: .keystore/release.keystore
           key: android-release-keystore-v2
 
+      # The Actions cache is evicted after a week without a run or when the repository's cache
+      # quota fills, and a lost key is the one thing this release line cannot recover from: a new
+      # key signs an APK that no existing install can update over, which is exactly how the
+      # certificate rotated before 2.6.6. A copy in a repository secret restores the same key on a
+      # cold cache, so recovery never means minting a replacement.
+      - name: Restore the signing key from the repository secret
+        if: hashFiles('.keystore/release.keystore') == ''
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p .keystore
+          if [ -s .keystore/release.keystore ]; then exit 0; fi
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::warning::The Actions cache has no release keystore and RELEASE_KEYSTORE_BASE64 is not set."
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > .keystore/release.keystore
+          echo "restored the release keystore from RELEASE_KEYSTORE_BASE64"
+
       - name: Create the signing key when bootstrapping
         id: signing-key
         env:
