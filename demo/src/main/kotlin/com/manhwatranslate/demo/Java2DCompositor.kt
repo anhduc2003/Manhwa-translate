@@ -7,6 +7,8 @@ import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.ShadowPlan
+import com.manhwatranslate.core.render.TextDrawPlanner
 import com.manhwatranslate.core.render.TextPalette
 import java.awt.BasicStroke
 import java.awt.Color
@@ -15,8 +17,19 @@ import java.awt.LinearGradientPaint
 import java.awt.MultipleGradientPaint
 import java.awt.Paint
 import java.awt.RenderingHints
+import java.awt.Shape
 import java.awt.geom.AffineTransform
+import java.awt.geom.Ellipse2D
 import java.awt.geom.Point2D
+import java.awt.geom.Rectangle2D
+import java.awt.geom.RoundRectangle2D
+import java.awt.image.BufferedImage
+import java.awt.image.ConvolveOp
+import java.awt.image.Kernel
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Java2D twin of the Android compositor, used to verify the layout math off-device. */
 class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
@@ -51,31 +64,34 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
     private fun drawBody(graphics: Graphics2D, page: ArgbImage, item: RenderItem) {
         val layout = item.layout
         val style = item.style
-        if (item.plateColorArgb != 0) {
-            val pad = if (item.platePaddingPx > 0f) item.platePaddingPx else maxOf(4f, layout.padding) * 0.4f
-            val l = layout.box.left - pad
-            val t = layout.box.top - pad
-            val w = layout.box.width + pad * 2f
-            val h = layout.box.height + pad * 2f
+        val alpha = TextDrawPlanner.layerAlpha(style)
+        TextDrawPlanner.plate(item)?.let { plate ->
             graphics.color = Color(
                 Colors.red(item.plateColorArgb),
                 Colors.green(item.plateColorArgb),
                 Colors.blue(item.plateColorArgb),
-                Colors.alpha(item.plateColorArgb),
+                // The whole block sits in one alpha layer on the phone, plate included.
+                Colors.alpha(item.plateColorArgb) * alpha / 255,
             )
-            val shape = when (item.plateShape) {
-                com.manhwatranslate.core.model.PlateShape.RECTANGLE -> java.awt.geom.Rectangle2D.Float(l, t, w, h)
-                com.manhwatranslate.core.model.PlateShape.OVAL -> java.awt.geom.Ellipse2D.Float(l, t, w, h)
-                com.manhwatranslate.core.model.PlateShape.ROUNDED -> {
-                    val corner = minOf(layout.box.width, layout.box.height) * 0.22f
-                    java.awt.geom.RoundRectangle2D.Float(l, t, w, h, corner, corner)
-                }
+            val width = plate.right - plate.left
+            val height = plate.bottom - plate.top
+            val shape = when (plate.shape) {
+                com.manhwatranslate.core.model.PlateShape.RECTANGLE -> Rectangle2D.Float(plate.left, plate.top, width, height)
+                com.manhwatranslate.core.model.PlateShape.OVAL -> Ellipse2D.Float(plate.left, plate.top, width, height)
+                // RoundRectangle2D takes the arc's diameter where the canvas takes its radius.
+                com.manhwatranslate.core.model.PlateShape.ROUNDED -> RoundRectangle2D.Float(
+                    plate.left,
+                    plate.top,
+                    width,
+                    height,
+                    plate.cornerRadiusPx * 2f,
+                    plate.cornerRadiusPx * 2f,
+                )
             }
             graphics.fill(shape)
         }
         val font = measurer.font(layout.textSizePx, layout.font)
         val context = graphics.fontRenderContext
-        val alpha = (style.opacity.coerceIn(0f, 1f) * 255).toInt()
         val hasLineColors = item.lineTextColors.any { it != 0 }
         val palette = RenderPalette.forBlock(
             page,
@@ -85,29 +101,22 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             item.lettering,
             item.sourceTextSizePx,
         )
-        val strokeFactor = if (item.explicitStrokeWidth || item.strokeWidthFactor > 0f) {
-            item.strokeWidthFactor
-        } else {
-            style.strokeWidthFactor
-        }
-        val outlineWeight = layout.textSizePx * strokeFactor
-        // A shadow is drawn when the source had one; a caller with no measurement keeps the style.
-        val measuredShadow = palette.shadowStyle
-        val shadowColour = if (measuredShadow != null) {
-            Color(
-                Colors.red(measuredShadow.argb),
-                Colors.green(measuredShadow.argb),
-                Colors.blue(measuredShadow.argb),
-                255,
-            )
-        } else {
-            palette.shadow.takeIf { it != 0 }?.let {
-                Color(Colors.red(it), Colors.green(it), Colors.blue(it), Colors.alpha(it))
+        // The same squeeze the phone applies: a block the layout could not fit is pulled back
+        // instead of spilling onto the artwork beside its bubble.
+        val widestLine = layout.lines.maxOfOrNull { measurer.measureWidth(it, layout.textSizePx, layout.font) } ?: 0f
+        val fitScale = TextDrawPlanner.fitScale(item, widestLine)
+        val squeezed = fitScale < 0.999f
+        val beforeSqueeze = if (squeezed) {
+            // Scaled about the box's own centre, exactly as the canvas does it.
+            graphics.transform.also {
+                graphics.translate(layout.box.centerX.toDouble(), layout.box.centerY.toDouble())
+                graphics.scale(fitScale.toDouble(), fitScale.toDouble())
+                graphics.translate(-layout.box.centerX.toDouble(), -layout.box.centerY.toDouble())
             }
+        } else {
+            null
         }
-        val shadowOffsetX = item.shadowOffsetX ?: measuredShadow?.offsetX ?: 1.5f
-        val shadowOffsetY = item.shadowOffsetY ?: measuredShadow?.offsetY ?: 2.0f
-        val shadowSpread = (item.shadowSpreadPx ?: measuredShadow?.spreadPx ?: 0f).coerceAtMost(layout.textSizePx * 0.6f)
+        val shadow = TextDrawPlanner.shadow(item, palette)
 
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
@@ -131,33 +140,81 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
                 null
             }
 
-            if (shadowColour != null) {
-                val drop = AffineTransform.getTranslateInstance(
-                    shadowOffsetX.toDouble(),
-                    shadowOffsetY.toDouble(),
-                ).createTransformedShape(shape)
-                graphics.color = shadowColour
-                if (shadowSpread > 0.6f) {
-                    // Java2D has no shadow blur, so the measured spread becomes a soft edge of the
-                    // same colour: a wide round stroke under the fill.
-                    graphics.stroke = BasicStroke(shadowSpread * 2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                    graphics.draw(drop)
-                }
-                graphics.fill(drop)
-            }
+            if (shadow != null) drawShadow(graphics, shape, shadow, alpha)
             // The line's own palette decides whether it wears a ring at all.
-            if (linePalette.stroke != 0 && linePalette.strokeScale > 0f) {
-                val outlineWidth = outlineWeight * linePalette.strokeScale * 2f
-                if (outlineWidth > 0.8f) {
-                    graphics.color = withAlpha(linePalette.stroke, alpha)
-                    graphics.stroke = BasicStroke(outlineWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                    graphics.draw(shape)
-                }
+            val ringWidth = TextDrawPlanner.ringWidthPx(item, linePalette)
+            if (ringWidth > 0.8f) {
+                graphics.color = withAlpha(linePalette.stroke, alpha)
+                graphics.stroke = BasicStroke(ringWidth, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                graphics.draw(shape)
             }
             graphics.paint = paintFor(linePalette, layout, left, width, baseline, alpha)
             graphics.fill(shape)
             if (previous != null) graphics.transform = previous
         }
+        if (beforeSqueeze != null) graphics.transform = beforeSqueeze
+    }
+
+    /**
+     * The shadow under one line, blurred the way the phone's `setShadowLayer` blurs it.
+     *
+     * Java2D has no shadow paint, so the shape is drawn into its own layer and convolved — the
+     * old code drew the shape a second time with a wide stroke, which is a hard band of colour
+     * around the letters, not a shadow.
+     */
+    private fun drawShadow(graphics: Graphics2D, shape: Shape, shadow: ShadowPlan, alpha: Int) {
+        // The phone draws the shadow inside the block's alpha layer, so it fades with the text.
+        val colour = Color(
+            Colors.red(shadow.argb),
+            Colors.green(shadow.argb),
+            Colors.blue(shadow.argb),
+            Colors.alpha(shadow.argb) * alpha / 255,
+        )
+        val drop = AffineTransform.getTranslateInstance(shadow.dx.toDouble(), shadow.dy.toDouble())
+            .createTransformedShape(shape)
+        if (shadow.radiusPx <= 0.6f) {
+            graphics.color = colour
+            graphics.fill(drop)
+            return
+        }
+        val bounds = drop.bounds2D
+        val pad = ceil(shadow.radiusPx * 2f + 2f).toInt()
+        val x = floor(bounds.x).toInt() - pad
+        val y = floor(bounds.y).toInt() - pad
+        val width = ceil(bounds.width).toInt() + pad * 2
+        val height = ceil(bounds.height).toInt() + pad * 2
+        if (width <= 0 || height <= 0) return
+        val layer = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
+        val layerGraphics = layer.createGraphics()
+        layerGraphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        layerGraphics.color = colour
+        layerGraphics.translate(-x.toDouble(), -y.toDouble())
+        layerGraphics.fill(drop)
+        layerGraphics.dispose()
+        graphics.drawImage(blur(layer, shadow.radiusPx), x, y, null)
+    }
+
+    /** Gaussian blur of one layer, sized from the measured blur radius. */
+    private fun blur(source: BufferedImage, radiusPx: Float): BufferedImage {
+        val size = ((radiusPx * 2f).roundToInt().coerceIn(3, 31)) or 1
+        val half = size / 2
+        val sigma = (size / 3f).coerceAtLeast(0.8f)
+        val kernel = FloatArray(size * size)
+        var total = 0f
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val dx = (x - half).toFloat()
+                val dy = (y - half).toFloat()
+                val weight = exp(-(dx * dx + dy * dy) / (2f * sigma * sigma))
+                kernel[y * size + x] = weight
+                total += weight
+            }
+        }
+        if (total <= 0f) return source
+        for (index in kernel.indices) kernel[index] /= total
+        val out = BufferedImage(source.width, source.height, BufferedImage.TYPE_INT_ARGB_PRE)
+        ConvolveOp(Kernel(size, size, kernel), ConvolveOp.EDGE_ZERO_FILL, null).filter(source, out)
+        return out
     }
 
     /**

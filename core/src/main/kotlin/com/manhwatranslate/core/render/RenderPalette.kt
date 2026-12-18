@@ -268,10 +268,11 @@ object RenderPalette {
                 paper.argb,
             )
         }
+        val shadow = shadowFor(measured, style, ink)
         return TextPalette(
             text = ink,
             stroke = ring,
-            shadow = shadowFor(measured, style, ink),
+            shadow = shadow,
             strokeScale = if (ring == 0) 0f else 1f,
             backgroundArgb = paper.argb,
             gradient = gradient,
@@ -279,26 +280,31 @@ object RenderPalette {
             usedStandardInk = usedStandardInk,
             measuredInk = measured?.ink ?: 0,
             measuredOutline = measured?.outline ?: 0,
-            shadowStyle = measured?.shadow?.scaledTo(sourceTextSizePx, textSizePx),
+            // A shadow the block does not draw is not handed on: the compositors draw whatever
+            // geometry arrives here, and a measured shadow the palette dropped — the reader turned
+            // shadows off, or the shadow would only have thickened the ink — must not come back.
+            shadowStyle = measured?.shadow?.scaledTo(sourceTextSizePx, textSizePx)?.takeIf { shadow != 0 },
         )
     }
 
     /**
      * The shadow this block is drawn with, or zero for none.
      *
-     * A measured shadow is the artwork's and is always kept. A style default is not measured from
-     * anything: it is only drawn when it can separate the ink from the paper. A black shadow under
-     * black letters is the ink drawn twice, one and a half pixels down — it thickens the block
-     * without lifting it, which is the same complaint as a ring the colour of the ink — so it is
-     * dropped rather than drawn.
+     * The reader's own switch is checked before anything else, because it is the reader's page:
+     * a source whose lettering carried a drop shadow still comes out flat when they turned shadows
+     * off. Past that, a measured shadow is the artwork's and is always kept. A style default is not
+     * measured from anything: it is only drawn when it can separate the ink from the paper. A black
+     * shadow under black letters is the ink drawn twice, one and a half pixels down — it thickens
+     * the block without lifting it, which is the same complaint as a ring the colour of the ink — so
+     * it is dropped rather than drawn.
      */
     private fun shadowFor(measured: LetteringStyle?, style: RenderStyle, ink: Int): Int {
+        if (!style.shadowEnabled) return 0
         if (style.explicitShadow) {
-            if (!style.shadowEnabled) return 0
             return style.shadowColor.takeIf { it != 0 } ?: 0x88000000.toInt()
         }
         measured?.shadow?.argb?.let { return it }
-        if (measured != null || !style.shadowEnabled) return 0
+        if (measured != null) return 0
         val shadow = style.shadowColor
         if (shadow == 0) return 0
         return shadow.takeIf { Colors.contrastRatio(it, ink) >= SHADOW_TO_INK_RATIO } ?: 0
