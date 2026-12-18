@@ -48,6 +48,15 @@ private const val PAPER_TOLERANCE = 24f
  */
 private const val ABSORB_MAX_REACH = 48
 
+/**
+ * Thin strokes that are page rather than lettering.
+ *
+ * A bubble wall is drawn with a fine pen — half the weight of the letters it encloses — and it
+ * runs clear of them, while a letter's own rim never leaves its letter far behind. [CONTAINER_CLEAR_PX]
+ * is how much of a stroke has to stand clear before the whole stroke counts as page.
+ */
+private const val CONTAINER_CLEAR_PX = 32
+
 /** Share of a page plate that may sit inside the text box and still count as page. */
 private const val PAGE_PLATE_INSIDE_SHARE = 0.1f
 
@@ -336,6 +345,34 @@ class TextMaskBuilder(
                 if (mask[index].toInt() != 0 && pagePlate.detected[index].toInt() != 0) pagePixelsInMask++
             }
         }
+        // The bubble's own wall is a fine stroke among bold letters, so the fill may not take it:
+        // an outline with a hole in it is what the reader notices before the translation.
+        // A block of solid bars with no air around it is not a bubble whose letters sit in a hole;
+        // there is no wall to keep there, and every thin run is one of the letters themselves.
+        val boxArea = (region.box.right - region.box.left).coerceAtLeast(1) *
+            (region.box.bottom - region.box.top).coerceAtLeast(1)
+        val blockFillsBox = Morphology.countSet(mask) >= boxArea * 0.75f
+        val preserved = if (blockFillsBox) null else containerWall(
+            pixels = pixels,
+            width = width,
+            height = height,
+            paper = paper,
+            tolerance = maxOf(PAPER_TOLERANCE, texture * 2f),
+            ink = primaryInk,
+            glyphStrokePx = metrics.strokeWidthPx,
+            lettering = roi,
+        )
+        val kept = preserved?.let { keep ->
+            var overlap = 0
+            val marked = Morphology.countSet(mask)
+            for (index in mask.indices) if (keep[index].toInt() != 0 && mask[index].toInt() != 0) overlap++
+            // Thin strokes that are most of the mask are the lettering itself: a block set in a
+            // fine face has no heavy core to tell them apart from a wall, so nothing is kept.
+            if (marked > 0 && overlap > marked * 0.5f) null else keep
+        }
+        if (kept != null) {
+            for (index in mask.indices) if (kept[index].toInt() != 0) mask[index] = 0
+        }
         // Lettering that accounts for a negligible share of its own box was never found: the ink
         // could not be told apart from the paper, or the strokes were not in the box at all. Erasing
         // it would paint the bubble for no reason, and drawing over it would write the translation
@@ -382,9 +419,171 @@ class TextMaskBuilder(
             pagePixelsInMask = pagePixelsInMask,
             inkColours = segmented.inks,
             frame = segmented.frame ?: panel,
+            preserved = kept,
             lineTints = lineTints,
             lineBoxes = region.eraseBoxes.ifEmpty { listOf(region.box) },
         )
+    }
+
+    /** Steps from [sources] to every pixel of the rectangle. */
+    private fun distanceTo(sources: BooleanArray, width: Int, height: Int): IntArray {
+        val size = width * height
+        val far = Int.MAX_VALUE / 2
+        val distance = IntArray(size) { far }
+        val queue = IntArray(size)
+        var head = 0
+        var tail = 0
+        for (index in 0 until size) {
+            if (!sources[index]) continue
+            distance[index] = 0
+            queue[tail++] = index
+        }
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            val next = distance[index] + 1
+            if (x > 0 && distance[index - 1] > next) {
+                distance[index - 1] = next
+                queue[tail++] = index - 1
+            }
+            if (x + 1 < width && distance[index + 1] > next) {
+                distance[index + 1] = next
+                queue[tail++] = index + 1
+            }
+            if (y > 0 && distance[index - width] > next) {
+                distance[index - width] = next
+                queue[tail++] = index - width
+            }
+            if (y + 1 < height && distance[index + width] > next) {
+                distance[index + width] = next
+                queue[tail++] = index + width
+            }
+        }
+        return distance
+    }
+
+    /**
+     * Thin strokes among the lettering that are the container's own wall.
+     *
+     * A bubble wall is the same ink as the letters and usually touches them, so the palette test
+     * cannot tell the two apart and the fill paints the outline away with the lettering — the
+     * bubble comes back with a hole in its border. Weight does separate them: the wall is drawn
+     * with a fine pen, far thinner than the lettering it encloses, and it runs clear around the
+     * block while a letter's own stroke never leaves it. Everything this returns is left on the
+     * page, and the checks that ask whether any lettering survived do not count it as something
+     * the fill failed to remove.
+     */
+    private fun containerWall(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        tolerance: Float,
+        ink: Int,
+        glyphStrokePx: Float,
+        lettering: ByteArray,
+    ): ByteArray? {
+        if (glyphStrokePx < 4f) return null
+        val paperish = BooleanArray(width * height) { Colors.distance(pixels[it], paper) <= tolerance }
+        val depth = distanceTo(paperish, width, height)
+        // A wall is at most half the lettering's own weight; anything heavier is a letter stroke.
+        val limit = maxOf(4.5f, minOf(14f, glyphStrokePx * 1.5f))
+        val heavy = BooleanArray(width * height) { !paperish[it] && 2 * depth[it] > limit + 2f }
+        // A letter's own edge is thin too — it is the ramp from its ink to the paper — so the thick
+        // part of a stroke claims a margin around itself and only strokes clear of every heavy one
+        // are left as page.
+        val margin = maxOf(5, minOf(9, limit.toInt()))
+        val attached = BooleanArray(width * height)
+        for (y in margin until height - margin) {
+            for (x in margin until width - margin) {
+                if (!heavy[y * width + x]) continue
+                for (dy in -margin..margin) {
+                    for (dx in -margin..margin) attached[(y + dy) * width + x + dx] = true
+                }
+            }
+        }
+        // The block the lettering occupies, read from its own weight: the wall runs around it.
+        var textLeft = width
+        var textTop = height
+        var textRight = -1
+        var textBottom = -1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (!heavy[y * width + x]) continue
+                if (x < textLeft) textLeft = x
+                if (x > textRight) textRight = x
+                if (y < textTop) textTop = y
+                if (y > textBottom) textBottom = y
+            }
+        }
+        if (textRight < 0) return null
+        val textWidth = (textRight - textLeft + 1).coerceAtLeast(1)
+        val textHeight = (textBottom - textTop + 1).coerceAtLeast(1)
+        val minLength = maxOf(64, (textHeight * 0.6f).toInt())
+        // A stroke's anti-aliased fringe is thin and clear of the core as well, but it is a shade
+        // of the ink and not the ink; only the region's own colour is kept as the container's line.
+        val inkTolerance = maxOf(64f, tolerance * 2f)
+        val candidate = BooleanArray(width * height) { index ->
+            !paperish[index] && 2 * depth[index] <= limit &&
+                Colors.distance(pixels[index], ink) <= inkTolerance
+        }
+        val labels = IntArray(width * height) { -1 }
+        val queue = IntArray(width * height)
+        val wall = ByteArray(width * height)
+        var found = 0
+        for (start in 0 until width * height) {
+            if (!candidate[start] || labels[start] >= 0) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            labels[start] = start
+            var free = 0
+            var outside = 0
+            var nearPaper = 0
+            var left = width
+            var top = height
+            var right = -1
+            var bottom = -1
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (!attached[index]) free++
+                if (lettering[index].toInt() == 0) outside++
+                if (depth[index] <= 2) nearPaper++
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                fun step(next: Int) {
+                    if (!candidate[next] || labels[next] >= 0) return
+                    labels[next] = start
+                    queue[tail++] = next
+                }
+                if (x > 0) step(index - 1)
+                if (x + 1 < width) step(index + 1)
+                if (y > 0) step(index - width)
+                if (y + 1 < height) step(index + width)
+            }
+            if (tail < 16) continue
+            val extent = maxOf(right - left + 1, bottom - top + 1)
+            if (extent < minLength) continue
+            if (nearPaper * 4 < tail) continue
+            val spansAcross = right - left + 1 >= textWidth * 0.8f
+            val spansDown = bottom - top + 1 >= textHeight * 0.8f
+            val apart = right < textLeft - 2 || left > textRight + 2 ||
+                bottom < textTop - 2 || top > textBottom + 2
+            if (!spansAcross && !spansDown && !apart) continue
+            if (free < CONTAINER_CLEAR_PX && free * 5 < tail && outside * 2 < tail) continue
+            for (k in 0 until tail) {
+                wall[queue[k]] = 1
+                found++
+            }
+        }
+        if (found < 32) return null
+        Morphology.dilateOctagonal(wall, width, height, 1)
+        return wall
     }
 
     /**

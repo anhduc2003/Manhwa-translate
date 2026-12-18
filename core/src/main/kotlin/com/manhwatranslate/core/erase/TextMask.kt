@@ -44,6 +44,12 @@ class TextMask(
      * painted over and the area it encloses. Share [left]/[top] with this mask.
      */
     val frame: GlyphSegmenter.Frame? = null,
+    /**
+     * Pixels just outside the mask that belong to the page rather than to the lettering — the
+     * bubble wall the mask grew onto, most of all. As a pixel map over this mask's rectangle,
+     * they are never painted and never counted as lettering the fill failed to remove.
+     */
+    val preserved: ByteArray? = null,
     /** Per-line background colours, in page coordinates, when the region has more than one. */
     val lineTints: List<LineTint> = emptyList(),
     /** The detected text lines in page coordinates, for a fill that follows each line's ground. */
@@ -78,6 +84,14 @@ class TextMask(
             val source = (top + y - this.top) * this.width + (left - this.left)
             java.lang.System.arraycopy(this.data, source, data, y * width, width)
         }
+        val croppedPreserved = preserved?.let { source ->
+            ByteArray(width * height).also { crop ->
+                for (y in 0 until height) {
+                    val from = (top + y - this.top) * this.width + (left - this.left)
+                    java.lang.System.arraycopy(source, from, crop, y * width, width)
+                }
+            }
+        }
         return TextMask(
             left = left,
             top = top,
@@ -94,6 +108,7 @@ class TextMask(
             roiMask = roiMask,
             inkColours = inkColours,
             frame = frame,
+            preserved = croppedPreserved,
             lineTints = emptyList(),
             lineBoxes = lineBoxes,
         )
@@ -130,6 +145,7 @@ class TextMask(
             inkColours = clipped.inkColours,
             pagePixelsInMask = clipped.pagePixelsInMask,
             frame = clipped.frame,
+            preserved = clipped.preserved,
             lineTints = clipped.lineTints,
             lineBoxes = clipped.lineBoxes,
         )
@@ -152,6 +168,7 @@ class TextMask(
         roiMask = roiMask,
         inkColours = inkColours,
         frame = frame,
+        preserved = preserved,
         lineTints = lineTints.map { it.copy(box = it.box.translated(dx, dy)) },
         lineBoxes = lineBoxes.map { it.translated(dx, dy) },
     )
