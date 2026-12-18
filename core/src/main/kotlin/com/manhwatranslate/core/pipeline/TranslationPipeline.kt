@@ -960,8 +960,13 @@ class TranslationPipeline(
         }
         // A measured plate is a stronger container than a ray-marched bubble: its border is a real
         // rectangle, and the caption may be a white box on artwork with no bubble walls at all.
+        // It is only the container when it actually surrounds the lettering: a plate measured in
+        // another coordinate space (a band rendered from a shifted slice) or latched onto a patch
+        // of artwork is not this block's bubble, and drawing inside it puts the text somewhere
+        // else on the page.
         val plateBox = region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
-        val container = if (plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
+        val plateHoldsBox = plateBox != null && plateBox.contains(baseBox)
+        val container = if (plateHoldsBox && plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
             plateBox.height >= baseBox.height * 0.95f
         ) {
             val pad = maxOf(2f, minOf(plateBox.width, plateBox.height) * 0.06f)

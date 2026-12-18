@@ -13,6 +13,7 @@ import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.TranslationSpeedPreset
+import com.manhwatranslate.core.translate.DuplicateTranslationNotes
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.isRealTranslation
 import com.manhwatranslate.core.web.PageMemory
@@ -980,6 +981,8 @@ class WebImageBridge(
 
     /** Notes what happened to an image, so a page that comes back untranslated says why. */
     private fun describe(image: PageImage, result: PageProcessingResult) {
+        DuplicateTranslationNotes.find(result.regions, result.translations)
+            .forEach { session.note(image.index, it) }
         describeCounts(
             index = image.index,
             regions = result.regions.size,

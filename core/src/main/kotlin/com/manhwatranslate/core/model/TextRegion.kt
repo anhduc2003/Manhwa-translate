@@ -127,7 +127,17 @@ data class TextRegion(
 
     fun translated(dx: Int, dy: Int): TextRegion = copy(
         box = box.translated(dx, dy),
-        lines = lines.map { it.copy(box = it.box.translated(dx, dy)) },
+        // Every box on the region moves with it: a plate left in the source coordinate space
+        // becomes the container the translation is laid out in, and the block is then drawn at
+        // the plate's old place — on the artwork, with nothing erased under it.
+        lines = lines.map { line ->
+            line.copy(
+                box = line.box.translated(dx, dy),
+                parts = line.parts.map { it.copy(box = it.box.translated(dx, dy)) },
+            )
+        },
+        ruby = ruby.map { it.copy(box = it.box.translated(dx, dy)) },
+        plate = plate?.translated(dx, dy),
     )
 
     /** Rotation for one line of the block: its own measured angle, or none when it is level. */

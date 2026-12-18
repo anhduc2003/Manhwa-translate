@@ -112,6 +112,50 @@ class LayoutFaceAndPaddingTest {
     }
 
     @Test
+    fun `a plate that does not surround the box is not the container`() {
+        // The band renderer hands layout a region whose box moved to the band's slice while the
+        // plate was measured in another space. Trusting it drew the block at the plate's old
+        // place, on the artwork and over nothing that had been erased.
+        val elsewhere = com.manhwatranslate.core.geometry.RectI(200, 1160, 500, 1240)
+        val layout = pipeline.layoutFor(
+            region("HELLO").copy(plate = elsewhere),
+            "Xam-bô cứ tăng đơn hàng.",
+            PipelineOptions(script = SourceScript.LATIN),
+        )
+        assertTrue(layout.padding >= 3f, "the block was laid out in the stray plate")
+        assertTrue(
+            layout.box.bottom <= box.bottom,
+            "the block was drawn below its own box: ${layout.box}",
+        )
+    }
+
+    @Test
+    fun `a plate is used when it surrounds the lettering`() {
+        val plate = box.expanded(12)
+        val layout = pipeline.layoutFor(
+            region("HELLO").copy(plate = plate),
+            "Xam-bô cứ tăng đơn hàng.",
+            PipelineOptions(script = SourceScript.LATIN),
+        )
+        assertTrue(layout.box.width >= box.width, "the plate was ignored: ${layout.box}")
+        assertTrue(plate.contains(layout.box), "the block left its plate: ${layout.box}")
+    }
+
+    @Test
+    fun `moving a region moves the plate and the parts with it`() {
+        val part = com.manhwatranslate.core.model.TextPart(box, "HE")
+        val withBoxes = region("HELLO").copy(
+            lines = listOf(TextLine(box, "HELLO").copy(parts = listOf(part))),
+            plate = box.expanded(10),
+            ruby = listOf(com.manhwatranslate.core.model.RubySpan(box, "よ")),
+        )
+        val moved = withBoxes.translated(0, -400)
+        assertEquals(withBoxes.plate!!.top - 400, moved.plate!!.top)
+        assertEquals(box.top - 400, moved.lines.single().parts.single().box.top)
+        assertEquals(box.top - 400, moved.ruby.single().box.top)
+    }
+
+    @Test
     fun `a block with no measured bubble keeps a margin from its box`() {
         val layout = pipeline.layoutFor(
             region("HELLO"),
