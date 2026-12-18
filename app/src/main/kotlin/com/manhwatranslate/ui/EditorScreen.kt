@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -138,6 +139,7 @@ import com.manhwatranslate.ui.editor.FindReplaceDialog
 import com.manhwatranslate.ui.editor.ToolCategoryBar
 import com.manhwatranslate.ui.editor.ToolControlContent
 import com.manhwatranslate.ui.editor.TranslatorNoteDialog
+import com.manhwatranslate.ui.theme.CanvasColors
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import kotlin.math.abs
@@ -1045,7 +1047,7 @@ private fun InteractiveCanvasViewport(
                 if (showGrid) {
                     val gridStep = max(60f, bitmap.width / 8f)
                     val gridStroke = max(1f, 1.2f / scale)
-                    val gridColor = Color(0x55B66CFF)
+                    val gridColor = CanvasColors.Grid
                     var gx = gridStep
                     while (gx < bitmap.width) {
                         drawLine(gridColor, Offset(gx, 0f), Offset(gx, bitmap.height.toFloat()), strokeWidth = gridStroke)
@@ -1057,7 +1059,7 @@ private fun InteractiveCanvasViewport(
                         gy += gridStep
                     }
                     drawLine(
-                        color = Color(0x88F04CB8),
+                        color = CanvasColors.Preview,
                         start = Offset(bitmap.width / 2f, 0f),
                         end = Offset(bitmap.width / 2f, bitmap.height.toFloat()),
                         strokeWidth = gridStroke * 1.5f,
@@ -1081,11 +1083,9 @@ private fun InteractiveCanvasViewport(
                             else -> region.box
                         }
                         val color = when {
-                            region.id == pendingMergeSourceId -> Color(0xFFF04CB8)
+                            region.id == pendingMergeSourceId -> CanvasColors.MergeSource
                             selected -> accents.selection
-                            isHidden -> Color(0x8894A3B8)
-                            isLocked -> Color(0xFFE5B04B)
-                            else -> Color(0xFFB66CFF)
+                            else -> CanvasColors.regionOutline(hidden = isHidden, locked = isLocked)
                         }
                         val rectSize = Size(displayBox.width.toFloat(), displayBox.height.toFloat())
                         val topLeft = Offset(displayBox.left.toFloat(), displayBox.top.toFloat())
@@ -1179,10 +1179,10 @@ private fun InteractiveCanvasViewport(
                     }
                     val previewColor = when (activeTool) {
                         EditorTool.BRUSH_PAINT -> Color(brushColorArgb).copy(alpha = 0.7f)
-                        EditorTool.SMART_INPAINT_BRUSH -> Color(0x88F04CB8)
-                        EditorTool.RESTORE_ORIGINAL_BRUSH -> Color(0x8822C55E)
-                        EditorTool.PIXELATE_BRUSH -> Color(0x88D9A441)
-                        else -> Color(0x88B66CFF)
+                        EditorTool.SMART_INPAINT_BRUSH -> CanvasColors.InpaintBrush
+                        EditorTool.RESTORE_ORIGINAL_BRUSH -> CanvasColors.RestoreBrush
+                        EditorTool.PIXELATE_BRUSH -> CanvasColors.PixelateBrush
+                        else -> CanvasColors.DefaultBrush
                     }
                     drawPath(
                         path = path,
@@ -1203,9 +1203,9 @@ private fun InteractiveCanvasViewport(
                     val cy = cloneAnchor.y
                     val r = max(12f, 14f / scale)
                     val w = max(1.5f, 2f / scale)
-                    drawCircle(Color(0xFFF04CB8), radius = r, center = Offset(cx, cy), style = Stroke(width = w))
-                    drawLine(Color(0xFFF04CB8), Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
-                    drawLine(Color(0xFFF04CB8), Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
+                    drawCircle(CanvasColors.CloneAnchor, radius = r, center = Offset(cx, cy), style = Stroke(width = w))
+                    drawLine(CanvasColors.CloneAnchor, Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
+                    drawLine(CanvasColors.CloneAnchor, Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
                 }
             }
         }
@@ -1430,7 +1430,11 @@ private fun RegionChip(
         label = "chipContent",
     )
     Surface(
-        modifier = Modifier.clickable(onClick = onClick),
+        // The chip is short, but the touch area reaches the 48dp Material minimum so a
+        // region is not missed by a few pixels when picking one with a thumb.
+        modifier = Modifier
+            .sizeIn(minHeight = 48.dp)
+            .clickable(onClick = onClick),
         shape = CircleShape,
         color = container,
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null,
@@ -1438,6 +1442,7 @@ private fun RegionChip(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
             if (locked) {
                 Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(12.dp), tint = content)

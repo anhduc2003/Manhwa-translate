@@ -14,11 +14,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.ui.EditorScreen
 import com.manhwatranslate.ui.EditorViewModel
@@ -57,7 +60,12 @@ class MainActivity : ComponentActivity() {
         sharedUris = extractUris(intent)
         val container = (application as ManhwaTranslateApp).container
         setContent {
-            ManhwaTranslateTheme {
+            // The palette follows the saved choice; until the first settings emission arrives the
+            // dark theme is used, which is what every install looked like before the option existed.
+            val settings by container.settingsRepository.settings
+                .collectAsState(initial = AppSettings())
+            val systemDark = isSystemInDarkTheme()
+            ManhwaTranslateTheme(darkTheme = settings.themeMode.isDark(systemDark)) {
                 AppRoot(
                     container = container,
                     incomingUris = sharedUris,

@@ -508,7 +508,11 @@ fun ExpandableGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(180), label = "chevron")
+    val rotation by animateFloatAsState(
+        if (expanded) 180f else 0f,
+        tween(Motion.Item, easing = Motion.Standard),
+        label = "chevron",
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -548,8 +552,10 @@ fun ExpandableGroup(
             }
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                enter = expandVertically(tween(Motion.Panel, easing = Motion.Emphasized)) +
+                    fadeIn(Motion.fade(Motion.Item)),
+                exit = shrinkVertically(tween(Motion.Item, easing = Motion.Standard)) +
+                    fadeOut(Motion.fade(Motion.Fast)),
             ) {
                 Column(Modifier.padding(bottom = 6.dp), content = content)
             }

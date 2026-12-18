@@ -19,7 +19,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -565,14 +564,16 @@ fun WebReaderScreen(
                     ) {
                     AnimatedVisibility(
                         visible = state.translating,
-                        enter = expandVertically(tween(220)) + fadeIn(tween(220)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                        enter = expandVertically(tween(Motion.Panel, easing = Motion.Emphasized)) +
+                            fadeIn(Motion.fade(Motion.Panel)),
+                        exit = shrinkVertically(tween(Motion.Item, easing = Motion.Standard)) +
+                            fadeOut(Motion.fade(Motion.Fast)),
                     ) {
                         Column {
                             val progress by animateFloatAsState(
                                 targetValue = if (state.totalImages == 0) 0f
                                 else state.translatedCount.toFloat() / state.totalImages,
-                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                animationSpec = tween(Motion.Screen, easing = Motion.Emphasized),
                                 label = "translateProgress",
                             )
                             LinearProgressIndicator(
@@ -616,7 +617,8 @@ fun WebReaderScreen(
                             AnimatedContent(
                                 targetState = state.translating,
                                 transitionSpec = {
-                                    (fadeIn(tween(160)) togetherWith fadeOut(tween(120)))
+                                    (fadeIn(Motion.fade(Motion.Fast)) togetherWith
+                                        fadeOut(Motion.fade(Motion.Fast)))
                                         .using(SizeTransform(clip = false))
                                 },
                                 label = "translateButton",
@@ -657,12 +659,12 @@ fun WebReaderScreen(
         Box(Modifier.padding(padding)) {
             AnimatedVisibility(
                 visible = state.loading,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(250)),
+                enter = fadeIn(Motion.fade(Motion.Fast)),
+                exit = fadeOut(Motion.fade(Motion.Panel)),
             ) {
                 val loadProgress by animateFloatAsState(
                     targetValue = state.progress / 100f,
-                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                    animationSpec = tween(Motion.Screen, easing = Motion.Standard),
                     label = "loadProgress",
                 )
                 LinearProgressIndicator(
@@ -692,7 +694,9 @@ fun WebReaderScreen(
                         settings.offscreenPreRaster = true
                         settings.userAgentString = userAgentFor(viewModel.state.value.desktopMode)
                         overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                        // No forced hardware layer: the WebView is already GPU-composited, and an
+                        // extra layer on top of the Compose overlays costs memory on every frame
+                        // of a long webtoon page without changing how it looks.
                         setBackgroundColor(pageBackground(darkPage))
 
                         CookieManager.getInstance().setAcceptCookie(true)
@@ -818,8 +822,10 @@ fun WebReaderScreen(
             )
             AnimatedVisibility(
                 visible = !pageLoaded && !state.loading,
-                enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 12 },
-                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 12 },
+                enter = fadeIn(Motion.fade(Motion.Panel)) +
+                    slideInVertically(tween(Motion.Panel, easing = Motion.Emphasized)) { it / 12 },
+                exit = fadeOut(Motion.fade(Motion.Fast)) +
+                    slideOutVertically(tween(Motion.Fast, easing = Motion.Decelerate)) { it / 12 },
             ) {
                 EmptyReader(
                     onPaste = { pasteAndOpen() },
