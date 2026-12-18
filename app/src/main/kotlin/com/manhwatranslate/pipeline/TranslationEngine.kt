@@ -16,6 +16,7 @@ import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
+import com.manhwatranslate.core.translate.DialogueRepairProvider
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationMemory
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -63,24 +64,30 @@ class TranslationEngine(
     private val memory: TranslationMemory? = null,
 ) {
 
-    private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
-        recognizer = recognizerResolver(settings),
-        translationService = TranslationService(
-            providerResolver(settings),
-            backups = backupsResolver(settings),
-            memory = memory,
-            memoryVariant = settings.translationVariant(),
-            maxParallelBatches = settings.provider.parallelBatches,
-        ),
-        measurer = measurer,
-        compositor = compositor,
-        backupRecognizer = backupRecognizer,
-        textDetector = textDetector,
-        backgroundFiller = backgroundFiller,
-        colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
-        faceCoverage = faceCoverage,
-        overlapTranslationWithErase = !settings.provider.runsOnDevice,
-    )
+    private fun createPipeline(settings: AppSettings): TranslationPipeline {
+        val provider = providerResolver(settings)
+        return TranslationPipeline(
+            recognizer = recognizerResolver(settings),
+            translationService = TranslationService(
+                provider,
+                backups = backupsResolver(settings),
+                memory = memory,
+                memoryVariant = settings.translationVariant(),
+                maxParallelBatches = settings.provider.parallelBatches,
+                // A prompt-carrying backend can re-ask a line the quality gate refused; the
+                // machine-translation APIs cannot, so they keep the deterministic cleanup only.
+                repairer = provider as? DialogueRepairProvider,
+            ),
+            measurer = measurer,
+            compositor = compositor,
+            backupRecognizer = backupRecognizer,
+            textDetector = textDetector,
+            backgroundFiller = backgroundFiller,
+            colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
+            faceCoverage = faceCoverage,
+            overlapTranslationWithErase = !settings.provider.runsOnDevice,
+        )
+    }
 
     suspend fun processPage(
         page: ArgbImage,
@@ -131,11 +138,13 @@ class TranslationEngine(
         settings: AppSettings,
     ): PageProcessingResult {
         if (result.regions.isEmpty()) return result
+        val provider = providerResolver(settings)
         val service = TranslationService(
-            providerResolver(settings),
+            provider,
             backups = backupsResolver(settings),
             memory = memory,
             memoryVariant = settings.translationVariant(),
+            repairer = provider as? DialogueRepairProvider,
         )
         val options = settings.toPipelineOptions()
         val batch = service.translate(

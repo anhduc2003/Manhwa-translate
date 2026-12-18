@@ -146,8 +146,8 @@ sau khi dịch:
 | Ngữ cảnh trang | Mỗi nhóm thoại nhận lời thoại của cả trang theo thứ tự, nên xưng hô và vai vế không đổi giữa các bong bóng. |
 | Áp cho mọi bộ dịch | Google Dịch, MyMemory, LibreTranslate, Google Cloud, DeepL và ML Kit không nhận prompt, nên văn phong + từ điển được áp lại lên câu đã dịch. |
 | Bộ nhớ dịch | Câu đã dịch được nhớ theo backend + prompt + từ điển; đổi prompt là bộ nhớ tự bỏ qua bản cũ. |
-| Cổng chất lượng | Soi từng câu với bản gốc: còn chữ Hàn/Nhật/Trung, trả lại nguyên văn, dài bất thường, lặp cụm, mất dấu `?`/`!`. |
-| Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi; lô bị model trả thiếu dòng được chia đôi để thử lại trước khi rơi về nguồn miễn phí. |
+| Cổng chất lượng | Soi từng câu với bản gốc: còn chữ Hàn/Nhật/Trung, trả lại nguyên văn, dài bất thường, lặp cụm, mất dấu `?`/`!`. Bộ dịch không có prompt (Google, DeepL, ML Kit) giữ nguyên bản đã dịch; bộ có prompt nhận một lượt sửa cho câu lỗi nặng. |
+| Sửa câu hỏng | Câu bị lỗi nặng được dịch lại một lần với đúng lý do lỗi, tối đa 3 lượt mỗi trang; bản sửa chỉ được nhận khi nó gỡ được lỗi chặn. Lô bị model trả thiếu dòng được chia đôi để thử lại trước khi rơi về nguồn miễn phí. |
 | Hậu xử lý | Bỏ nhãn `Bản dịch:`, marker `[[n]]`, lời dẫn mở đầu của model, ngoặc kép tự thêm, gộp khoảng trắng, trả lại dấu câu cuối. |
 
 ## Kiến trúc

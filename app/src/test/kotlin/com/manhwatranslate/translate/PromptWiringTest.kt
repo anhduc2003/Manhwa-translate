@@ -5,6 +5,7 @@ import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationTuning
+import com.manhwatranslate.core.translate.DialogueQuality
 import com.manhwatranslate.core.translate.TranslationContext
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -85,6 +86,48 @@ class PromptWiringTest {
         val body = openAiBody(TranslationTuning())
         assertFalse(body.contains("Yêu cầu riêng của người đọc"), body)
         assertFalse(body.contains("Thuật ngữ & tên riêng bắt buộc"), body)
+    }
+
+    @Test
+    fun `a repair request names the line, the draft and the defect`() {
+        val issues = DialogueQuality.blocking(
+            DialogueQuality.inspect(
+                source = "뭐 하고 있어?",
+                translated = "뭐 하고 있어? Cậu đang làm gì?",
+                target = TranslationLanguage.VIETNAMESE,
+            ),
+        )
+        assertTrue(issues.isNotEmpty(), "the mixed answer should be refused")
+        val body = chatRepairPayload(
+            model = "gpt-4o-mini",
+            source = "뭐 하고 있어?",
+            draft = "뭐 하고 있어? Cậu đang làm gì?",
+            issues = issues,
+            target = TranslationLanguage.VIETNAMESE,
+            context = TranslationContext(),
+            tuning = TranslationTuning(),
+        ).toString()
+        assertTrue(body.contains("뭐 하고 있어?"), body)
+        assertTrue(body.contains("còn chữ gốc"), body)
+        assertTrue(body.contains("\"temperature\":0.2"), body)
+    }
+
+    @Test
+    fun `a Gemini repair carries the same instruction`() {
+        val issues = DialogueQuality.blocking(
+            DialogueQuality.inspect("뭐 하고 있어?", "", TranslationLanguage.VIETNAMESE),
+        )
+        val body = geminiRepairPayload(
+            source = "뭐 하고 있어?",
+            draft = "",
+            issues = issues,
+            target = TranslationLanguage.VIETNAMESE,
+            context = TranslationContext(),
+            tuning = TranslationTuning(),
+        ).toString()
+        assertTrue(body.contains("뭐 하고 있어?"), body)
+        assertTrue(body.contains("bỏ trống"), body)
+        assertTrue(body.contains("\"temperature\":0.2"), body)
     }
 
     @Test

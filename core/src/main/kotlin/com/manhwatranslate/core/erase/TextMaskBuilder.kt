@@ -144,8 +144,13 @@ class TextMaskBuilder(
             .clamped(image.width, image.height) ?: return null
         // A box smaller than the cap may only reach as far as it is itself big: a mis-read 9x16
         // box would otherwise take a 105x112 crop and paint most of it, which is a patch on the art
-        // rather than the removal of a letter.
-        val marginCap = minOf(options.eraseMarginMaxPx, maxOf(region.box.width, region.box.height))
+        // rather than the removal of a letter. A box with no width or height — an inverted rect
+        // left by a tool or a split — caps the margin at zero instead of asking Kotlin for an
+        // empty range and taking the whole page down with it.
+        val marginCap = minOf(
+            options.eraseMarginMaxPx,
+            maxOf(0, region.box.width, region.box.height),
+        )
         val margin = maxOf(
             (region.box.height * options.eraseMarginFactor).toInt(),
             (medianLineHeight(region) * options.eraseMarginLines).toInt(),

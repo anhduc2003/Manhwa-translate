@@ -6,6 +6,7 @@ import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -30,6 +31,11 @@ data class TranslationBatchResult(
  *
  * A transient failure waits before the retry: an endpoint that just answered 429 fails again
  * immediately, while a moment's pause usually gets the next call through.
+ *
+ * The answer is not trusted as finished: [DialoguePolish] removes what a model wraps around a
+ * line, and [DialogueQuality] names the defects a reader would notice. A line with a blocking
+ * defect gets one more generation when [repairer] is available, within a page-wide budget, so a
+ * page cannot turn into a storm of requests.
  */
 class TranslationService(
     private val provider: TranslationProvider,
@@ -49,7 +55,16 @@ class TranslationService(
      * misses the old answers instead of reusing them.
      */
     private val memoryVariant: String = "",
+    /**
+     * Translates one refused line again with the reason it was refused. Null keeps the draft:
+     * the deterministic cleanup still runs, but nothing spends another generation on it.
+     */
+    private val repairer: DialogueRepairProvider? = null,
+    /** Generations one page may spend repairing the lines the quality gate refused. */
+    private val maxRepairsPerPage: Int = DEFAULT_REPAIRS_PER_PAGE,
 ) {
+
+    private val repairBudget = RepairBudget()
 
     suspend fun translate(
         regions: List<TextRegion>,
@@ -94,6 +109,9 @@ class TranslationService(
                 ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() },
             comicMode = comicMode ?: context?.comicMode,
         )
+        // The repair budget belongs to the page, not to one batch: a caller that passes the same
+        // context for a second block of the same page keeps spending from the same allowance.
+        val budgetKey = context ?: pageContext
         val batchSize = provider.recommendedBatchSize.coerceAtLeast(1)
         val resultMap = HashMap<Pair<SourceScript, String>, String>()
         val failedTexts = HashSet<String>()
@@ -121,13 +139,23 @@ class TranslationService(
         // A cloud API answers each batch with its own round trip, so running the batches in
         // parallel overlaps those waits instead of stacking them. The gate keeps a self-hosted or
         // free endpoint from being hammered: at most [maxParallelBatches] calls are in flight.
-        val gate = Semaphore(maxParallelBatches)
+        // Zero would make [Semaphore] wait forever, so a caller that misreads the setting still
+        // gets one call at a time instead of a page that never finishes.
+        val gate = Semaphore(maxParallelBatches.coerceAtLeast(1))
         val results = coroutineScope {
             batches.map { (groupScript, batch) ->
                 async {
                     gate.withPermit {
                         val attempt = translateBatchWithRetry(batch, groupScript, target, pageContext)
-                        Triple(groupScript, batch, attempt)
+                        val refined = refineBatch(
+                            batch = batch,
+                            attempt = attempt,
+                            script = groupScript,
+                            target = target,
+                            context = pageContext,
+                            budgetKey = budgetKey,
+                        )
+                        Triple(groupScript, batch, refined)
                     }
                 }
             }.awaitAll()
@@ -221,18 +249,21 @@ class TranslationService(
                 } else {
                     provider.translate(batch, script, target)
                 }
-                if (result.size == batch.size && !isEchoResult(batch, result)) {
-                    return DirectAttempt(texts = result)
+                if (result.size == batch.size) {
+                    if (!isEchoResult(batch, result)) return DirectAttempt(texts = result)
+                    // An echo is this model's answer to this exact input. Asking it the same
+                    // question again returns the same text, so the caller splits the batch or
+                    // moves to the backup instead of spending two more round trips first.
+                    return DirectAttempt(
+                        reason = "${provider.displayName} trả lại nguyên văn bản gốc",
+                        splittable = true,
+                    )
                 }
                 splittable = true
-                lastError = if (result.size != batch.size) {
-                    IllegalStateException("Provider ${provider.id} trả về ${result.size}/${batch.size} dòng")
-                } else {
-                    IllegalStateException("${provider.displayName} trả lại nguyên văn bản gốc")
-                }
+                lastError = IllegalStateException("Provider ${provider.id} trả về ${result.size}/${batch.size} dòng")
             } catch (error: Throwable) {
                 lastError = error
-                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (error is CancellationException) throw error
                 if (error is TranslationFailure && !error.transient) break
             }
             attempt++
@@ -264,7 +295,7 @@ class TranslationService(
                     fallback.translate(batch, script, target)
                 }
             } catch (error: Throwable) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (error is CancellationException) throw error
                 rejected += "${fallback.displayName}: ${error.message ?: error.javaClass.simpleName}"
                 continue
             }
@@ -280,6 +311,69 @@ class TranslationService(
         return BatchAttempt(batch, failedLines = batch, warnings = warnings)
     }
 
+    /**
+     * Cleans up what the backend wrote and gives a refused line one more generation.
+     *
+     * A prompt-carrying model is the only backend that both decorates its answer and can read why
+     * the answer was refused, so this pass is kept to those: a machine-translation API returns one
+     * bare sentence per line and would only pay for an inspection that finds nothing. The repaired
+     * line replaces the draft only when it clears a blocking defect, so a repair that comes back
+     * worse is thrown away and the page keeps what it had.
+     */
+    private suspend fun refineBatch(
+        batch: List<String>,
+        attempt: BatchAttempt,
+        script: SourceScript,
+        target: TranslationLanguage,
+        context: TranslationContext,
+        budgetKey: TranslationContext,
+    ): BatchAttempt {
+        if (!attempt.succeeded || provider !is ContextualTranslationProvider) return attempt
+        val warnings = ArrayList<String>(attempt.warnings)
+        var repaired = 0
+        var unresolved = 0
+        val texts = batch.mapIndexed { index, source ->
+            val draft = DialoguePolish.polish(source, attempt.texts.getOrNull(index).orEmpty(), target)
+            if (target != TranslationLanguage.VIETNAMESE) return@mapIndexed draft
+            val issues = DialogueQuality.blocking(DialogueQuality.inspect(source, draft, target))
+            if (issues.isEmpty()) return@mapIndexed draft
+            val fixer = repairer
+            if (fixer == null || repairBudget.remaining(budgetKey, maxRepairsPerPage) <= 0) {
+                unresolved++
+                return@mapIndexed draft
+            }
+            repairBudget.record(budgetKey, 1)
+            val answer = try {
+                fixer.repairDialogue(source, draft, issues, script, target, context)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            val repairedText = answer?.let { DialoguePolish.polish(source, it, target) }.orEmpty()
+            val left = if (repairedText.isBlank()) {
+                issues
+            } else {
+                DialogueQuality.blocking(DialogueQuality.inspect(source, repairedText, target))
+            }
+            if (repairedText.isNotBlank() && left.size < issues.size) {
+                repaired++
+                repairedText
+            } else {
+                unresolved++
+                draft
+            }
+        }
+        if (repaired > 0) warnings += "Đã dịch lại $repaired câu lỗi"
+        if (unresolved > 0) warnings += "Còn $unresolved câu dịch chưa đạt"
+        return attempt.copy(texts = texts, warnings = warnings)
+    }
+
     /** 600 ms, then 1 200 — gives rate-limited endpoints time to recover between retries. */
     private fun retryDelayMillis(attempt: Int): Long = (600L * attempt).coerceIn(600L, 2_400L)
+
+    private companion object {
+        /** Repairs one page may pay for; enough to fix a broken line or two, never a whole page. */
+        const val DEFAULT_REPAIRS_PER_PAGE = 3
+    }
 }

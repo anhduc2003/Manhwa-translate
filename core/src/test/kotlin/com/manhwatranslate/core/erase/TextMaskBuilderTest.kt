@@ -741,4 +741,18 @@ class TextMaskBuilderTest {
         )
     }
 
+
+    @Test
+    fun `a region with no usable area is refused instead of throwing`() {
+        // A tool or a split can leave a rect whose right edge is left of its left edge. Building a
+        // mask over it used to ask Kotlin for an empty range and crash the whole page.
+        val image = ArgbImage.filled(64, 40, Colors.opaque(250, 250, 250))
+        val inverted = TextRegion(
+            id = 0,
+            box = RectI(30, 20, 29, 19),
+            lines = listOf(TextLine(RectI(30, 20, 29, 19), "AB")),
+            text = "AB",
+        )
+        assertNull(builder.build(image, inverted))
+    }
 }
