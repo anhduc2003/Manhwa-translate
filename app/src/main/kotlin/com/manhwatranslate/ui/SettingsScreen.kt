@@ -2901,6 +2901,24 @@ private fun AboutSheet(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+                // The installer matches the certificate byte for byte, so this is what a reader
+                // needs when a new APK refuses to install over the app already on the phone.
+                val context = LocalContext.current
+                val certificate = remember { com.manhwatranslate.data.AppSignature.certificateSha256(context) }
+                if (certificate != null) {
+                    Text(
+                        text = "Chứng chỉ: $certificate",
+                        color = palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                    Text(
+                        text = "Bản cập nhật chỉ cài đè được khi cùng dấu vân tay này. Dấu vân tay của bản phát hành in trong phần ghi chú của release trên GitHub.",
+                        color = palette.textSecondary.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
                 Text(
                     text = "Ứng dụng dịch & biên tập truyện tranh chuyên sâu tối ưu hiệu năng đa luồng và tăng tốc phần cứng trên thiết bị Android.",
                     color = palette.textSecondary,
