@@ -116,6 +116,95 @@ class SfxFilterTest {
         assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
     }
 
+    /**
+     * KRAKOOM! as the corpus page draws it: 96px lettering turned 12 degrees on a flat glow. The
+     * glow is uniform, so the old surround test read it as bubble paper and subtracted the points
+     * the size had earned; the reading then came out as dialogue, got erased and redrawn as a
+     * translated shout over the artwork.
+     */
+    @Test
+    fun `a display effect drawn on a flat glow is a sound effect`() {
+        val image = ArgbImage.filled(900, 1400, Colors.opaque(201, 129, 54))
+        // The axis-aligned box of a 96px line turned 12 degrees is 649x223; the lettering is 91px.
+        val box = RectI(125, 337, 774, 560)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "KRAKOOM!")),
+            text = "KRAKOOM!",
+            rotationDegrees = -12f,
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    /** The same page, read with the BAM below it in one block: two effects, not a sentence. */
+    @Test
+    fun `a display effect read together with a second one is still a sound effect`() {
+        val image = ArgbImage.filled(900, 1400, Colors.opaque(201, 129, 54))
+        val upper = RectI(125, 337, 774, 560)
+        val lower = RectI(373, 605, 599, 767)
+        val region = TextRegion(
+            id = 0,
+            box = upper.union(lower),
+            lines = listOf(TextLine(upper, "KRAKOOM!"), TextLine(lower, "BAM")),
+            text = "KRAKOOM! BAM",
+            rotationDegrees = -12f,
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    /**
+     * A big line in a dark bubble is still dialogue. The upright size of a turned reading is a
+     * large share of the page, but it is a sentence: the display rule must not strip the words
+     * that make it one.
+     */
+    @Test
+    fun `a large sentence in a dark bubble is dialogue, not display lettering`() {
+        val image = ArgbImage.filled(900, 700, Colors.opaque(24, 40, 56))
+        val random = Random(11)
+        for (y in 230 until 380) {
+            for (x in 180 until 720) {
+                val shade = 24 + random.nextInt(90)
+                image.set(x, y, Colors.opaque(shade, shade + 20, shade + 30))
+            }
+        }
+        val box = RectI(200, 250, 700, 355)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "Turn back now.")),
+            text = "Turn back now.",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    /** A large shout in a white bubble: big lettering, but on bubble paper, so it is dialogue. */
+    @Test
+    fun `a large shout on bright bubble paper stays dialogue`() {
+        val image = ArgbImage.filled(900, 800, Colors.opaque(238, 238, 238))
+        for (y in 200 until 500) for (x in 200 until 760) image.set(x, y, Colors.opaque(255, 255, 255))
+        val box = RectI(330, 300, 630, 370)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "WHAT?")),
+            text = "WHAT?",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
     @Test
     fun `turning the filter off never skips anything`() {
         val (image, region) = artworkPage()
