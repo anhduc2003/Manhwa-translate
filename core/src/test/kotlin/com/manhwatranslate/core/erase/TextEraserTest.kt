@@ -257,4 +257,56 @@ class TextEraserTest {
         assertEquals(EraseMode.SOLID, stats.mode)
         assertTrue(Colors.luminance(image.get(100, 58)) > 220f)
     }
+
+    @Test
+    fun `a coloured plate whose crop catches page is filled solid rather than diffused`() {
+        // A caption plate on a page: the crop reaches a strip of page beside the plate, which is not
+        // paper for this region. The fitted surface is exact on the plate (a flat one), but an error
+        // measured over that strip called the surface fifty levels wrong and sent the region to the
+        // diffusion fill, which left a soft letter-shaped smudge on the plate.
+        val plate = Colors.opaque(48, 40, 32)
+        val image = ArgbImage.filled(420, 200, Colors.opaque(255, 232, 176))
+        for (y in 44 until 160) for (x in 30 until 400) image.set(x, y, plate)
+        val ink = Colors.opaque(254, 224, 96)
+        for (y in 98 until 122) for (x in 64 until 380) image.set(x, y, ink)
+        val box = RectI(60, 94, 384, 126)
+
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+
+        assertEquals(EraseMode.SOLID, stats.mode, "one colour of plate is not a travelling background")
+        val filled = image.get(200, 110)
+        assertTrue(
+            Colors.distance(filled, plate) <= 4f,
+            "the fill is not the plate colour: #%08X vs #%08X".format(filled, plate),
+        )
+    }
+
+    @Test
+    fun `a barely shaded plate keeps the surface fill instead of being smoothed`() {
+        // The plate shades eight levels across, which a quadratic follows exactly. Comparing one
+        // channel with another read that as twenty-four levels of tone travel and took the
+        // diffusion path, which smooths the shading into one tone.
+        val left = Colors.opaque(48, 40, 32)
+        val right = Colors.opaque(56, 46, 38)
+        val image = ArgbImage(240, 140, IntArray(240 * 140) { index ->
+            val t = (index % 240 - 30).coerceIn(0, 180) / 180f
+            Colors.opaque(
+                (48 + 8 * t).toInt(),
+                (40 + 6 * t).toInt(),
+                (32 + 6 * t).toInt(),
+            )
+        })
+        for (y in 40 until 140) for (x in 0 until 30) image.set(x, y, Colors.opaque(250, 250, 250))
+        for (y in 60 until 88) for (x in 70 until 170) image.set(x, y, Colors.opaque(250, 226, 120))
+        val box = RectI(66, 56, 174, 92)
+
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+
+        assertEquals(EraseMode.SOLID, stats.mode, "an eight-level shade is the surface's own case")
+        val expected = left
+        assertTrue(Colors.distance(image.get(80, 74), expected) <= 10f, "the fill lost the plate's shading")
+        assertTrue(Colors.distance(image.get(160, 74), right) <= 10f, "the fill lost the plate's shading")
+    }
 }

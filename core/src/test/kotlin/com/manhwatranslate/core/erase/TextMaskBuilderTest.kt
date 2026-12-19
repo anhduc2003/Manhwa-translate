@@ -755,4 +755,142 @@ class TextMaskBuilderTest {
         )
         assertNull(builder.build(image, inverted))
     }
+
+    @Test
+    fun `a colour the page also wears is still taken for the ink of a line on a dark panel`() {
+        // A caption in white on a dark panel whose top edge is right above the line: the white page
+        // is part of the collar, and the caption's own ink is white too. A rule that only asks
+        // whether a colour appears outside the line throws the whole caption away with the page.
+        val image = ArgbImage.filled(420, 220, Colors.opaque(250, 250, 250))
+        for (y in 100 until 220) for (x in 0 until 420) image.set(x, y, Colors.opaque(36, 42, 56))
+        val white = Colors.opaque(246, 248, 250)
+        for (stem in 0 until 12) {
+            val left = 70 + stem * 24
+            for (y in 104 until 126) for (dx in 0 until 8) image.set(left + dx, y, white)
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(66, 100, 354, 128),
+            lines = listOf(TextLine(RectI(70, 104, 350, 126), "hello")),
+            text = "hello",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(mask.at(74 - mask.left, 112 - mask.top), "the white caption on the dark panel must be masked")
+    }
+
+    /**
+     * A round bubble with its lettering drawn right up to the wall: the letters' own dark ring
+     * merges with the bubble's outline, and a mask that takes the merged ink paints a bite out of
+     * the border. The ground truth is the outline's outer half, the line the reader actually sees;
+     * its inner edge is drawn over by the lettering itself and is not the mask's to keep.
+     */
+    private class RoundBubble(val image: ArgbImage, val outline: ByteArray)
+
+    private fun roundBubble(letteringNearWall: Int): RoundBubble {
+        val image = ArgbImage.filled(340, 240, Colors.opaque(120, 124, 132))
+        val cx = 170.0
+        val cy = 120.0
+        val rx = 114.0
+        val ry = 104.0
+        val paper = Colors.opaque(200, 200, 205)
+        val ink = Colors.opaque(20, 20, 22)
+        val white = Colors.opaque(250, 250, 252)
+        val outline = ByteArray(340 * 240)
+        for (y in 0 until 240) {
+            for (x in 0 until 340) {
+                val dx = (x - cx) / rx
+                val dy = (y - cy) / ry
+                val metric = dx * dx + dy * dy
+                if (metric > 1.04) continue
+                if (metric > 0.97) {
+                    image.set(x, y, ink)
+                    if (metric > 1.0) outline[y * 340 + x] = 1
+                } else {
+                    image.set(x, y, paper)
+                }
+            }
+        }
+        // Glyph-sized bars with an outline of their own, the way a caption is drawn.
+        for (bar in 0 until 5) {
+            val left = 70 + letteringNearWall + bar * 32
+            val top = 108
+            for (y in top - 4 until top + 26) {
+                for (x in left - 4 until left + 11) image.set(x, y, ink)
+            }
+            for (y in top until top + 22) {
+                for (x in left until left + 7) image.set(x, y, white)
+            }
+        }
+        return RoundBubble(image, outline)
+    }
+
+    private class WallReport(val wall: Int, val eaten: Int, val letters: Int, val erased: Int)
+
+    private fun measureWall(scene: RoundBubble, mask: TextMask): WallReport {
+        var wall = 0
+        var eaten = 0
+        var letters = 0
+        var erased = 0
+        for (y in 0 until 240) {
+            for (x in 0 until 340) {
+                val masked = x >= mask.left && y >= mask.top && x < mask.right && y < mask.bottom &&
+                    mask.at(x - mask.left, y - mask.top)
+                if (scene.outline[y * 340 + x].toInt() != 0) {
+                    wall++
+                    if (masked) eaten++
+                }
+                if (scene.image.get(x, y) == Colors.opaque(250, 250, 252)) {
+                    letters++
+                    if (masked) erased++
+                }
+            }
+        }
+        return WallReport(wall, eaten, letters, erased)
+    }
+
+    private fun wallRegion() = TextRegion(
+        id = 0,
+        box = RectI(52, 100, 288, 136),
+        lines = listOf(TextLine(RectI(52, 100, 288, 136), "the gate opens")),
+        text = "the gate opens",
+    )
+
+    @Test
+    fun `lettering against a round bubble's wall leaves the visible wall whole`() {
+        // The first bar's ring is drawn over the wall itself; the rest of the line runs inside. That
+        // bar is one blob with the border, and taking the blob would cut the border, so the bar is
+        // left: the wall is what the reader sees, and the four bars inside it are erased whole.
+        val scene = roundBubble(letteringNearWall = -8)
+        val mask = requireNotNull(builder.build(scene.image, wallRegion()))
+
+        val report = measureWall(scene, mask)
+
+        assertTrue(
+            report.eaten * 100 <= report.wall * 3,
+            "the bubble outline was erased with the lettering: ${report.eaten} of ${report.wall} wall pixels",
+        )
+        assertTrue(
+            report.erased * 100 >= report.letters * 78,
+            "the lettering was left on the page to save the wall: ${report.erased} of ${report.letters} glyph pixels",
+        )
+    }
+
+    @Test
+    fun `lettering a few pixels inside a round bubble is erased whole`() {
+        val scene = roundBubble(letteringNearWall = 8)
+        val mask = requireNotNull(builder.build(scene.image, wallRegion()))
+
+        val report = measureWall(scene, mask)
+
+        assertTrue(
+            report.eaten * 100 <= report.wall * 2,
+            "the outline must survive: ${report.eaten} of ${report.wall}",
+        )
+        assertTrue(
+            report.erased * 100 >= report.letters * 97,
+            "lettering inside the wall must be erased whole: ${report.erased} of ${report.letters}",
+        )
+    }
 }

@@ -238,7 +238,7 @@ class TextEraser(
             structure > PATCH_GRAIN_FLOOR &&
                 mask.markedCount() <= PATCH_MAX_PIXELS &&
                 patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
-            solidCovers(mask) && tone <= SOLID_TONE_LIMIT -> EraseMode.SOLID
+            solidCovers(mask) && tone <= SOLID_TONE_LIMIT && structure <= PATCH_GRAIN_FLOOR -> EraseMode.SOLID
             else -> EraseMode.DIFFUSION
         }
         if (System.getProperty("erase.debug") != null) {
@@ -513,27 +513,34 @@ class TextEraser(
      *
      * Zero on paper of one colour; a hundred on a bubble with a glow in it. It is read off the
      * fitted surface rather than the pixels, because the pixels under the letters are the ones that
-     * were erased.
+     * were erased. Travel is measured per channel and then taken as the widest channel's range:
+     * comparing one channel with another, as this used to, calls a flat navy bubble twenty levels
+     * apart from itself and sends every tinted bubble to the diffusion fill.
      */
     private fun surfaceSpread(mask: TextMask): Int {
         val surface = mask.surface ?: return 0
-        var min = Int.MAX_VALUE
-        var max = Int.MIN_VALUE
+        var minRed = Float.MAX_VALUE
+        var maxRed = -Float.MAX_VALUE
+        var minGreen = Float.MAX_VALUE
+        var maxGreen = -Float.MAX_VALUE
+        var minBlue = Float.MAX_VALUE
+        var maxBlue = -Float.MAX_VALUE
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
                 if (mask.data[y * mask.width + x].toInt() == 0) continue
-                val levels = intArrayOf(
-                    surface.redAt(x, y).toInt(),
-                    surface.greenAt(x, y).toInt(),
-                    surface.blueAt(x, y).toInt(),
-                )
-                for (level in levels) {
-                    if (level < min) min = level
-                    if (level > max) max = level
-                }
+                val red = surface.redAt(x, y)
+                val green = surface.greenAt(x, y)
+                val blue = surface.blueAt(x, y)
+                if (red < minRed) minRed = red
+                if (red > maxRed) maxRed = red
+                if (green < minGreen) minGreen = green
+                if (green > maxGreen) maxGreen = green
+                if (blue < minBlue) minBlue = blue
+                if (blue > maxBlue) maxBlue = blue
             }
         }
-        return if (min > max) 0 else max - min
+        if (maxRed < minRed) return 0
+        return maxOf(maxRed - minRed, maxGreen - minGreen, maxBlue - minBlue).toInt()
     }
 
     private fun surfaceMean(mask: TextMask): Int {
@@ -741,9 +748,17 @@ class TextEraser(
         }
     }
 
-    /** Paper flat and noise-free enough that the fitted surface reproduces it exactly. */
+    /**
+     * Paper flat and noise-free enough that the fitted surface reproduces it exactly.
+     *
+     * Flat also means one tone: flattening the halo around the letters paints a ring in the box's
+     * dominant colour, which is only invisible where the paper does not travel. A bubble whose
+     * glow moves a few levels across the letters keeps its own shading instead.
+     */
     private fun isFlatPaper(mask: TextMask): Boolean =
-        mask.backgroundContrast <= FLAT_PAPER_CONTRAST && mask.surfaceError <= FLAT_PAPER_ERROR
+        mask.backgroundContrast <= FLAT_PAPER_CONTRAST &&
+            mask.surfaceError <= FLAT_PAPER_ERROR &&
+            surfaceSpread(mask) <= FLAT_PAPER_TONE_LIMIT
 
     /** True when this run painted the bubble's fitted colour rather than one flat paper colour. */
     private fun usedSurface(mode: EraseMode, mask: TextMask): Boolean =
@@ -1083,18 +1098,20 @@ class TextEraser(
         const val MODEL_MARGIN_FLOOR = 2f
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
+        /** Tone travel under which the paper counts as one colour for the halo flattening. */
+        const val FLAT_PAPER_TONE_LIMIT = 2
         const val HALO_RADIUS = 4
         /** Tone travel across a region past which one colour cannot stand in for the page. */
         const val SOLID_TONE_LIMIT = 10
         /** Blur radius the patch fill's texture is measured against, in pixels. */
         const val TEXTURE_RADIUS = 3
         /** Most a texture pass may move a pixel from the tone it was given. */
-        const val TEXTURE_LIMIT = 12
+        const val TEXTURE_LIMIT = 24
         const val HALO_TOLERANCE = 10f
         const val MIN_PAPER_SHARE = 0.4f
 
         /** Largest grain deviation copied from the paper, so a hard edge cannot become noise. */
-        const val GRAIN_LIMIT = 16
+        const val GRAIN_LIMIT = 24
 
         /** Ring grain above which the paper counts as structured and gets the patch fill. */
         const val PATCH_GRAIN_FLOOR = 1.5f
