@@ -102,6 +102,19 @@ class RegionSplitterTest {
     }
 
     @Test
+    fun `wide leading inside one bubble does not cut it`() {
+        // 28px of leading above 30px lettering is 0.93x the line height. The splitter used to cut
+        // it because its threshold (0.85) was below the grouper's, so a bubble the grouper had
+        // just put back together was sliced into one region per line.
+        val single = region(
+            line(96, 120, 404, 150, "TOI DA KHONG"),
+            line(96, 178, 404, 208, "NGHI BUOC"),
+        )
+        val split = RegionSplitter.split(page(), listOf(single))
+        assertEquals(1, split.size, "0.93x leading was cut: ${split.map { it.text }}")
+    }
+
+    @Test
     fun `lines of a single bubble stay together`() {
         val single = region(
             line(96, 120, 404, 152, "TOI DA KHONG"),

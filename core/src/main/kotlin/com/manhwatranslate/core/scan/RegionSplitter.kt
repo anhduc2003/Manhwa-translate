@@ -28,8 +28,12 @@ object RegionSplitter {
         val outlineCoverage: Float = 0.5f,
         /** Bubble paper is this light on average; lettering on dark artwork is never split. */
         val paperLuminance: Float = 150f,
-        /** A gap wider than this share of the line height starts a new bubble without a stroke. */
-        val maxGapRatio: Float = 0.85f,
+        /**
+         * A gap wider than this share of the line height starts a new bubble without a stroke.
+         * It has to stay at or above the grouper's own ratio: a lower one cut at the very gap the
+         * grouper had just accepted, so one bubble went back to one region per line.
+         */
+        val maxGapRatio: Float = 1.2f,
         /** Gaps narrower than this many pixels never split, whatever the line height. */
         val minGapPx: Int = 10,
         /** Trimmed from both lines so their own glyphs never read as an outline. */

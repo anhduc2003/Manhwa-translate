@@ -32,8 +32,13 @@ object RegionGrouper {
     private const val WALL_RUN_SHARE = 0.4f
 
     data class Options(
-        /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
-        val maxGapRatio: Float = 0.9f,
+        /**
+         * Largest vertical gap between two blocks of the same bubble, as a share of their line
+         * height. Manhwa bubbles are set with a leading of about one line height, and a 0.9 share
+         * cut every bubble whose leading was a little looser into one block per line, so each line
+         * was translated as a sentence of its own.
+         */
+        val maxGapRatio: Float = 1.2f,
         /** Share of the narrower block's width that must overlap horizontally. */
         val minHorizontalOverlap: Float = 0.35f,
         /** Two blocks never join when the result would be taller than this many of their heights. */
@@ -102,7 +107,14 @@ object RegionGrouper {
         }
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
-        val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
+        // The height the lines were drawn at, not their box's. A reading twenty degrees off level
+        // comes back as the axis-aligned corner of the line, nearly twice as tall as the lettering:
+        // the gap below a shout bubble then measured 1.17 of that box and a caption four line
+        // heights further down was joined to it and translated as its second sentence. The two
+        // chain guards below keep the box: they bound how far a run of lines may grow, not how far
+        // apart two lines may sit.
+        val lineHeight = maxOf(uprightLineHeight(upper), uprightLineHeight(lower)).coerceAtLeast(1)
+        val boxHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
         // A display-size sound effect printed over the art is not another line of the bubble it
         // happens to sit under. OCR gives it a box several times the dialogue's height; joining
         // them hands the mask builder one region whose paper is the artwork, so neither line can
@@ -113,8 +125,8 @@ object RegionGrouper {
         if (maxOf(upperLine, lowerLine) > shorter * 2f) return false
         val gap = lower.box.top - upper.box.bottom
         if (gap > lineHeight * options.maxGapRatio) return false
-        if (lower.box.top < upper.box.bottom - lineHeight) return false
-        if (mergedHeight(upper.box, lower.box) > lineHeight * options.maxHeightRatio) return false
+        if (lower.box.top < upper.box.bottom - boxHeight) return false
+        if (mergedHeight(upper.box, lower.box) > boxHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
@@ -259,6 +271,22 @@ object RegionGrouper {
     private fun medianLineHeight(region: TextRegion): Int {
         val heights = region.lines.map { it.box.height.coerceAtLeast(1) }.sorted()
         return if (heights.isEmpty()) region.box.height.coerceAtLeast(1) else heights[heights.size / 2]
+    }
+
+    private fun medianLineWidth(region: TextRegion): Int {
+        val widths = region.lines.map { it.box.width.coerceAtLeast(1) }.sorted()
+        return if (widths.isEmpty()) region.box.width.coerceAtLeast(1) else widths[widths.size / 2]
+    }
+
+    /** Line height with the inflation of a turned box undone. */
+    private fun uprightLineHeight(region: TextRegion): Int {
+        val height = medianLineHeight(region)
+        if (region.rotationDegrees == 0f) return height
+        val (_, upright) = OcrGeometry.uprightSize(
+            RectI(0, 0, medianLineWidth(region), height),
+            region.rotationDegrees,
+        )
+        return upright
     }
 
     private fun mergedHeight(first: RectI, second: RectI): Int =
