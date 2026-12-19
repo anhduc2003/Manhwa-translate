@@ -13,6 +13,7 @@ import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.RotationFit
 import com.manhwatranslate.core.render.TextDrawPlanner
 import com.manhwatranslate.core.render.TextPalette
 
@@ -86,7 +87,9 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         paint.textAlign = Paint.Align.LEFT
 
         val maxLineWidth = layout.lines.maxOfOrNull { paint.measureText(it) } ?: 0f
-        val fitScale = TextDrawPlanner.fitScale(item, maxLineWidth)
+        // Two squeezes compose: the planner pulls back a block the layout could not fit, and
+        // RotationFit pulls back one whose turned corners would leave the bubble it was fitted to.
+        val fitScale = TextDrawPlanner.fitScale(item, maxLineWidth) * RotationFit.scale(item, maxLineWidth)
         if (fitScale < 0.999f) {
             canvas.save()
             canvas.scale(

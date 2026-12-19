@@ -7,6 +7,7 @@ import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
+import com.manhwatranslate.core.render.RotationFit
 import com.manhwatranslate.core.render.ShadowPlan
 import com.manhwatranslate.core.render.TextDrawPlanner
 import com.manhwatranslate.core.render.TextPalette
@@ -101,10 +102,11 @@ class Java2DCompositor(private val measurer: AwtTextMeasurer) : PageCompositor {
             item.lettering,
             item.sourceTextSizePx,
         )
-        // The same squeeze the phone applies: a block the layout could not fit is pulled back
-        // instead of spilling onto the artwork beside its bubble.
+        // Two squeezes compose, exactly as on the phone: the planner pulls back a block the
+        // layout could not fit, and RotationFit pulls back one whose turned corners would leave
+        // the bubble it was fitted to.
         val widestLine = layout.lines.maxOfOrNull { measurer.measureWidth(it, layout.textSizePx, layout.font) } ?: 0f
-        val fitScale = TextDrawPlanner.fitScale(item, widestLine)
+        val fitScale = TextDrawPlanner.fitScale(item, widestLine) * RotationFit.scale(item, widestLine)
         val squeezed = fitScale < 0.999f
         val beforeSqueeze = if (squeezed) {
             // Scaled about the box's own centre, exactly as the canvas does it.

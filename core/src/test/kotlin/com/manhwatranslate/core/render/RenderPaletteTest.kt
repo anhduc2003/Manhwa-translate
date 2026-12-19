@@ -308,6 +308,54 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `a source ring that separates the ink from the art survives near the paper`() {
+        // lettering-over-art #3: gold letters with a brown 7px ring on grey artwork. The ring is
+        // the only thing separating the gold from the page, but it is close to the paper in
+        // luminance — the palette used to call it invisible and letter the block bare.
+        val gold = 0xFFF7CC47.toInt()
+        val brown = 0xFF554119.toInt()
+        val grey = 0xFF525153.toInt()
+        val palette = RenderPalette.forBlock(
+            page(grey),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = gold, outline = brown, outlineWidthPx = 7f),
+        )
+
+        assertEquals(gold, palette.text)
+        assertEquals(brown, palette.stroke, "the ring still writes a warm line between the ink and the grey")
+        assertEquals(1f, palette.strokeScale, 0.001f)
+    }
+
+    @Test
+    fun `a cream tone the artist lettered a dark panel with is kept`() {
+        // styled-title #4/#5: cream lettering on a dark panel is the artist's colour, not the
+        // page's ordinary ink. Re-lettering it in this app's off-white lost the warmth.
+        val cream = 0xFFE2DCCC.toInt()
+        val dark = 0xFF23222A.toInt()
+        val palette = RenderPalette.forBlock(
+            page(dark),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = cream),
+        )
+
+        assertEquals(cream, palette.text)
+
+        // A plain light grey is still the page's ink and still comes out in the standard tone.
+        val grey = RenderPalette.forBlock(
+            page(dark),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = 0xFFEDEDED.toInt()),
+        )
+        assertEquals(0xFFF6F6F6.toInt(), grey.text)
+    }
+
+    @Test
     fun `as picked, black text is never ringed in black`() {
         // Automatic contrast off, with the black-on-black pair the app used to hand the palette.
         val fixed = RenderStyle(
