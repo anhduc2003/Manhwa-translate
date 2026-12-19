@@ -238,7 +238,7 @@ class TextEraser(
             structure > PATCH_GRAIN_FLOOR &&
                 mask.markedCount() <= PATCH_MAX_PIXELS &&
                 patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
-            solidCovers(mask) && tone <= SOLID_TONE_LIMIT && structure <= PATCH_GRAIN_FLOOR -> EraseMode.SOLID
+            solidCovers(mask) && tone <= SOLID_TONE_LIMIT -> EraseMode.SOLID
             else -> EraseMode.DIFFUSION
         }
         if (System.getProperty("erase.debug") != null) {
