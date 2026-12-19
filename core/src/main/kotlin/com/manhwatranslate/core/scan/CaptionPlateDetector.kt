@@ -77,10 +77,29 @@ object CaptionPlateDetector {
         }
 
         if (rect.width <= base.width && rect.height <= base.height) return null
+        // A plate that runs to the page edge while its lettering keeps a margin is the page, not a
+        // plate. On a flat background (an inverted panel, a webtoon caption printed straight on the
+        // art) every row is the same colour, so the growth has nothing to stop at and only the page
+        // does: the measured "plate" is the page width, and the erase that follows it covers art
+        // the lettering never touched.
+        if (runsToPageEdge(image, rect, base)) return null
         if (rect.area > (base.area * MAX_AREA_GROWTH).toLong()) return null
         val fill = fillShare(image, rect, base, paper)
         if (fill < 0.55f) return null
         return CaptionPlate(rect, paper, fill)
+    }
+
+    /**
+     * True when [plate] touches a page edge that the lettering itself keeps away from. A caption
+     * strip that really is full-bleed keeps its text near the edge, so it is not rejected.
+     */
+    private fun runsToPageEdge(image: ArgbImage, plate: RectI, text: RectI): Boolean {
+        val margin = maxOf(8, minOf(image.width, image.height) / 80)
+        val left = plate.left <= 0 && text.left >= margin
+        val top = plate.top <= 0 && text.top >= margin
+        val right = plate.right >= image.width && image.width - text.right >= margin
+        val bottom = plate.bottom >= image.height && image.height - text.bottom >= margin
+        return left || top || right || bottom
     }
 
     private fun ringColour(image: ArgbImage, box: RectI): Int? {
