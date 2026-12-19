@@ -184,6 +184,56 @@ class FontEstimatorTest {
     }
 
     @Test
+    fun `a line with nothing below the baseline is sized from its ascender`() {
+        // Uppercase lettering sits on the baseline, so its line box is the ascender alone — about
+        // four fifths of the size, not the nine tenths a line with a descender spans. Reading it
+        // with the descender share set it a tenth under the original: a 28px line whose box is
+        // 20px was drawn at 22px.
+        val region = TextRegion(
+            id = 0,
+            box = RectI(94, 51, 306, 71),
+            lines = listOf(TextLine(RectI(94, 51, 306, 71), "THE SEAL BROKE")),
+            text = "THE SEAL BROKE",
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.3f, strokeWidthPx = 3f, slant = 0f, inkCount = 200),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 23f..26f,
+            "a 20px ascender box is a ${result.estimatedTextSizePx}px face",
+        )
+    }
+
+    @Test
+    fun `a line that hangs below the baseline keeps the descender share`() {
+        val region = TextRegion(
+            id = 0,
+            box = RectI(94, 51, 306, 71),
+            lines = listOf(TextLine(RectI(94, 51, 306, 71), "broke open.")),
+            text = "broke open.",
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.3f, strokeWidthPx = 3f, slant = 0f, inkCount = 200),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 21f..24f,
+            "a 20px line box with a descender is a ${result.estimatedTextSizePx}px face",
+        )
+    }
+
+    @Test
     fun `a single line is sized by its own line box, not by the region box`() {
         // A 28px line of lettering inside a region box the scan stage grew to 75px tall: the box
         // alone reads the lettering as 58px and every translation on the page came out at 52px,

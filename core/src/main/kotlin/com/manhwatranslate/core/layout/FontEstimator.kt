@@ -35,13 +35,34 @@ object FontEstimator {
     private const val MAX_PITCH_GROWTH = 1.5f
 
     /**
-     * Lettering size as a share of the ink its own line box holds. A line box is the glyphs' ink,
-     * not the size they were set at: the letters of a 34px face ink about 30px, so a face is a
-     * little larger than its ink. The region box is a different measurement the scan stage grows
-     * over the bubble, and reading it as lettering set blocks at twice their size — on the demo
-     * page a two-line block with a 249px box was drawn at 47px where the letters are 30px.
+     * Lettering size as a share of the ink its own line box holds, for a line with a descender.
+     *
+     * A line box is the glyphs' ink, not the size they were set at: a line that hangs below the
+     * baseline spans its ascender and its descender, about nine tenths of the size. Measured over
+     * this app's own corpus with the page's real OCR, this share is what a reader sees on the page.
+     *
+     * The region box is a different measurement the scan stage grows over the bubble, and reading
+     * it as lettering set blocks at twice their size: on the demo page a two-line block with a
+     * 249px box was drawn at 47px where the letters are 30px.
      */
     private const val SIZE_PER_INK = 1.12f
+
+    /**
+     * The same share for a line that sits on the baseline.
+     *
+     * With nothing hanging below, a line box is the ascender alone: over the corpus, lettering
+     * without a descender measured 1.26 of its own box where lettering with one measured 1.12, and
+     * reading the former with the share above set it a tenth under the original. This share sits
+     * under that measurement on purpose, because a thick face or an outline thickens the box too
+     * and nothing in the box says which of them it was.
+     */
+    private const val SIZE_PER_INK_FLAT = 1.22f
+
+    /**
+     * Letters that hang below the baseline, which is what makes a line box taller than its
+     * ascender. The Vietnamese vowels with a dot below do too, as does a comma or a bracket.
+     */
+    private const val DESCENDERS = "gjpqy,;()[]{}|ạẹịọụỳỵỷỹ"
 
     /**
      * Slant, in pixels of horizontal shift per row, above which the original counts as italic.
@@ -98,6 +119,13 @@ object FontEstimator {
         // box around it is disbelieved: a line box cannot be taller than the glyphs it was drawn
         // around, while the region box can be taller than the whole bubble.
         val lineInk = if (uprightBlock) boxPitch else medianLineHeight(region)
+        // A glyph fills its em square, so a CJK line box is the size itself and the ascender share
+        // below does not describe it.
+        val inkShare = if (cjk || region.text.any { it.lowercaseChar() in DESCENDERS }) {
+            SIZE_PER_INK
+        } else {
+            SIZE_PER_INK_FLAT
+        }
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD
@@ -109,8 +137,8 @@ object FontEstimator {
         val family = preferredFamily ?: FontFamilyKind.SANS
         val size = when {
             vertical -> medianWidth * COLUMN_SIZE_FACTOR
-            linePitch > 0f -> minOf(lineHeight * SIZE_PER_PITCH, lineInk * SIZE_PER_INK)
-            lineInk > 0f -> lineInk * SIZE_PER_INK
+            linePitch > 0f -> minOf(lineHeight * SIZE_PER_PITCH, lineInk * inkShare)
+            lineInk > 0f -> lineInk * inkShare
             else -> lineHeight * SIZE_PER_PITCH
         }.coerceIn(minSizePx, maxSizePx)
         return Result(
