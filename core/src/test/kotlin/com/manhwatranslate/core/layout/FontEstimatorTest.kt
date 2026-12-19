@@ -234,6 +234,63 @@ class FontEstimatorTest {
     }
 
     @Test
+    fun `a line of capitals inside a ring is sized from its letters, not from the ring`() {
+        // The pipeline takes the ring back off a line that hangs below the baseline, because such a
+        // line fills its em box; a line of capitals keeps its ring in the box it hands over. A 22px
+        // line in a 4.8px brown ring measured 23px of box and was set at 28px — 28% larger than
+        // the lettering it replaced.
+        val region = TextRegion(
+            id = 0,
+            box = RectI(648, 1457, 811, 1480),
+            lines = listOf(TextLine(RectI(648, 1457, 811, 1480), "Hold on to me.")),
+            text = "Hold on to me.",
+            lettering = LetteringStyle(
+                outline = 0xFF5A4E44.toInt(),
+                outlineWidthPx = 4.8f,
+                fillInsideRing = true,
+            ),
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.4f, strokeWidthPx = 4f, slant = 0f, inkCount = 300),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 21f..24f,
+            "a 23px box around a 4.8px ring is a 22px face, not ${result.estimatedTextSizePx}px",
+        )
+    }
+
+    @Test
+    fun `a line that hangs below the baseline is not cut a second time for its ring`() {
+        // The pipeline hands this one over with the ring already off the box.
+        val region = TextRegion(
+            id = 0,
+            box = RectI(94, 51, 306, 74),
+            lines = listOf(TextLine(RectI(94, 51, 306, 74), "broke open.")),
+            text = "broke open.",
+            lettering = LetteringStyle(outline = 0xFF5A4E44.toInt(), outlineWidthPx = 4.8f),
+        )
+
+        val result = FontEstimator.estimate(
+            region = region,
+            metrics = InkMetrics(coverage = 0.3f, strokeWidthPx = 3f, slant = 0f, inkCount = 200),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+
+        assertTrue(
+            result.estimatedTextSizePx in 24f..27f,
+            "a 23px box with a descender is a 26px face, not ${result.estimatedTextSizePx}px",
+        )
+    }
+
+    @Test
     fun `a single line is sized by its own line box, not by the region box`() {
         // A 28px line of lettering inside a region box the scan stage grew to 75px tall: the box
         // alone reads the lettering as 58px and every translation on the page came out at 52px,
