@@ -81,6 +81,21 @@ private const val PATTERN_FILL_LIMIT = 0.55f
 /** Colour distance within which a pixel is the colour being counted. */
 private const val COLOR_MATCH_DISTANCE = 36f
 
+/** How close a pixel has to be to the rim colour to count as part of it. */
+private const val INK_CORE_MATCH = 26f
+
+/** Fewest rim pixels that can carry a core, so a stray blend cannot move the ink. */
+private const val INK_CORE_MIN_PIXELS = 8
+
+/** Rim-to-paper distance below which the cluster is not a stroke at all. */
+private const val INK_CORE_MIN_RIM = 40f
+
+/** How far past the rim a pixel has to sit on the paper-ink line to be the core of the same ink. */
+private const val INK_CORE_DEEPER = 1.05f
+
+/** Off-axis distance a core pixel may sit and still be the same ink. */
+private const val INK_CORE_AXIS = 18f
+
 /** Share of the box a colour has to own before it can be the ground the line is set on. */
 private const val GROUND_SHARE = 0.10f
 
@@ -1655,7 +1670,12 @@ class TextMaskBuilder(
         val bestKey = dominantInkKey(counts, pixels, roi, width, height, lines, lineHeight)
             ?: return InkEstimate(Colors.opaque(0, 0, 0), 0)
         val primaryCount = counts[bestKey] ?: 0
-        val primary = meanColorForKey(pixels, roi, bestKey) ?: Colors.opaque(0, 0, 0)
+        val rim = meanColorForKey(pixels, roi, bestKey) ?: Colors.opaque(0, 0, 0)
+        // A stroke two pixels wide carries no pure pixel: every pixel on it is a blend of the ink and
+        // the paper, the blends outnumber the core, and the cluster's mean is the colour of the
+        // lettering's own anti-aliased rim. Where the chosen cluster is that thin and a deeper colour
+        // of the same ink sits inside it, the core is the ink.
+        val primary = inkCore(pixels, roi, width, height, paper, rim) ?: rim
         // Look for a secondary ink cluster (e.g., black outline around white letters).
         val secCounts = HashMap<Int, Int>()
         for (index in pixels.indices) {
@@ -1698,6 +1718,93 @@ class TextMaskBuilder(
             return InkEstimate(primary, secColor)
         }
         return InkEstimate(primary, 0)
+    }
+
+    /**
+     * The colour a thin cluster was blended from, when the cluster is only the anti-aliased rim.
+     *
+     * A stroke two pixels wide carries no pure pixel: the rasteriser writes it as a dark core plus
+     * two lighter rims, and the rims hold more pixels than the core. The cluster that wins the count
+     * is then the rim, and the lettering is measured — and the fill painted — in a mid grey that is
+     * on the page nowhere. The rim of a real stroke surrounds a deeper colour of the same ink; the
+     * rim of a hatch, a shadow or a painted edge does not.
+     */
+    private fun inkCore(
+        pixels: IntArray,
+        roi: ByteArray,
+        width: Int,
+        height: Int,
+        paper: Int,
+        rim: Int,
+    ): Int? {
+        val rimDistance = Colors.distance(rim, paper)
+        if (rimDistance < INK_CORE_MIN_RIM) return null
+        val onRim = BooleanArray(width * height)
+        var rimCount = 0
+        for (index in pixels.indices) {
+            if (roi[index].toInt() == 0) continue
+            if (Colors.distance(pixels[index], rim) > INK_CORE_MATCH) continue
+            onRim[index] = true
+            rimCount++
+        }
+        if (rimCount < INK_CORE_MIN_PIXELS) return null
+        // Thin: a stroke two pixels wide has no pixel whose four neighbours are all on it.
+        var solid = 0
+        for (index in pixels.indices) {
+            if (!onRim[index]) continue
+            val x = index % width
+            val y = index / width
+            if (x == 0 || y == 0 || x == width - 1 || y == height - 1) continue
+            if (onRim[index - 1] && onRim[index + 1] && onRim[index - width] && onRim[index + width]) solid++
+        }
+        if (solid * 8 > rimCount) return null
+        var red = 0L
+        var green = 0L
+        var blue = 0L
+        var count = 0
+        for (index in pixels.indices) {
+            if (!onRim[index]) continue
+            val x = index % width
+            val y = index / width
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny < 0 || ny >= height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx < 0 || nx >= width) continue
+                    val neighbour = ny * width + nx
+                    if (onRim[neighbour]) continue
+                    if (roi[neighbour].toInt() == 0) continue
+                    val pixel = pixels[neighbour]
+                    if (!isDeeperOnAxis(pixel, paper, rim)) continue
+                    red += Colors.red(pixel)
+                    green += Colors.green(pixel)
+                    blue += Colors.blue(pixel)
+                    count++
+                }
+            }
+        }
+        if (count < INK_CORE_MIN_PIXELS) return null
+        return Colors.opaque((red / count).toInt(), (green / count).toInt(), (blue / count).toInt())
+    }
+
+    /** Whether [pixel] lies past [rim] on the line from [paper] through [rim]: the same ink, deeper. */
+    private fun isDeeperOnAxis(pixel: Int, paper: Int, rim: Int): Boolean {
+        val dr = (Colors.red(rim) - Colors.red(paper)).toFloat()
+        val dg = (Colors.green(rim) - Colors.green(paper)).toFloat()
+        val db = (Colors.blue(rim) - Colors.blue(paper)).toFloat()
+        val length = dr * dr + dg * dg + db * db
+        if (length < 1f) return false
+        val pr = (Colors.red(pixel) - Colors.red(paper)).toFloat()
+        val pg = (Colors.green(pixel) - Colors.green(paper)).toFloat()
+        val pb = (Colors.blue(pixel) - Colors.blue(paper)).toFloat()
+        val along = (pr * dr + pg * dg + pb * db) / length
+        if (along <= INK_CORE_DEEPER) return false
+        val er = pr - dr * along
+        val eg = pg - dg * along
+        val eb = pb - db * along
+        return er * er + eg * eg + eb * eb <= INK_CORE_AXIS * INK_CORE_AXIS
     }
 
     /**
