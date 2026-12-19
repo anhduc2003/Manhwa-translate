@@ -39,6 +39,27 @@ class BubbleInteriorTest {
     private val longText = "Cánh cổng này đã đóng suốt trăm năm rồi, chưa một ai quay về còn sống cả."
 
     @Test
+    fun `an interior is handed back at the lettering's own scale`() {
+        // A one-line caption in a bubble many times its size. Handing the whole bubble back is the
+        // shape a missed wall also describes, so the caller refuses it and the block is set in its
+        // own line box: 12px lettering in a bubble that holds 24px.
+        val image = brokenBubble()
+        val base = RectI(150, 119, 210, 141)
+        val container = BubbleAnalyzerHelper.interior(image, base)
+
+        assertTrue(container.foundOutline, "the bubble walls should be found")
+        assertTrue(
+            container.bounds.height <= base.height * 4 + 1,
+            "a ${base.height}px line was handed a ${container.bounds.height}px interior",
+        )
+        assertTrue(
+            container.bounds.height > base.height * 2,
+            "the interior shrank to ${container.bounds}, no room for the translation",
+        )
+        assertTrue(container.coverageOf(base) > 0.99f, "the lettering is not inside ${container.bounds}")
+    }
+
+    @Test
     fun `a broken outline still gives the translation the whole interior`() {
         val image = brokenBubble()
         val base = RectI(150, 116, 210, 144)
