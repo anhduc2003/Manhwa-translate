@@ -1261,7 +1261,13 @@ class TranslationPipeline(
             val mapped = ArrayList<TextRegion>(found.size + 4)
             mapped += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
             val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
-            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted && options.rotationAngles.isNotEmpty()) {
+            // A tile with two upright bubbles and one tilted caption already has its level boxes,
+            // so counting them is not enough to know the tile is level: a slanted line reads as a
+            // tall rectangle with its text in it, and the turned pass is what measures its angle.
+            val slanted = found.any { looksSlanted(turned, it) }
+            if ((found.size < TILTED_PASS_MIN_LEVEL_BOXES || slanted) && mayBeSlanted &&
+                options.rotationAngles.isNotEmpty()
+            ) {
                 mapped += readTilted(tile, options, pageOffsetY)
             }
             // Japanese manga is set in columns that some ML Kit builds only read after the page is
@@ -1315,6 +1321,100 @@ class TranslationPipeline(
         }
         val raw = perTileResults.flatten()
         return dedupe(raw)
+    }
+
+    /**
+     * Whether a level reading is in fact a turned line: its box is tall for a line of text, and the
+     * ink inside it starts further right (or left) the further down the box it is read.
+     *
+     * A recogniser that expects a straight baseline still finds a slanted line, because a detector
+     * that runs a mask over the strokes does not care about the angle. What comes back is the
+     * axis-aligned corner of it — 2 to 3 times the glyph height — with the text read and
+     * `rotationDegrees = 0`. Without this test the tilted pass was skipped on every tile that had
+     * already read two boxes, so a page of tilted bubbles was never measured for its angle and the
+     * translation was drawn level over a slanted bubble (inventory DET-06).
+     *
+     * Only a single-line region is judged: a centre-aligned block of several lines also starts its
+     * rows at different x, and that is the layout's business, not a slant.
+     */
+    private fun looksSlanted(tile: ImageTile, region: TextRegion): Boolean {
+        if (region.lines.size > 1) return false
+        val box = region.box
+        if (box.width <= 0 || box.height <= 0) return false
+        if (box.height < box.width * SLANTED_BOX_SHAPE) return false
+        val local = box.translated(-tile.rect.left, -tile.rect.top)
+            .clamped(tile.image.width, tile.image.height) ?: return false
+        if (local.width < 24 || local.height < 16) return false
+        val slope = kotlin.math.abs(inkSlant(tile.image, local))
+        // A column of vertical text has its axis near 90 degrees: that is the vertical reader's
+        // business, not a slant, and its tangent runs away from the range a slant can take.
+        return slope >= SLANTED_LINE_SLOPE && slope <= SLANTED_LINE_MAX
+    }
+
+    /**
+     * The direction the ink spreads: the tangent of its principal axis, or 0 when the box reads as
+     * level.
+     *
+     * Reading the ink row by row was the first attempt and it measured the shape's corners rather
+     * than its angle: the first rows of a turned band clip one corner of it, so their middles sweep
+     * sideways far faster than the band itself. The axis of the whole ink cloud is the band, however
+     * thick the strokes and however the corners fall. The paper is the box's own median luminance,
+     * so the reading works on a white bubble and on a dark panel alike.
+     */
+    private fun inkSlant(image: ArgbImage, box: RectI): Float {
+        val luminances = ArrayList<Float>(box.width * box.height / 4 + 1)
+        var y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                luminances += Colors.luminance(image.get(x, y))
+                x += 2
+            }
+            y += 2
+        }
+        if (luminances.isEmpty()) return 0f
+        luminances.sort()
+        val paper = luminances[luminances.size / 2]
+        var count = 0L
+        var sumX = 0.0
+        var sumY = 0.0
+        y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
+                    count++
+                    sumX += x
+                    sumY += y
+                }
+                x++
+            }
+            y++
+        }
+        if (count < 24) return 0f
+        val meanX = sumX / count
+        val meanY = sumY / count
+        var sxx = 0.0
+        var syy = 0.0
+        var sxy = 0.0
+        y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
+                    val dx = x - meanX
+                    val dy = y - meanY
+                    sxx += dx * dx
+                    syy += dy * dy
+                    sxy += dx * dy
+                }
+                x++
+            }
+            y++
+        }
+        if (sxx <= 0.0 && syy <= 0.0) return 0f
+        val angle = 0.5 * kotlin.math.atan2(2.0 * sxy, sxx - syy)
+        return kotlin.math.tan(angle).toFloat()
     }
 
     /**
@@ -1398,7 +1498,16 @@ class TranslationPipeline(
                     region.letterCount >= maxOf(6, other.letterCount * 4)
                 val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
                     region.letterCount > other.letterCount
-                if (replaceLevelFragment || fullerSameOrientation) {
+                // The level pass read the same line as a tall rectangle. The turned pass carries
+                // its angle and the lettering's upright size, which is what the layout and the
+                // compositor need, so it wins even when both read the same number of letters.
+                // One line only: the turned pass also merges a pile of upright lines into one
+                // block of several, and that block is not a better reading of any single one.
+                val replacesLevelRead = isTilted && other.rotationDegrees == 0f &&
+                    region.lines.size <= 1 &&
+                    other.box.height >= other.box.width * SLANTED_BOX_SHAPE &&
+                    region.letterCount >= other.letterCount
+                if (replaceLevelFragment || fullerSameOrientation || replacesLevelRead) {
                     kept[index] = region
                 }
                 break
@@ -1698,8 +1807,21 @@ class TranslationPipeline(
          * A level pass that already finds this many boxes in a tile means the tile holds upright
          * lettering; the two tilted OCR passes would only repeat it, so they are skipped. A tile
          * below this count might hold a slanted line the level pass cannot see and still gets them.
+         * A tile above it is still read again when one of its boxes looks slanted.
          */
         const val TILTED_PASS_MIN_LEVEL_BOXES = 2
+
+        /** A single line of text is rarely this tall relative to its width; a turned one always is. */
+        private const val SLANTED_BOX_SHAPE = 0.28f
+
+        /** Ink that moves this far sideways per row of text is a turned line, not a wobbly one. */
+        private const val SLANTED_LINE_SLOPE = 0.12f
+
+        /** Steepest slope still read as a slant; past it the ink is a column, not a tilted line. */
+        private const val SLANTED_LINE_MAX = 1.8f
+
+        /** Luminance distance from the box's own paper at which a pixel is lettering. */
+        private const val INK_FROM_PAPER = 48f
 
         /**
          * A tile with only a few letters can be a sound effect written in another alphabet, so the
