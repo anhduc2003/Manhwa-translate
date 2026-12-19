@@ -383,6 +383,39 @@ class LetteringStylerTest {
     }
 
     @Test
+    fun `a thin stroke is its own colour, not the average of it and its edge`() {
+        // A two-pixel stroke of #51565F, as small-thin writes, carries three soft rings of +20 per
+        // channel on each side. They sit inside DISTINCT_INK of the ink, so the cluster is the ink
+        // plus its edges and the mean of it reads #60656E — 26 levels light, which is what every
+        // Vietnamese line in that page was written in.
+        val ink = Colors.opaque(81, 86, 95)
+        val edge = Colors.opaque(101, 106, 115)
+        val image = blank()
+        for (index in 0 until 6) {
+            val left = 40 + index * 30
+            for (y in 60 until 100) {
+                for (step in 0 until 3) {
+                    image.set(left - 1 - step, y, edge)
+                    image.set(left + 2 + step, y, edge)
+                }
+                for (x in left until left + 2) image.set(x, y, ink)
+            }
+            for (x in left - 3..left + 4) {
+                for (step in 0 until 3) {
+                    image.set(x, 59 - step, edge)
+                    image.set(x, 100 + step, edge)
+                }
+            }
+        }
+
+        val style = LetteringStyler.measure(image, maskOf(image))
+        val drift = Colors.distance(style.ink, ink)
+
+        assertTrue(drift <= 4f, "the stroke was read as ${Integer.toHexString(style.ink)}, $drift off")
+        assertEquals(0, style.outline, "the edge of the stroke was read as a ring")
+    }
+
+    @Test
     fun `the soft edge of thin lettering is not an outline`() {
         // Two-pixel strokes have no pixel of pure ink: the anti-aliased edge is a darker skin
         // around a light core, it wraps the core on every side, and it was lettered as a ring two
@@ -404,6 +437,38 @@ class LetteringStylerTest {
             style.ink,
             "the core of the letters should still be the ink",
         )
+    }
+
+    @Test
+    fun `lettering inside its own ring is the colour the ring encloses`() {
+        // Cream lettering in a brown ring, on a bubble within a few levels of the cream: the eraser
+        // never masks the fill, so the only ink measured is the ring, and the block was lettered
+        // brown on brown with no outline. manhwa-pale's "Hold on to me." read #5E5249 and no ring
+        // where the page has cream letters in a 4px brown ring.
+        val bubble = Colors.opaque(247, 233, 220)
+        val cream = Colors.opaque(240, 230, 216)
+        val brown = Colors.opaque(90, 78, 68)
+
+        val style = ringedStyle(bubble, cream, brown, glyphWidth = 8, glyphHeight = 34, gap = 6, ringWidth = 6)
+
+        assertEquals(cream, style.ink, "the ring was read as the ink")
+        assertEquals(brown, style.outline, "the ring was lost")
+        assertTrue(style.outlineWidthPx >= 3f, "the ring is ${style.outlineWidthPx}px thick")
+    }
+
+    @Test
+    fun `a lighter shade of solid lettering is not taken for a fill inside a ring`() {
+        // Red lettering on a light panel: its anti-aliased edge is a lighter red, which closes
+        // around the letters the way a ring closes around a fill. It is the same ink at a lower
+        // coverage, not another colour, and reading it as a fill turned #8A3131 into #9F5B5C.
+        val panel = Colors.opaque(246, 248, 251)
+        val red = Colors.opaque(138, 49, 49)
+        val edge = Colors.opaque(159, 91, 92)
+
+        val style = ringedStyle(panel, edge, red, glyphWidth = 6, glyphHeight = 20, gap = 8, ringWidth = 2)
+
+        assertEquals(edge, style.ink, "the letters' own shade should stay the ink")
+        assertEquals(0, style.outline, "a lighter shade of the letters was read as a ring")
     }
 
     @Test

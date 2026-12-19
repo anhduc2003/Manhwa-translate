@@ -115,17 +115,25 @@ object FontEstimator {
             boxPitch <= 0f -> 0f
             else -> boxPitch
         }
+        // A glyph fills its em square, so a CJK line box is the size itself and the ascender share
+        // below does not describe it. A line that hangs below the baseline fills its em box too,
+        // and for those the pipeline has already taken the ring back off the box it handed over.
+        val hangs = cjk || region.text.any { it.lowercaseChar() in DESCENDERS }
+        val inkShare = if (hangs) SIZE_PER_INK else SIZE_PER_INK_FLAT
         // The ink the block's own line boxes hold, which is what is left of the lettering once the
         // box around it is disbelieved: a line box cannot be taller than the glyphs it was drawn
-        // around, while the region box can be taller than the whole bubble.
-        val lineInk = if (uprightBlock) boxPitch else medianLineHeight(region)
-        // A glyph fills its em square, so a CJK line box is the size itself and the ascender share
-        // below does not describe it.
-        val inkShare = if (cjk || region.text.any { it.lowercaseChar() in DESCENDERS }) {
-            SIZE_PER_INK
+        // around, while the region box can be taller than the whole bubble. A line of capitals is
+        // the cap height alone, so the box the page drew its ring in still holds that ring, which
+        // is not lettering: measured as ink it read a 22px line as 28px.
+        val ring = if (hangs) {
+            0f
         } else {
-            SIZE_PER_INK_FLAT
+            region.lettering
+                ?.takeIf { it.outline != 0 && it.fillInsideRing }
+                ?.outlineWidthPx ?: 0f
         }
+        val lineBox = if (uprightBlock) boxPitch else medianLineHeight(region)
+        val lineInk = if (lineBox > 0f) (lineBox - ring).coerceAtLeast(lineBox * 0.5f) else 0f
         val ratio = if (lineHeight <= 0f) 0f else metrics.strokeWidthPx / lineHeight
         val weight = when {
             ratio <= 0f -> FontWeightLevel.BOLD
