@@ -46,7 +46,22 @@ data class TextPalette(
      * measured shadow: either the source had none or its style was not kept here.
      */
     val shadowStyle: ShadowStyle? = null,
-)
+) {
+    companion object {
+        /** Least contrast a small block's ink must reach on its own paper. */
+        const val SMALL_TEXT_CONTRAST = 4.5f
+
+        /** Least contrast a large block's ink must reach: 18 pt and up reads at a lower ratio. */
+        const val LARGE_TEXT_CONTRAST = 3.0f
+
+        /** The drawn size from which the large-lettering floor applies, 18 pt at 96 dpi. */
+        const val LARGE_TEXT_PX = 24f
+
+        /** The contrast an ink drawn at [textSizePx] has to reach on its own paper. */
+        fun contrastFloorAt(textSizePx: Float): Float =
+            if (textSizePx >= LARGE_TEXT_PX) LARGE_TEXT_CONTRAST else SMALL_TEXT_CONTRAST
+    }
+}
 
 /**
  * Picks the ink, outline and shadow colours for a translation.
@@ -104,17 +119,6 @@ object RenderPalette {
 
     /** Least luminance ratio between a shadow and its ink before the shadow is not the ink again. */
     private const val SHADOW_TO_INK_RATIO = 1.35f
-
-    /**
-     * Contrast every drawn block reaches against its own paper: WCAG AA, 4.5 for ordinary
-     * lettering and 3.0 for large. The ink is the artist's; where the paper cannot carry it, it is
-     * moved along its own lightness only as far as this floor demands.
-     */
-    private const val INK_CONTRAST_NORMAL = 4.5f
-    private const val INK_CONTRAST_LARGE = 3.0f
-
-    /** 18 pt at 96 dpi: the size from which the lower, large-lettering floor applies. */
-    private const val LARGE_LETTERING_PX = 24f
 
     /** Least contrast a ring has to reach against its own ink before it is that ink drawn twice. */
     private const val OUTLINE_TO_INK_RATIO = 2f
@@ -225,7 +229,7 @@ object RenderPalette {
     fun forLine(block: TextPalette, style: RenderStyle, originalTextColorArgb: Int): TextPalette {
         if (block.gradient != null || !style.autoContrast || originalTextColorArgb == 0) return block
         val paper = block.backgroundArgb
-        val floor = if (block.contrastFloor > 0f) block.contrastFloor else INK_CONTRAST_NORMAL
+        val floor = if (block.contrastFloor > 0f) block.contrastFloor else TextPalette.SMALL_TEXT_CONTRAST
         val ink = legibleInk(originalTextColorArgb, paper, floor)
         if (ink == block.text) return block
         val ring = ringToDraw(block.stroke, ink, paper)
@@ -365,8 +369,7 @@ object RenderPalette {
     }
 
     /** Least contrast lettering of [textSizePx] has to reach on its paper. */
-    private fun inkContrastFloor(textSizePx: Float): Float =
-        if (textSizePx >= LARGE_LETTERING_PX) INK_CONTRAST_LARGE else INK_CONTRAST_NORMAL
+    private fun inkContrastFloor(textSizePx: Float): Float = TextPalette.contrastFloorAt(textSizePx)
 
     /**
      * [ink] as it has to be drawn on [paper]: itself when it reads there, otherwise the nearest

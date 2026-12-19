@@ -143,9 +143,13 @@ class RenderPaletteTest {
         assertEquals(3f, unmeasured!!.offsetX, 0.001f)
     }
 
-    private fun inkFor(sourceInk: Int, background: Int = 0xFFFFFFFF.toInt()): Int = RenderPalette.forBlock(
+    private fun inkFor(
+        sourceInk: Int,
+        background: Int = 0xFFFFFFFF.toInt(),
+        textSizePx: Float = layout.textSizePx,
+    ): Int = RenderPalette.forBlock(
         page(background),
-        layout,
+        layout.copy(textSizePx = textSizePx),
         RenderStyle(),
         originalTextColorArgb = sourceInk,
     ).text
@@ -192,6 +196,29 @@ class RenderPaletteTest {
             Colors.relativeLuminance(drawn),
             0.02f,
             "the ink was moved past the floor: #%08X".format(drawn),
+        )
+    }
+
+    @Test
+    fun `the floor only drops for lettering the size of a caption`() {
+        assertEquals(4.5f, TextPalette.contrastFloorAt(19f))
+        assertEquals(3.0f, TextPalette.contrastFloorAt(TextPalette.LARGE_TEXT_PX))
+        assertEquals(3.0f, TextPalette.contrastFloorAt(42f))
+    }
+
+    @Test
+    fun `the same ink is moved for small lettering and kept for large`() {
+        // A mid grey reads at 3.28 on white: enough for lettering 18 pt and up, not enough for
+        // ordinary text. The floor is what changes the drawing, not the ink.
+        val grey = 0xFF8E8E8E.toInt()
+        val small = inkFor(grey, textSizePx = 19f)
+        val large = inkFor(grey, textSizePx = 26f)
+
+        assertEquals(grey, large, "a large block keeps the page's grey")
+        assertTrue(small != grey, "a small block moves it")
+        assertTrue(
+            Colors.contrastRatio(small, 0xFFFFFFFF.toInt()) >= TextPalette.SMALL_TEXT_CONTRAST,
+            "and moves it all the way to the small-text floor: #%08X".format(small),
         )
     }
 
