@@ -383,6 +383,39 @@ class LetteringStylerTest {
     }
 
     @Test
+    fun `a thin stroke is its own colour, not the average of it and its edge`() {
+        // A two-pixel stroke of #51565F, as small-thin writes, carries three soft rings of +20 per
+        // channel on each side. They sit inside DISTINCT_INK of the ink, so the cluster is the ink
+        // plus its edges and the mean of it reads #60656E — 26 levels light, which is what every
+        // Vietnamese line in that page was written in.
+        val ink = Colors.opaque(81, 86, 95)
+        val edge = Colors.opaque(101, 106, 115)
+        val image = blank()
+        for (index in 0 until 6) {
+            val left = 40 + index * 30
+            for (y in 60 until 100) {
+                for (step in 0 until 3) {
+                    image.set(left - 1 - step, y, edge)
+                    image.set(left + 2 + step, y, edge)
+                }
+                for (x in left until left + 2) image.set(x, y, ink)
+            }
+            for (x in left - 3..left + 4) {
+                for (step in 0 until 3) {
+                    image.set(x, 59 - step, edge)
+                    image.set(x, 100 + step, edge)
+                }
+            }
+        }
+
+        val style = LetteringStyler.measure(image, maskOf(image))
+        val drift = Colors.distance(style.ink, ink)
+
+        assertTrue(drift <= 4f, "the stroke was read as ${Integer.toHexString(style.ink)}, $drift off")
+        assertEquals(0, style.outline, "the edge of the stroke was read as a ring")
+    }
+
+    @Test
     fun `the soft edge of thin lettering is not an outline`() {
         // Two-pixel strokes have no pixel of pure ink: the anti-aliased edge is a darker skin
         // around a light core, it wraps the core on every side, and it was lettered as a ring two

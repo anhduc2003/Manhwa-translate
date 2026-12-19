@@ -255,6 +255,9 @@ object LetteringStyler {
     /** A ring thinner than this is a one-pixel fringe, whatever colour it reads as. */
     private const val RING_MIN_DEPTH = 2
 
+    /** Share of a cluster's pixels taken as its own ink: the fifth furthest from the paper. */
+    private const val CORE_SAMPLE_DIVISOR = 5
+
     /** How far an enclosed colour has to stand from the band around it to be its own ink. */
     private const val CORE_MIN_BAND_DISTANCE = 120f
 
@@ -319,7 +322,7 @@ object LetteringStyler {
         // The lettering is split into the inks it is made of, and geometry says which is which:
         // the fill reaches furthest into the strokes, an outline wraps it, and a shadow is another
         // ink of comparable size sitting off to one side.
-        val clusters = cluster(samples)
+        val clusters = cluster(samples, paper)
         val total = samples.size
         val chosen = fillIndex(clusters, total)
         // A fill is what the block is made of, so it is the ink the others are drawn around. Where
@@ -329,7 +332,7 @@ object LetteringStyler {
         enclosedFill(page, mask, clusters[chosen], total)?.let { interior ->
             return LetteringStyle(
                 ink = interior,
-                outline = clusters[chosen].argb,
+                outline = clusters[chosen].core,
                 outlineWidthPx = clusters[chosen].depth.coerceIn(0, MAX_OUTLINE_PX).toFloat(),
                 outlineShare = clusters[chosen].count.toFloat() / total,
                 // Only a fill the mask could not see leaves a box that holds the ring as well: a
@@ -447,8 +450,8 @@ object LetteringStyler {
         // at three, so the deepest its ink goes is its width.
         val outlineWidth = (ring?.depth ?: 0).coerceIn(0, MAX_OUTLINE_PX).toFloat()
         return LetteringStyle(
-            ink = fill.argb,
-            outline = ring?.argb ?: 0,
+            ink = fill.core,
+            outline = ring?.core ?: 0,
             secondOutline = clusters.getOrNull(secondIndex)?.argb ?: 0,
             outlineShare = if (ring == null) 0f else ring.count.toFloat() / total,
             outlineWidthPx = outlineWidth,
@@ -707,6 +710,14 @@ object LetteringStyler {
      */
     private class InkCluster(
         val argb: Int,
+        /**
+         * The colour of the ink's own pixels, without the soft edge the renderer left around them.
+         *
+         * A cluster gathers the core and the fringe because they lie within [DISTINCT_INK] of each
+         * other, and the mean of the two is lighter than either: a two-pixel stroke measured
+         * #646971 where the page drew it #51565F. The fill a reader sees is the core.
+         */
+        val core: Int,
         val count: Int,
         val centroidX: Float,
         val centroidY: Float,
@@ -801,7 +812,7 @@ object LetteringStyler {
      * and buckets within [DISTINCT_INK] of each other are the same ink, so compression noise
      * inside one ink does not read as several.
      */
-    private fun cluster(samples: List<Sample>): List<InkCluster> {
+    private fun cluster(samples: List<Sample>, paper: Int): List<InkCluster> {
         val merged = ArrayList<Pair<Int, MutableList<Sample>>>(8)
         val buckets = HashMap<Int, MutableList<Sample>>()
         for (sample in samples) {
@@ -842,6 +853,7 @@ object LetteringStyler {
                 }
                 InkCluster(
                     argb = argb,
+                    core = coreOf(group, paper),
                     count = group.size,
                     centroidX = sumX.toFloat() / group.size,
                     centroidY = sumY.toFloat() / group.size,
@@ -854,6 +866,21 @@ object LetteringStyler {
                     exposedShare = exposed.toFloat() / group.size,
                 )
             }
+    }
+
+    /**
+     * The colour of a cluster's own ink: the mean of the fifth of its pixels furthest from the paper.
+     *
+     * A glyph is drawn in one ink and the renderer leaves blends of that ink and the paper around
+     * it; those blends sit inside [DISTINCT_INK] of the ink, so they join its cluster, and the mean
+     * of the lot reads lighter than the ink ever is. The pixels furthest from the paper are the ones
+     * the artist actually laid down.
+     */
+    private fun coreOf(group: List<Sample>, paper: Int): Int {
+        if (group.isEmpty()) return 0
+        val ordered = group.sortedByDescending { Colors.distance(it.argb, paper) }
+        val take = max(1, ordered.size / CORE_SAMPLE_DIVISOR)
+        return meanOf(ordered.subList(0, take))
     }
 
     private fun meanOf(group: List<Sample>): Int {
