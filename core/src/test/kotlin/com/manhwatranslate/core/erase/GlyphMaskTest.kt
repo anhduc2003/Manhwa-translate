@@ -282,6 +282,7 @@ class GlyphMaskTest {
             }
         }
         assertTrue(far <= 40, "$far mask pixels lie out in the hatching rather than on a stroke")
+    }
 
     @Test
     fun `a thin bubble wall around bold lettering is kept`() {
