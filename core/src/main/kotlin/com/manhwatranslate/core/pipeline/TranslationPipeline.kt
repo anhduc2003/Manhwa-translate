@@ -187,20 +187,34 @@ private const val FALLBACK_REACH_LIMIT = 0.45f
 private const val CONTRAST_FALLBACK_LEFTOVER = 0.50f
 
 /**
- * How much of the source lettering box a fitted container has to accept. A container that cannot
- * hold most of the box it was fitted around is not the bubble — a wall was missed, or ink that
- * should have been erased was read as one — and the box is used instead.
+ * How much of the source lettering a fitted container has to accept. A container that cannot hold
+ * most of the lettering is not the bubble — a wall was missed, or ink that should have been erased
+ * was read as one — and the box is used instead. It is measured over the union of the line boxes,
+ * so a bubble drawn close around a short line, or around a turned strip whose region box is only
+ * the corner of it, counts as holding all of the ink rather than a fraction of a guess.
  */
-private const val MIN_CONTAINER_COVERAGE = 0.70f
+private const val MIN_CONTAINER_COVERAGE = 0.35f
 
 /**
- * How much larger than the lettering's own box a detected bubble interior may be before it stops
- * being that lettering's container. A phone screen row or a panel behind a caption can enclose the
- * text and pass the outline test, but laying a short line out across the whole screen makes every
- * message collide with the next one; the source box is the bound known to belong to this line.
+ * How much larger than its lettering a detected bubble interior may be before it stops being that
+ * lettering's container. A phone screen row or a panel behind a caption can enclose the text and
+ * pass the outline test, but laying a short line out across the whole screen makes every message
+ * collide with the next one; the lettering's own box is the bound known to belong to this line.
+ *
+ * The ratio alone reads a turned block wrong: its axis-aligned box is the corner of the strip the
+ * letters run along, so the interior of a tilted caption comes back three to five times its box
+ * with the lettering fully inside it. The pixel slack covers the other end — a two-word line in a
+ * small bubble is many times its own box by any ratio, and still that bubble is its container.
  */
-private const val MAX_CONTAINER_AREA_GROWTH = 4L
-private const val MAX_CONTAINER_DIMENSION_GROWTH = 2.6f
+private const val MAX_CONTAINER_DIMENSION_GROWTH = 4.0f
+private const val CONTAINER_SLACK_PX = 96f
+
+/**
+ * How much larger than its lettering a measured plate may be and still be that lettering's
+ * container. A plate detector walking out from the text inside a flat background runs to the edge
+ * of the page, and that strip is not the caption's box: it is the paper around it.
+ */
+private const val MAX_PLATE_DIMENSION_GROWTH = 2.6f
 
 /**
  * Where a mask stops: the bubble the segmenter measured around the lettering, or the plate the
@@ -955,6 +969,11 @@ class TranslationPipeline(
         val style = options.render
         val override = region.styleOverride
         val baseBox = region.uprightBox()
+        // What the container has to hold is the ink, not the region: the region box is the reader's
+        // guess at the whole block, and on a turned line it is the corner of the strip the letters
+        // run along. Measuring coverage against that box let a page-wide panel pass as the bubble
+        // (it holds all of the box) and rejected a real bubble drawn tight around a short line.
+        val inkBox = letteringBox(region, baseBox)
         val expanded = expandedBox(baseBox, options.boxExpansion)
         val measured = if (cleaned != null) {
             BubbleLayoutAnalyzer.interior(cleaned, baseBox, expanded, region.rotationDegrees)
@@ -967,36 +986,34 @@ class TranslationPipeline(
         // a bubble whose outline the eraser took a stretch of, that rectangle sets the translation
         // over the outline and onto the artwork beside it. The source lettering's own box is the
         // last place known to be inside, so a fallback lays out there instead of in the grown one.
-        // A container that cannot hold most of the box it was fitted around is not the bubble: ink
-        // that survived the fill, or artwork beside the letters, was read as a wall, and drawing in
-        // it squeezes the translation into a sliver of the space the lettering occupied.
-        val detected = measured?.takeIf {
-            it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE &&
-                it.bounds.width.toLong() * it.bounds.height <=
-                baseBox.width.toLong() * baseBox.height * MAX_CONTAINER_AREA_GROWTH &&
-                it.bounds.width <= baseBox.width * MAX_CONTAINER_DIMENSION_GROWTH &&
-                it.bounds.height <= baseBox.height * MAX_CONTAINER_DIMENSION_GROWTH
-        }
-        // A measured plate is a stronger container than a ray-marched bubble: its border is a real
-        // rectangle, and the caption may be a white box on artwork with no bubble walls at all.
-        // It is only the container when it actually surrounds the lettering: a plate measured in
-        // another coordinate space (a band rendered from a shifted slice) or latched onto a patch
-        // of artwork is not this block's bubble, and drawing inside it puts the text somewhere
-        // else on the page.
+        // A container that cannot hold most of the lettering is not the bubble: ink that survived
+        // the fill, or artwork beside the letters, was read as a wall, and drawing in it squeezes
+        // the translation into a sliver of the space the lettering occupied.
+        val detected = measured?.takeIf { it.holdsLettering(inkBox) }
+        // A measured plate is a flat container the page states outright, and a caption may be a
+        // white box on artwork with no bubble walls at all. It is only the container when it
+        // actually surrounds the lettering: a plate measured in another coordinate space (a band
+        // rendered from a shifted slice) or latched onto a patch of artwork is not this block's
+        // bubble, and drawing inside it puts the text somewhere else on the page. A plate that
+        // swells past a couple of times the lettering is such a band, not a pad around it — the
+        // page-wide strip read on a flat background is the plate, not the caption's own box.
         val plateBox = region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
-        val plateHoldsBox = plateBox != null && plateBox.contains(baseBox)
-        val container = if (plateHoldsBox && plateBox != null && plateBox.width >= baseBox.width * 0.95f &&
-            plateBox.height >= baseBox.height * 0.95f
-        ) {
-            val pad = maxOf(2f, minOf(plateBox.width, plateBox.height) * 0.06f)
-            TextContainer.rectangle(
-                box = plateBox.expanded(-pad.toInt()).let { expanded ->
-                    if (expanded.width > 0 && expanded.height > 0) expanded else plateBox
-                },
-                paddingPx = pad,
-            )
-        } else {
-            detected ?: containerForBox(baseBox)
+        val plate = plateBox?.takeIf { it.surroundsWithin(inkBox, MAX_PLATE_DIMENSION_GROWTH) }
+        // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
+        // the interior is where the walls are, and a caption plate measured across the whole page
+        // would otherwise set a two-line message on the far side of the artwork.
+        val container = when {
+            detected != null -> detected
+            plate != null -> {
+                val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
+                TextContainer.rectangle(
+                    box = plate.expanded(-pad.toInt()).let { inset ->
+                        if (inset.width > 0 && inset.height > 0) inset else plate
+                    },
+                    paddingPx = pad,
+                )
+            }
+            else -> containerForBox(baseBox)
         }
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
@@ -1174,6 +1191,39 @@ class TranslationPipeline(
         return TextContainer.rectangle(box, paddingPx = pad)
     }
 
+    /**
+     * The ink's own extent on the page: the union of the line boxes the reader found, or the
+     * region's box with the page tilt undone when it found no lines. Judging a container by this
+     * instead of the region box keeps the question "does it hold the lettering" about the letters.
+     */
+    private fun letteringBox(
+        region: TextRegion,
+        baseBox: com.manhwatranslate.core.geometry.RectI,
+    ): com.manhwatranslate.core.geometry.RectI {
+        val lines = region.lineBoxes
+        if (lines.isEmpty()) return baseBox
+        return lines.drop(1).fold(lines.first()) { acc, box -> acc.union(box) }
+    }
+
+    /** Whether a measured bubble interior can hold [inkBox] without becoming another place on the page. */
+    private fun TextContainer.holdsLettering(inkBox: com.manhwatranslate.core.geometry.RectI): Boolean {
+        // The analyzer hands back the box it was asked about when it read no walls at all. That
+        // box is the region grown by the reader's expansion, and laying out in it is the mistake
+        // this whole choice exists to avoid.
+        if (!foundOutline) return false
+        if (inkBox.width <= 0 || inkBox.height <= 0) return false
+        if (coverageOf(inkBox) < MIN_CONTAINER_COVERAGE) return false
+        return bounds.width <= inkBox.width * MAX_CONTAINER_DIMENSION_GROWTH + CONTAINER_SLACK_PX &&
+            bounds.height <= inkBox.height * MAX_CONTAINER_DIMENSION_GROWTH + CONTAINER_SLACK_PX
+    }
+
+    /** Whether a plate surrounds [inkBox] and stays close enough to it to be the box itself. */
+    private fun com.manhwatranslate.core.geometry.RectI.surroundsWithin(
+        inkBox: com.manhwatranslate.core.geometry.RectI,
+        growth: Float,
+    ): Boolean = contains(inkBox) &&
+        width <= inkBox.width * growth && height <= inkBox.height * growth
+
     private fun expandedBox(
         box: com.manhwatranslate.core.geometry.RectI,
         factor: Float,
@@ -1230,7 +1280,13 @@ class TranslationPipeline(
             val mapped = ArrayList<TextRegion>(found.size + 4)
             mapped += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
             val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
-            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted && options.rotationAngles.isNotEmpty()) {
+            // A tile with two upright bubbles and one tilted caption already has its level boxes,
+            // so counting them is not enough to know the tile is level: a slanted line reads as a
+            // tall rectangle with its text in it, and the turned pass is what measures its angle.
+            val slanted = found.any { looksSlanted(turned, it) }
+            if ((found.size < TILTED_PASS_MIN_LEVEL_BOXES || slanted) && mayBeSlanted &&
+                options.rotationAngles.isNotEmpty()
+            ) {
                 mapped += readTilted(tile, options, pageOffsetY)
             }
             // Japanese manga is set in columns that some ML Kit builds only read after the page is
@@ -1284,6 +1340,100 @@ class TranslationPipeline(
         }
         val raw = perTileResults.flatten()
         return dedupe(raw)
+    }
+
+    /**
+     * Whether a level reading is in fact a turned line: its box is tall for a line of text, and the
+     * ink inside it starts further right (or left) the further down the box it is read.
+     *
+     * A recogniser that expects a straight baseline still finds a slanted line, because a detector
+     * that runs a mask over the strokes does not care about the angle. What comes back is the
+     * axis-aligned corner of it — 2 to 3 times the glyph height — with the text read and
+     * `rotationDegrees = 0`. Without this test the tilted pass was skipped on every tile that had
+     * already read two boxes, so a page of tilted bubbles was never measured for its angle and the
+     * translation was drawn level over a slanted bubble (inventory DET-06).
+     *
+     * Only a single-line region is judged: a centre-aligned block of several lines also starts its
+     * rows at different x, and that is the layout's business, not a slant.
+     */
+    private fun looksSlanted(tile: ImageTile, region: TextRegion): Boolean {
+        if (region.lines.size > 1) return false
+        val box = region.box
+        if (box.width <= 0 || box.height <= 0) return false
+        if (box.height < box.width * SLANTED_BOX_SHAPE) return false
+        val local = box.translated(-tile.rect.left, -tile.rect.top)
+            .clamped(tile.image.width, tile.image.height) ?: return false
+        if (local.width < 24 || local.height < 16) return false
+        val slope = kotlin.math.abs(inkSlant(tile.image, local))
+        // A column of vertical text has its axis near 90 degrees: that is the vertical reader's
+        // business, not a slant, and its tangent runs away from the range a slant can take.
+        return slope >= SLANTED_LINE_SLOPE && slope <= SLANTED_LINE_MAX
+    }
+
+    /**
+     * The direction the ink spreads: the tangent of its principal axis, or 0 when the box reads as
+     * level.
+     *
+     * Reading the ink row by row was the first attempt and it measured the shape's corners rather
+     * than its angle: the first rows of a turned band clip one corner of it, so their middles sweep
+     * sideways far faster than the band itself. The axis of the whole ink cloud is the band, however
+     * thick the strokes and however the corners fall. The paper is the box's own median luminance,
+     * so the reading works on a white bubble and on a dark panel alike.
+     */
+    private fun inkSlant(image: ArgbImage, box: RectI): Float {
+        val luminances = ArrayList<Float>(box.width * box.height / 4 + 1)
+        var y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                luminances += Colors.luminance(image.get(x, y))
+                x += 2
+            }
+            y += 2
+        }
+        if (luminances.isEmpty()) return 0f
+        luminances.sort()
+        val paper = luminances[luminances.size / 2]
+        var count = 0L
+        var sumX = 0.0
+        var sumY = 0.0
+        y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
+                    count++
+                    sumX += x
+                    sumY += y
+                }
+                x++
+            }
+            y++
+        }
+        if (count < 24) return 0f
+        val meanX = sumX / count
+        val meanY = sumY / count
+        var sxx = 0.0
+        var syy = 0.0
+        var sxy = 0.0
+        y = box.top
+        while (y < box.bottom) {
+            var x = box.left
+            while (x < box.right) {
+                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
+                    val dx = x - meanX
+                    val dy = y - meanY
+                    sxx += dx * dx
+                    syy += dy * dy
+                    sxy += dx * dy
+                }
+                x++
+            }
+            y++
+        }
+        if (sxx <= 0.0 && syy <= 0.0) return 0f
+        val angle = 0.5 * kotlin.math.atan2(2.0 * sxy, sxx - syy)
+        return kotlin.math.tan(angle).toFloat()
     }
 
     /**
@@ -1367,7 +1517,16 @@ class TranslationPipeline(
                     region.letterCount >= maxOf(6, other.letterCount * 4)
                 val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
                     region.letterCount > other.letterCount
-                if (replaceLevelFragment || fullerSameOrientation) {
+                // The level pass read the same line as a tall rectangle. The turned pass carries
+                // its angle and the lettering's upright size, which is what the layout and the
+                // compositor need, so it wins even when both read the same number of letters.
+                // One line only: the turned pass also merges a pile of upright lines into one
+                // block of several, and that block is not a better reading of any single one.
+                val replacesLevelRead = isTilted && other.rotationDegrees == 0f &&
+                    region.lines.size <= 1 &&
+                    other.box.height >= other.box.width * SLANTED_BOX_SHAPE &&
+                    region.letterCount >= other.letterCount
+                if (replaceLevelFragment || fullerSameOrientation || replacesLevelRead) {
                     kept[index] = region
                 }
                 break
@@ -1667,8 +1826,21 @@ class TranslationPipeline(
          * A level pass that already finds this many boxes in a tile means the tile holds upright
          * lettering; the two tilted OCR passes would only repeat it, so they are skipped. A tile
          * below this count might hold a slanted line the level pass cannot see and still gets them.
+         * A tile above it is still read again when one of its boxes looks slanted.
          */
         const val TILTED_PASS_MIN_LEVEL_BOXES = 2
+
+        /** A single line of text is rarely this tall relative to its width; a turned one always is. */
+        private const val SLANTED_BOX_SHAPE = 0.28f
+
+        /** Ink that moves this far sideways per row of text is a turned line, not a wobbly one. */
+        private const val SLANTED_LINE_SLOPE = 0.12f
+
+        /** Steepest slope still read as a slant; past it the ink is a column, not a tilted line. */
+        private const val SLANTED_LINE_MAX = 1.8f
+
+        /** Luminance distance from the box's own paper at which a pixel is lettering. */
+        private const val INK_FROM_PAPER = 48f
 
         /**
          * A tile with only a few letters can be a sound effect written in another alphabet, so the
