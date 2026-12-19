@@ -202,6 +202,25 @@ private const val MIN_CONTAINER_COVERAGE = 0.70f
 private const val MAX_CONTAINER_AREA_GROWTH = 4L
 private const val MAX_CONTAINER_DIMENSION_GROWTH = 2.6f
 
+/**
+ * Where a mask stops: the bubble the segmenter measured around the lettering, or the plate the
+ * region was found on when no closed container was read.
+ *
+ * A plate is a colour fit, and on a flat background it runs to the edge of the page; a mask clipped
+ * to it keeps a band of the bubble's wall and of the artwork beside it, and the fill then paints
+ * that band flat. The frame's interior is the area the outline encloses — the artist's own bound.
+ * An interior open to the edge of the crop is a bound local to that crop and not the container, so
+ * it is never used here.
+ */
+internal fun maskClipBounds(mask: TextMask, plateBounds: RectI?): RectI? {
+    val frame = mask.frame
+    if (frame != null && !frame.openToEdge) {
+        val interior = frame.interiorBounds
+        if (interior != null) return interior.translated(mask.left, mask.top)
+    }
+    return plateBounds
+}
+
 /** Clearance kept from the box when no bubble was measured, as a share of its smaller side. */
 private const val CONTAINER_PADDING_SHARE = 0.06f
 private const val MIN_CONTAINER_PADDING = 3f
@@ -1905,8 +1924,15 @@ class TranslationPipeline(
                     .union(region.box)
                     .takeIf { it.width > 0 && it.height > 0 }
             }
+            // The bubble the page shows bounds the mask better than the plate does. A plate is a
+            // colour fit, and on a flat background it runs to the edge of the page; clipping the
+            // mask to it keeps a band of the bubble wall, which the fill then paints over — the
+            // outline the artist drew goes missing along the edge of the translation. The segmenter
+            // measures the outline and the area it encloses, so the clip follows that when the
+            // container is closed; an interior open to the edge of the crop is a local bound of
+            // that crop and not the container, and is left out of the decision.
             fun clipped(mask: TextMask): TextMask =
-                if (eraseBounds == null) mask else mask.clippedTo(eraseBounds)
+                maskClipBounds(mask, eraseBounds)?.let { mask.clippedTo(it) } ?: mask
             // The tight line mask is what measures the source lettering's size, weight and shadow.
             // The plate-wide mask is only for erasing: it catches glyphs OCR left outside the line
             // boxes without letting their shadow change the typography of the translation.
