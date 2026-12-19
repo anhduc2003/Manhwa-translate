@@ -381,6 +381,48 @@ class GlyphSegmenter(private val options: Options = Options()) {
             // A container wall: a thin stroke far longer than a glyph that crosses each row once,
             // and that reaches well past the text it sits beside. A wide solid glyph block also
             // spans one run per row, so thickness has to agree too, and so does the reach.
+            val boxArea = boxWidth.toLong() * boxHeight.toLong()
+            val fill = if (boxArea <= 0L) 1f else area.toFloat() / boxArea.toFloat()
+            val touchesEdge = componentLeft[id] == 0 ||
+                componentTop[id] == 0 ||
+                componentRight[id] == width - 1 ||
+                componentBottom[id] == height - 1
+            if (area >= 150 &&
+                maxOf(boxWidth, boxHeight) >= 48 &&
+                fill <= 0.22f &&
+                touchesEdge &&
+                componentSeeds[id] < area * 0.20f
+            ) {
+                isWall[id] = true
+                continue
+            }
+            if (boxWidth >= 48 &&
+                boxHeight >= 48 &&
+                fill <= 0.25f &&
+                (roiShare < 0.85f || touchesEdge)
+            ) {
+                var enclosedCount = 0
+                var enclosedArea = 0
+                val cLeft = componentLeft[id]
+                val cTop = componentTop[id]
+                val cRight = componentRight[id]
+                val cBottom = componentBottom[id]
+                for (other in componentArea.indices) {
+                    if (other == id) continue
+                    val oArea = componentArea[other]
+                    if (oArea < 32 || componentSeeds[other] <= 0) continue
+                    val oCx = (componentLeft[other] + componentRight[other]) / 2
+                    val oCy = (componentTop[other] + componentBottom[other]) / 2
+                    if (oCx in cLeft..cRight && oCy in cTop..cBottom) {
+                        enclosedCount++
+                        enclosedArea += oArea
+                    }
+                }
+                if (enclosedCount >= 2 && enclosedArea >= 120) {
+                    isWall[id] = true
+                    continue
+                }
+            }
             val extends = maxOf(boxHeight, boxWidth).toFloat()
             val meanWidth = area / extends
             if (extends > lineHeight * WALL_EXTENT_FACTOR &&
