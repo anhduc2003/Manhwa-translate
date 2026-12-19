@@ -37,9 +37,19 @@ object RegionBoxExtender {
         if (abs(ink - paper) < 24f) return region
         val darkInk = ink < paper
         val threshold = max(24f, abs(ink - paper) * 0.25f)
+        // A column's next glyph is a real line further down, but a horizontal line's tail is only
+        // its own descenders: scanning a line height below it walked over the next line of the
+        // bubble, and the grown box then erased both lines and laid the first one out as tall as
+        // the two of them together. A square single-glyph box counts as a column.
         val lineHeight = medianLineHeight(region)
-        val bottomReach = max(48, min(MAX_EXTEND_PX, lineHeight * 2))
-        val topReach = max(8, min(24, lineHeight / 2))
+        val column = lineHeight >= medianLineWidth(region)
+        val bottomReach = if (column) {
+            min(MAX_EXTEND_PX, max(48, lineHeight * 2))
+        } else {
+            min(8, max(4, lineHeight / 3))
+        }
+        val topReach = if (column) max(8, min(24, lineHeight / 2)) else min(6, max(3, lineHeight / 6))
+        val blankRows = if (column) BLANK_ROWS else 2
 
         val bottom = scan(
             image = image,
@@ -50,6 +60,7 @@ object RegionBoxExtender {
             paper = paper,
             darkInk = darkInk,
             threshold = threshold,
+            blankRows = blankRows,
         )
         val top = scan(
             image = image,
@@ -60,6 +71,7 @@ object RegionBoxExtender {
             paper = paper,
             darkInk = darkInk,
             threshold = threshold,
+            blankRows = blankRows,
         )
         if (bottom == box.bottom && top == box.top) return region
         val extended = RectI(box.left, top, box.right, bottom)
@@ -79,6 +91,7 @@ object RegionBoxExtender {
         paper: Float,
         darkInk: Boolean,
         threshold: Float,
+        blankRows: Int,
     ): Int {
         if (from == to) return from
         val left = box.left.coerceIn(0, image.width)
@@ -103,7 +116,7 @@ object RegionBoxExtender {
                 blank = 0
             } else {
                 blank++
-                if (blank >= BLANK_ROWS) break
+                if (blank >= blankRows) break
             }
             y += step
         }
@@ -153,5 +166,10 @@ object RegionBoxExtender {
     private fun medianLineHeight(region: TextRegion): Int {
         val heights = region.lines.map { it.box.height.coerceAtLeast(1) }.sorted()
         return heights[heights.size / 2]
+    }
+
+    private fun medianLineWidth(region: TextRegion): Int {
+        val widths = region.lines.map { it.box.width.coerceAtLeast(1) }.sorted()
+        return widths[widths.size / 2]
     }
 }

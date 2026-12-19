@@ -83,4 +83,33 @@ class RegionBoxExtenderTest {
         assertEquals(RectI(100, 100, 180, 180), extended.box)
     }
 
+    @Test
+    fun `a horizontal line does not grow over the line under it`() {
+        val image = page()
+        // A tight box on two lines of lettering: the descenders reach a few rows below the box and
+        // the next line starts one line height further down. The grown box must cover the tail and
+        // stop before the next line; growing over it erased both lines and laid the first one out
+        // as tall as the two of them together.
+        for (y in 102 until 122) {
+            for (x in 100 until 180 step 4) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        for (y in 122..125) {
+            for (x in 110 until 120) image.set(x, y, Colors.opaque(12, 12, 12))
+            for (x in 150 until 160) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        for (y in 144..166) {
+            for (x in 100 until 180 step 3) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        val narrow = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 180, 122),
+            lines = listOf(TextLine(RectI(100, 100, 180, 122), "NOW")),
+            text = "NOW",
+        )
+
+        val extended = RegionBoxExtender.extend(image, narrow)
+
+        assertTrue(extended.box.bottom > 122, "the tail below the box was left out: ${extended.box}")
+        assertTrue(extended.box.bottom < 144, "the next line was taken into the box: ${extended.box}")
+    }
 }

@@ -49,17 +49,15 @@ object SfxFilter {
             return SfxAnalysis(false, 0, reasons)
         }
 
-        val lineCount = region.lines.size.coerceAtLeast(1)
-        val charHeight = region.box.height.toFloat() / lineCount
-        // A vertical Japanese column's box is as tall as the whole sentence, not one glyph. Divide
-        // by the letters it holds before comparing with the page, or every tategaki line looks
-        // like display lettering. A single drawn effect such as "8" or "ワッ" still stays large.
-        val vertical = region.box.height > region.box.width * 1.4f
-        val glyphHeight = if (vertical && letters > 0) {
-            region.box.height.toFloat() / letters.coerceAtMost(12)
-        } else {
-            charHeight
-        }
+        // The stages before this one may have grown the region box over a descender or over the
+        // bubble's own paper, so the glyph's size has to come from the lines: measuring the box
+        // made a normal bubble shout ("NO!") look like display lettering and it was skipped
+        // instead of translated. A vertical column's glyph size is the column's width — its height
+        // is the whole sentence, which is what the old division by letter count approximated.
+        val lineHeight = if (region.lines.isEmpty()) region.box.height else medianLineHeight(region)
+        val lineWidth = if (region.lines.isEmpty()) region.box.width else medianLineWidth(region)
+        val vertical = lineHeight > lineWidth * 1.4f
+        val glyphHeight = if (vertical) lineWidth.toFloat() else lineHeight.toFloat()
         val relativeHeight = glyphHeight / pageWidth.toFloat()
         if (relativeHeight > 0.055f) {
             score += 2
@@ -172,4 +170,10 @@ object SfxFilter {
         val dominantShare = maxBucket.toFloat() / count.toFloat()
         return SurroundStats(stdDev, dominantShare)
     }
+
+    private fun medianLineHeight(region: TextRegion): Int =
+        region.lines.map { it.box.height.coerceAtLeast(1) }.sorted()[region.lines.size / 2]
+
+    private fun medianLineWidth(region: TextRegion): Int =
+        region.lines.map { it.box.width.coerceAtLeast(1) }.sorted()[region.lines.size / 2]
 }

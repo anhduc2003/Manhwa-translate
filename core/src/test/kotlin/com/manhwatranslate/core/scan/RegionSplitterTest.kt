@@ -218,4 +218,20 @@ class RegionSplitterTest {
             assertEquals(it.box.height, it.uprightHeightPx)
         }
     }
+
+    @Test
+    fun `sparse ink in the gap does not cut one bubble`() {
+        val image = page()
+        // Accents and the tails of tall capitals reach into the gap of tightly set lettering. They
+        // are not a bubble wall: a wall is a stroke that runs across the gap, not a dotted row.
+        for (y in 168..171) {
+            for (x in 96 until 404 step 2) image.set(x, y, ink)
+        }
+        val single = region(
+            line(96, 120, 404, 164, "AUN ASÍ"),
+            line(96, 178, 404, 222, "CON ESTE"),
+        )
+
+        assertEquals(1, RegionSplitter.split(image, listOf(single)).size)
+    }
 }

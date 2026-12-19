@@ -26,6 +26,10 @@ object RegionGrouper {
     private const val PAPER_TOLERANCE = 26f
     /** Share of a band that must be paper before the gap counts as empty despite a few ink pixels. */
     private const val PAPER_SHARE = 0.86f
+    /** How far from the band's paper a run of pixels must sit to belong to a drawn edge. */
+    private const val WALL_LUMINANCE = 55f
+    /** Share of the gap's width one continuous run of edge pixels must cover to be a wall. */
+    private const val WALL_RUN_SHARE = 0.4f
 
     data class Options(
         /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
@@ -181,8 +185,8 @@ object RegionGrouper {
     private fun isQuiet(image: ArgbImage, upper: RectI, lower: RectI, limit: Float): Boolean {
         val top = upper.bottom.coerceAtMost(lower.top)
         val bottom = lower.top.coerceAtLeast(top + 1)
-        val left = maxOf(upper.left, lower.left)
-        val right = minOf(upper.right, lower.right)
+        val left = maxOf(upper.left, lower.left).coerceIn(0, image.width)
+        val right = minOf(upper.right, lower.right).coerceIn(left, image.width)
         if (bottom <= top || right <= left) return true
         // The rows hugging either block are still that block's own ink: the descenders and shadow
         // below the upper line, the tips of the lower line's ascenders. They are not what lies
@@ -195,21 +199,29 @@ object RegionGrouper {
         if (bottom - top <= inset * 2) return true
         val sampleTop = (top + inset).coerceIn(0, image.height - 1)
         val sampleBottom = (bottom - inset).coerceIn(sampleTop + 1, image.height)
-        val luminances = ArrayList<Float>((sampleBottom - sampleTop) * (right - left))
+        val width = right - left
+        val values = FloatArray((sampleBottom - sampleTop) * width)
+        var index = 0
         var sum = 0.0
         var sumSquares = 0.0
         for (y in sampleTop until sampleBottom) {
-            for (x in left.coerceAtLeast(0) until right.coerceAtMost(image.width)) {
+            for (x in left until right) {
                 val luminance = Colors.luminance(image.get(x, y))
-                luminances += luminance
+                values[index++] = luminance
                 sum += luminance
                 sumSquares += luminance * luminance
             }
         }
-        val count = luminances.size
-        if (count < 8) return true
-        val mean = sum / count
-        val variance = sumSquares / count - mean * mean
+        if (index < 8) return true
+        val sorted = values.copyOf(index).apply { sort() }
+        val paper = sorted[index / 2]
+        // A drawn line across the gap is a bubble wall, not paper with a few stray pixels. Two
+        // stacked bubbles leave their outlines in the gap; a curved outline covers only part of
+        // the gap's width on any one row, so the paper share stayed high and both bubbles were
+        // translated as one sentence.
+        if (crossesWall(values, index, width, paper)) return false
+        val mean = sum / index
+        val variance = sumSquares / index - mean * mean
         if (variance <= 0.0) return true
         if (kotlin.math.sqrt(variance) <= limit) return true
         // A few ink pixels are not artwork. The accent of an accented capital, the tail of a Q and
@@ -218,10 +230,30 @@ object RegionGrouper {
         // of one Spanish or all-caps bubble stayed separate and were translated as fragments. When
         // most of the band sits within a paper-thin spread of the band's own median the gap is
         // paper; a bubble wall or artwork crossing it leaves far less than that.
-        val sorted = luminances.sorted()
-        val paper = sorted[count / 2]
-        val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / count.toFloat()
+        val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / index.toFloat()
         return paperShare >= PAPER_SHARE
+    }
+
+    /** True when one row of the band carries an unbroken stroke: a bubble edge, not lettering. */
+    private fun crossesWall(values: FloatArray, count: Int, width: Int, paper: Float): Boolean {
+        if (width < 8) return false
+        val needed = maxOf(8, (width * WALL_RUN_SHARE).roundToInt())
+        var row = 0
+        while (row + width <= count) {
+            var run = 0
+            var longest = 0
+            for (x in row until row + width) {
+                if (kotlin.math.abs(values[x] - paper) > WALL_LUMINANCE) {
+                    run++
+                    if (run > longest) longest = run
+                } else {
+                    run = 0
+                }
+            }
+            if (longest >= needed) return true
+            row += width
+        }
+        return false
     }
 
     private fun medianLineHeight(region: TextRegion): Int {

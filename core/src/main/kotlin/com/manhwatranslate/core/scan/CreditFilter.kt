@@ -10,7 +10,13 @@ import com.manhwatranslate.core.model.TextRegion
  */
 object CreditFilter {
 
-    private val DOMAIN = Regex("""[a-z0-9-]+\s*\.\s*(com|org|net|gg|io|me|xyz|tv|co|vn|info|site|app)\b""", RegexOption.IGNORE_CASE)
+    /**
+     * A site address as a whole token. The dot has to sit on the word that follows it: a space
+     * after the dot is a sentence ending ("STAY WITH ME. ME AND YOU"), and reading the next word
+     * as a top-level domain skipped the line as page furniture. Spaces before the dot stay
+     * allowed, because banners do write "DISCORD .GG".
+     */
+    private val DOMAIN = Regex("""[a-z0-9-]+\s*\.(com|org|net|gg|io|me|xyz|tv|co|vn|info|site|app)\b""", RegexOption.IGNORE_CASE)
 
     private val CREDIT_WORDS = setOf(
         "scan", "scans", "scanslation", "scanlations", "scanlation", "scanslations",
