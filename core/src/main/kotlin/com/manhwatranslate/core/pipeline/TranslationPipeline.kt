@@ -235,6 +235,19 @@ internal fun maskClipBounds(mask: TextMask, plateBounds: RectI?): RectI? {
     return plateBounds
 }
 
+/**
+ * Letters that hang below the baseline. Mirrors the rule the estimator uses to tell a line that
+ * fills its em box from a line of capitals; kept here so the ring is only taken back off a box
+ * that the ring alone made taller.
+ */
+private const val LETTERS_BELOW_BASELINE = "gjpqy,;()[]{}|ạẹịọụỳỵỷỹ"
+
+/** How far a box may exceed the fill plus the ring and still be the ring's own box. */
+private const val RING_IN_BOX_HEADROOM = 1.15f
+
+/** Colour distance at which a pixel counts as the fill of the lettering. */
+private const val FILL_COLOUR_TOLERANCE = 26
+
 /** Clearance kept from the box when no bubble was measured, as a share of its smaller side. */
 private const val CONTAINER_PADDING_SHARE = 0.06f
 private const val MIN_CONTAINER_PADDING = 3f
@@ -2205,6 +2218,83 @@ class TranslationPipeline(
         return PreparedPage(measured, skipped, working, pagePixels, unerased)
     }
 
+    /**
+     * The region as the lettering's ink, with the ring the page drew around it taken back off.
+     *
+     * A line of lettering with an outline is detected as one band — fill plus ring — so its OCR box
+     * is the ring's outer edge. Measured as ink, that box is taller than the letters by the ring on
+     * both sides. Half the ring comes off each side, and the style rides along so the estimator can
+     * see what was measured.
+     *
+     * Only for a line with something below its baseline: such a line fills its em box, so the ring
+     * is the only thing the detection box adds on top of the lettering. A line of capitals is the
+     * cap height alone, and the estimator's own factor for those boxes was measured with the ring
+     * still on them — taking it off there needs that factor re-measured first, and is left to the
+     * layout seam (see the Wave 3 report).
+     */
+    private fun withoutRing(region: TextRegion, page: ArgbImage, style: LetteringStyle): TextRegion {
+        val ring = style.outlineWidthPx
+            .takeIf { it > 0f && region.text.any { letter -> letter.lowercaseChar() in LETTERS_BELOW_BASELINE } }
+            ?.takeIf { ringFitsInsideBox(region, page, style, it) }
+            ?: return region.copy(lettering = style)
+        val inset = kotlin.math.round(ring / 2f).toInt().coerceAtLeast(1)
+        val body = region.box.expanded(-inset)
+        if (body.width <= 0 || body.height <= 0) return region.copy(lettering = style)
+        val lines = region.lines.map { line ->
+            val shrunk = line.box.expanded(-inset)
+            if (shrunk.width > 0 && shrunk.height > 0) line.copy(box = shrunk) else line
+        }
+        return region.copy(box = body, lines = lines, lettering = style)
+    }
+
+    /**
+     * Whether the ring was measured inside the detection box rather than left outside it.
+     *
+     * A detector that ran out to the ring's outer edge reports a box holding the fill and the ring
+     * both; one that stopped at the fill's edge reports a box holding the fill alone, and the ring
+     * is then outside it — cutting the ring off such a box takes away lettering, not padding. The
+     * fill's own rows are read off the page to tell the two apart.
+     */
+    private fun ringFitsInsideBox(
+        region: TextRegion,
+        page: ArgbImage,
+        style: LetteringStyle,
+        ring: Float,
+    ): Boolean {
+        val box = region.lines.firstOrNull()?.box ?: region.box
+        val clamped = box.clamped(page.width, page.height) ?: return false
+        if (clamped.width <= 0 || clamped.height <= 0) return false
+        val fill = style.ink
+        val fillRows = maxOf(
+            inkRowsIn(page, clamped, fill),
+            style.gradient?.stops?.maxOfOrNull { inkRowsIn(page, clamped, it.argb) } ?: 0,
+        )
+        if (fillRows <= 0) return false
+        return fillRows + ring <= clamped.height * RING_IN_BOX_HEADROOM
+    }
+
+    /** Rows of [box] that carry the colour [argb], within a small distance of it. */
+    private fun inkRowsIn(page: ArgbImage, box: RectI, argb: Int): Int {
+        if (argb == 0) return 0
+        val red = Colors.red(argb)
+        val green = Colors.green(argb)
+        val blue = Colors.blue(argb)
+        var rows = 0
+        for (y in box.top until box.bottom) {
+            var hits = 0
+            for (x in box.left until box.right) {
+                val pixel = page.get(x, y)
+                if (kotlin.math.abs(Colors.red(pixel) - red) > FILL_COLOUR_TOLERANCE) continue
+                if (kotlin.math.abs(Colors.green(pixel) - green) > FILL_COLOUR_TOLERANCE) continue
+                if (kotlin.math.abs(Colors.blue(pixel) - blue) > FILL_COLOUR_TOLERANCE) continue
+                hits++
+                if (hits >= 2) break
+            }
+            if (hits >= 2) rows++
+        }
+        return rows
+    }
+
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
 
     /**
@@ -2410,8 +2500,15 @@ class TranslationPipeline(
             FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
             FontMode.CUSTOM -> FontFamilyKind.CUSTOM
         }
+        // The style is measured over the text itself, not over the whole erased box: the bubble's
+        // own border and tail are artwork, not lettering. It comes before the size because the ring
+        // it measures is drawn outside the fill, and the OCR box was drawn around both: reading a
+        // size from that box counts the ring as lettering and draws every outlined line bigger than
+        // its original. Taking the ring back off the line boxes leaves the ink to be measured.
+        val style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) })
+        val inkRegion = withoutRing(region, page, style)
         val result = FontEstimator.estimate(
-            region = region,
+            region = inkRegion,
             metrics = mask.metrics,
             preferredFamily = preferred,
             maxSizePx = options.render.maxTextSizePx,
@@ -2420,10 +2517,6 @@ class TranslationPipeline(
         val font = result.font
             .copy(weight = options.render.fontWeightOverride ?: result.font.weight)
             .let { it.copy(tracking = FontTracking.em(measurer, it)) }
-        // The style is measured over the text itself, not over the whole erased box: the bubble's
-        // own border and tail are artwork, not lettering. It comes first because the ring it
-        // measured is what decides how thick the translation's own ring is drawn.
-        val style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) })
         val stroke = SourceLetteringEstimator.strokeFactor(
             metrics = mask.metrics,
             estimatedSizePx = result.estimatedTextSizePx,
