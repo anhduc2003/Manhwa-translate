@@ -116,3 +116,43 @@ tasks.register<JavaExec>("realPage") {
         .split(" ")
         .filter { it.isNotBlank() }
 }
+
+tasks.register<JavaExec>("corpus") {
+    group = "application"
+    description = "Draws the synthetic page corpus with truth OCR: -Pargs=\"outDir\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.CorpusMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx2g")
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
+tasks.register<JavaExec>("stageDump") {
+    group = "application"
+    description = "Dumps detect/regions/mask/erase/fill/compose stages: -Pargs=\"image|pagesDir [ocr.json] outDir\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.StageDumpMainKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx3g")
+    (project.findProperty("truth") as String?)?.let { systemProperty("truth", it) }
+    (project.findProperty("translations") as String?)?.let { systemProperty("translations", it) }
+    (project.findProperty("regiondebug") as String?)?.let { systemProperty("regiondebug", it) }
+    (project.findProperty("glyphdebug") as String?)?.let { systemProperty("glyph.debug", it) }
+    (project.findProperty("maskprof") as String?)?.let { systemProperty("mask.prof", it) }
+    (project.findProperty("fillmodel") as String?)?.let { systemProperty("fillmodel", it) }
+    (project.findProperty("miganmodel") as String?)?.let { systemProperty("migan", it) }
+    (project.findProperty("lamamodel") as String?)?.let { systemProperty("lamamodel", it) }
+    (project.findProperty("modelside") as String?)?.let { systemProperty("modelside", it) }
+    (project.findProperty("erasedebug") as String?)?.let { systemProperty("erase.debug", it) }
+    (project.findProperty("erasemode") as String?)?.let { systemProperty("erase.mode", it) }
+    (project.findProperty("font") as String?)?.let { systemProperty("fontmode", it) }
+    (project.findProperty("comic") as String?)?.let { systemProperty("comicmode", it) }
+    (project.findProperty("comicauto") as String?)?.let { systemProperty("comicauto", it) }
+    (project.findProperty("rotations") as String?)?.let { systemProperty("rotations", it) }
+    (project.findProperty("crops") as String?)?.let { systemProperty("crops", it) }
+    args = ((project.findProperty("args") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
