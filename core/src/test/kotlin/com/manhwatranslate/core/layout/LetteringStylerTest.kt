@@ -407,6 +407,38 @@ class LetteringStylerTest {
     }
 
     @Test
+    fun `lettering inside its own ring is the colour the ring encloses`() {
+        // Cream lettering in a brown ring, on a bubble within a few levels of the cream: the eraser
+        // never masks the fill, so the only ink measured is the ring, and the block was lettered
+        // brown on brown with no outline. manhwa-pale's "Hold on to me." read #5E5249 and no ring
+        // where the page has cream letters in a 4px brown ring.
+        val bubble = Colors.opaque(247, 233, 220)
+        val cream = Colors.opaque(240, 230, 216)
+        val brown = Colors.opaque(90, 78, 68)
+
+        val style = ringedStyle(bubble, cream, brown, glyphWidth = 8, glyphHeight = 34, gap = 6, ringWidth = 6)
+
+        assertEquals(cream, style.ink, "the ring was read as the ink")
+        assertEquals(brown, style.outline, "the ring was lost")
+        assertTrue(style.outlineWidthPx >= 3f, "the ring is ${style.outlineWidthPx}px thick")
+    }
+
+    @Test
+    fun `a lighter shade of solid lettering is not taken for a fill inside a ring`() {
+        // Red lettering on a light panel: its anti-aliased edge is a lighter red, which closes
+        // around the letters the way a ring closes around a fill. It is the same ink at a lower
+        // coverage, not another colour, and reading it as a fill turned #8A3131 into #9F5B5C.
+        val panel = Colors.opaque(246, 248, 251)
+        val red = Colors.opaque(138, 49, 49)
+        val edge = Colors.opaque(159, 91, 92)
+
+        val style = ringedStyle(panel, edge, red, glyphWidth = 6, glyphHeight = 20, gap = 8, ringWidth = 2)
+
+        assertEquals(edge, style.ink, "the letters' own shade should stay the ink")
+        assertEquals(0, style.outline, "a lighter shade of the letters was read as a ring")
+    }
+
+    @Test
     fun `light letters in a dark ring are light with a dark outline, not dark`() {
         // The ring and the white core reach as deep as each other where the rings run together, so
         // the deepest pixel cannot tell them apart. Reading the ring as the ink drew the whole block
