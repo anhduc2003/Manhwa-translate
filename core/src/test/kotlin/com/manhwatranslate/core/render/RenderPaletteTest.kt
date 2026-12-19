@@ -15,6 +15,11 @@ import org.junit.jupiter.api.Test
 
 class RenderPaletteTest {
 
+    private companion object {
+        /** The floor a small block is drawn to, as the palette applies it. */
+        const val SMALL_TEXT_FLOOR = 4.5f
+    }
+
     private val layout = TextLayoutEngine(FakeMonospaceMeasurer()).layout("Xin chào", RectI(10, 10, 90, 50))
 
     private fun page(color: Int) = ArgbImage(100, 60, IntArray(100 * 60) { color })
@@ -43,39 +48,51 @@ class RenderPaletteTest {
     }
 
     @Test
-    fun `ink the colour of the bubble is not a colour the artist chose`() {
-        // A crimson caption on a crimson bubble, the page that came back unreadable.
+    fun `an ink the colour of its own bubble is moved just enough to read, keeping its hue`() {
+        // A crimson caption on a crimson bubble: still the artist's colour, so it is lifted along
+        // its own lightness until it reads instead of being swapped for this app's off-white.
         val bubble = 0xFFB01010.toInt()
+        val crimson = 0xFFC81818.toInt()
         val palette = RenderPalette.forBlock(
             page(bubble),
             layout,
             RenderStyle(),
-            originalTextColorArgb = 0xFFC81818.toInt(),
+            originalTextColorArgb = crimson,
         )
 
         assertTrue(
-            Colors.contrastRatio(palette.text, bubble) >= 2f,
-            "ink ${Integer.toHexString(palette.text)} on a $bubble bubble cannot be read",
+            Colors.contrastRatio(palette.text, bubble) >= 4.5f,
+            "ink ${Integer.toHexString(palette.text)} on a $bubble bubble still cannot be read",
         )
-        assertEquals(0xFFF6F6F6.toInt(), palette.text)
+        assertTrue(
+            Colors.red(palette.text) > Colors.green(palette.text) && Colors.red(palette.text) > Colors.blue(palette.text),
+            "the ink is still a red: ${Integer.toHexString(palette.text)}",
+        )
     }
 
     @Test
-    fun `a line colour too close to the paper keeps the block ink`() {
-        // A pale teal reads on white only barely; the block's own ink is the safer lettering.
+    fun `a line colour too close to the paper is darkened, not dropped`() {
+        // A pale teal on white: the line's own colour is the artist's, so it is darkened until it
+        // reads rather than re-lettered in the block's ink.
         val block = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
         val pale = 0xFF9BD8CB.toInt()
+        val line = RenderPalette.forLine(block, RenderStyle(), pale)
 
-        assertEquals(block, RenderPalette.forLine(block, RenderStyle(), pale))
+        assertTrue(
+            Colors.contrastRatio(line.text, block.backgroundArgb) >= block.contrastFloor,
+            "the line still cannot be read: ${Integer.toHexString(line.text)}",
+        )
+        assertTrue(Colors.green(line.text) > Colors.red(line.text), "the line is still a teal")
     }
 
     @Test
-    fun `a line keeps the block color unless its own ink is a colour the artist chose`() {
+    fun `a line's own ink from the source is drawn as it is when it reads`() {
         val block = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = 0)
         val crimson = 0xFFC0392B.toInt()
 
-        assertEquals(block, RenderPalette.forLine(block, RenderStyle(), 0xFF202020.toInt()))
+        assertEquals(0xFF202020.toInt(), RenderPalette.forLine(block, RenderStyle(), 0xFF202020.toInt()).text)
         assertEquals(crimson, RenderPalette.forLine(block, RenderStyle(), crimson).text)
+        assertEquals(block, RenderPalette.forLine(block, RenderStyle(), originalTextColorArgb = 0))
     }
 
     private fun pageWithShadow() = LetteringStyle(
@@ -126,61 +143,137 @@ class RenderPaletteTest {
         assertEquals(3f, unmeasured!!.offsetX, 0.001f)
     }
 
-    private fun inkFor(sourceInk: Int, background: Int = 0xFFFFFFFF.toInt()): Int = RenderPalette.forBlock(
+    private fun inkFor(
+        sourceInk: Int,
+        background: Int = 0xFFFFFFFF.toInt(),
+        textSizePx: Float = layout.textSizePx,
+    ): Int = RenderPalette.forBlock(
         page(background),
-        layout,
+        layout.copy(textSizePx = textSizePx),
         RenderStyle(),
         originalTextColorArgb = sourceInk,
     ).text
 
     @Test
-    fun `a colour the artist chose is kept, the page's own black and grey are not`() {
-        val standard = RenderStyle().textColor
+    fun `every measured ink that reads is drawn exactly as the artist set it`() {
+        // Colours, navy, greys and near-blacks alike: the page's ink is the page's, so a translation
+        // is lettered in it and not in this app's own black.
         val table = listOf(
-            // Every one of these is visibly more colourful than the white bubble it sits on, so it
-            // is a colour somebody picked and the translation is lettered in it.
-            0xFFC0392B.toInt() to 0xFFC0392B.toInt(),
-            0xFFD4AF37.toInt() to 0xFFD4AF37.toInt(),
-            0xFF2E8B57.toInt() to 0xFF2E8B57.toInt(),
-            0xFF6A4C93.toInt() to 0xFF6A4C93.toInt(),
-            0xFFB03A2E.toInt() to 0xFFB03A2E.toInt(),
-            0xFF6C4A94.toInt() to 0xFF6C4A94.toInt(),
-            0xFF70489A.toInt() to 0xFF70489A.toInt(),
-            0xFF1E5FD0.toInt() to 0xFF1E5FD0.toInt(),
-            // Dark blues are colours too: this is the navy a real page was lettered in, and
-            // re-lettering it in black was the bug the reader reported.
-            0xFF2B488C.toInt() to 0xFF2B488C.toInt(),
-            0xFF2C569E.toInt() to 0xFF2C569E.toInt(),
-            0xFF2C3E8C.toInt() to 0xFF2C3E8C.toInt(),
-            0xFF3A6EA5.toInt() to 0xFF3A6EA5.toInt(),
-            0xFF2E4A73.toInt() to 0xFF2E4A73.toInt(),
-            // Greys, near-blacks and a steel blue too colourless to be anything but the page's ink.
-            0xFF7A8FA8.toInt() to standard,
-            0xFF404040.toInt() to standard,
-            0xFF111111.toInt() to standard,
+            0xFFC0392B.toInt(),
+            0xFF6A4C93.toInt(),
+            0xFFB03A2E.toInt(),
+            0xFF1E5FD0.toInt(),
+            0xFF2B488C.toInt(),
+            0xFF2C569E.toInt(),
+            0xFF3A6EA5.toInt(),
+            0xFF2E4A73.toInt(),
+            0xFF404040.toInt(),
+            0xFF111111.toInt(),
         )
-        for ((source, expected) in table) {
+        for (source in table) {
             assertEquals(
-                expected,
+                source,
                 inkFor(source),
-                "source ${Integer.toHexString(source)} should letter as ${Integer.toHexString(expected)}, " +
-                    "chroma ${Colors.chroma(source)}, hue ${Colors.hueDegrees(source)}",
+                "source ${Integer.toHexString(source)} should be drawn as it is, " +
+                    "contrast ${Colors.contrastRatio(source, 0xFFFFFFFF.toInt())}",
             )
         }
     }
 
     @Test
-    fun `a tinted page lifts its lettering with it, so a cast is not a choice`() {
-        // The same navy twice. On a white bubble the artist chose it; on a page whose paper is
-        // tinted nearly as blue, the lettering is only blue because the page is, and it has to come
-        // out in the standard ink or a reader thinks the original text is still there.
+    fun `an ink is moved only as far as the floor demands`() {
+        // The move is minimal in lightness: the drawn ink sits on the contrast floor, not below it
+        // and no further below than the rounding of a colour can help.
+        val white = 0xFFFFFFFF.toInt()
+        val pale = 0xFFE8C0A0.toInt()
+        val drawn = inkFor(pale, background = white)
+        val floor = RenderPaletteTest.SMALL_TEXT_FLOOR
+        val target = (1.05f / floor) - 0.05f
+
+        assertTrue(Colors.contrastRatio(drawn, white) >= floor, "the ink has to read")
+        assertEquals(
+            target,
+            Colors.relativeLuminance(drawn),
+            0.02f,
+            "the ink was moved past the floor: #%08X".format(drawn),
+        )
+    }
+
+    @Test
+    fun `the floor only drops for lettering the size of a caption`() {
+        assertEquals(4.5f, TextPalette.contrastFloorAt(19f))
+        assertEquals(3.0f, TextPalette.contrastFloorAt(TextPalette.LARGE_TEXT_PX))
+        assertEquals(3.0f, TextPalette.contrastFloorAt(42f))
+    }
+
+    @Test
+    fun `the same ink is moved for small lettering and kept for large`() {
+        // A mid grey reads at 3.28 on white: enough for lettering 18 pt and up, not enough for
+        // ordinary text. The floor is what changes the drawing, not the ink.
+        val grey = 0xFF8E8E8E.toInt()
+        val small = inkFor(grey, textSizePx = 19f)
+        val large = inkFor(grey, textSizePx = 26f)
+
+        assertEquals(grey, large, "a large block keeps the page's grey")
+        assertTrue(small != grey, "a small block moves it")
+        assertTrue(
+            Colors.contrastRatio(small, 0xFFFFFFFF.toInt()) >= TextPalette.SMALL_TEXT_CONTRAST,
+            "and moves it all the way to the small-text floor: #%08X".format(small),
+        )
+    }
+
+    @Test
+    fun `only a block with no measured ink falls back to this app's ink`() {
+        val white = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = null,
+        )
+        assertEquals(0xFF101010.toInt(), white.text)
+        assertTrue(!white.usedStandardInk, "nothing was measured, so nothing was replaced")
+
+        val dark = RenderPalette.forBlock(
+            page(0xFF15151B.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = null,
+        )
+        assertEquals(0xFFF6F6F6.toInt(), dark.text)
+    }
+
+    @Test
+    fun `an ink too pale to read on white is darkened until it reads, keeping its hue`() {
+        // Gold, sea green and steel blue on a white bubble are all below the floor: each is moved
+        // along its own lightness and comes out the same colour, only darker.
+        val table = listOf(0xFFD4AF37.toInt(), 0xFF2E8B57.toInt(), 0xFF7A8FA8.toInt())
+        for (source in table) {
+            val drawn = inkFor(source)
+            assertTrue(
+                Colors.contrastRatio(drawn, 0xFFFFFFFF.toInt()) >= 4.5f,
+                "source ${Integer.toHexString(source)} drew ${Integer.toHexString(drawn)} and still cannot be read",
+            )
+            assertTrue(
+                Colors.distance(drawn, source) in 0.5f..160f,
+                "the ink is the source colour, only darkened as far as the floor asks: ${Integer.toHexString(drawn)}",
+            )
+            val hueDrift = kotlin.math.abs(Colors.hueDegrees(drawn) - Colors.hueDegrees(source))
+            assertTrue(
+                hueDrift < 3f || Colors.chroma(source) < 12f,
+                "the hue was kept: ${Colors.hueDegrees(drawn)} vs ${Colors.hueDegrees(source)}",
+            )
+        }
+    }
+
+    @Test
+    fun `a page cast does not repaint the lettering`() {
+        // The same navy twice: on a white bubble and on a page whose paper is tinted nearly as blue.
+        // Either way the artist lettered navy, and the translation is lettered navy.
         val navy = 0xFF2E4A73.toInt()
         assertEquals(navy, inkFor(navy, background = 0xFFFFFFFF.toInt()))
-        assertEquals(
-            RenderStyle().textColor,
-            inkFor(navy, background = 0xFFA8C0E8.toInt()),
-            "a navy lifted by the page's own cast is the page's ink",
-        )
+        assertEquals(navy, inkFor(navy, background = 0xFFA8C0E8.toInt()), "the cast is the page's, not the ink's")
         assertTrue(
             Colors.chroma(0xFFA8C0E8.toInt()) > 18f,
             "the tinted page has chroma of its own: ${Colors.chroma(0xFFA8C0E8.toInt())}",
@@ -188,11 +281,16 @@ class RenderPaletteTest {
     }
 
     @Test
-    fun `the page's own ink on a dark bubble comes out light`() {
-        // A near-black and a washed-out grey: neither is a colour, so both take the standard ink,
-        // which on this paper is the light one.
-        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFF111111.toInt(), background = 0xFF15151B.toInt()))
-        assertEquals(0xFFF6F6F6.toInt(), inkFor(0xFFEDEDED.toInt(), background = 0xFF15151B.toInt()))
+    fun `a dark ink on a dark bubble is lifted until it reads, keeping its tone`() {
+        // A near-black lifted along its own lightness until it reads; a light grey that already
+        // reads is left exactly as the artist set it.
+        val lifted = inkFor(0xFF111111.toInt(), background = 0xFF15151B.toInt())
+        assertTrue(
+            Colors.contrastRatio(lifted, 0xFF15151B.toInt()) >= 4.5f,
+            "the lifted ink still cannot be read: ${Integer.toHexString(lifted)}",
+        )
+        assertTrue(Colors.distance(lifted, 0xFF111111.toInt()) > 60f, "the ink was lifted, not kept dark")
+        assertEquals(0xFFEDEDED.toInt(), inkFor(0xFFEDEDED.toInt(), background = 0xFF15151B.toInt()))
     }
 
     @Test
@@ -344,7 +442,7 @@ class RenderPaletteTest {
 
         assertEquals(cream, palette.text)
 
-        // A plain light grey is still the page's ink and still comes out in the standard tone.
+        // A plain light grey that reads on the panel is the page's ink too, drawn as measured.
         val grey = RenderPalette.forBlock(
             page(dark),
             layout,
@@ -352,7 +450,7 @@ class RenderPaletteTest {
             originalTextColorArgb = 0,
             lettering = LetteringStyle(ink = 0xFFEDEDED.toInt()),
         )
-        assertEquals(0xFFF6F6F6.toInt(), grey.text)
+        assertEquals(0xFFEDEDED.toInt(), grey.text)
     }
 
     @Test
@@ -400,9 +498,16 @@ class RenderPaletteTest {
                 lettering = LetteringStyle(ink = 0xFFFDFDFD.toInt()),
             )
             for ((source, palette) in listOf("giấy" to dark, "chữ sáng" to light)) {
+                // The guarantee the policy makes: whatever ink was measured, what is drawn reads
+                // on the paper it lands on.
                 assertTrue(
-                    Colors.contrastRatio(palette.text, palette.backgroundArgb) >= 1.35f,
-                    "$name / $source: #%08X cannot be read on #%08X".format(palette.text, palette.backgroundArgb),
+                    Colors.contrastRatio(palette.text, palette.backgroundArgb) >= palette.contrastFloor,
+                    "$name / $source: #%08X reads at %.2f on #%08X, under the %.1f floor".format(
+                        palette.text,
+                        Colors.contrastRatio(palette.text, palette.backgroundArgb),
+                        palette.backgroundArgb,
+                        palette.contrastFloor,
+                    ),
                 )
                 if (palette.stroke != 0) {
                     assertTrue(
@@ -410,8 +515,9 @@ class RenderPaletteTest {
                         "$name / $source: the ring is a shade of the ink it surrounds",
                     )
                     assertTrue(
-                        Colors.contrastRatio(palette.stroke, palette.backgroundArgb) >= 1.35f,
-                        "$name / $source: the ring is a shade of the paper under it",
+                        Colors.contrastRatio(palette.stroke, palette.backgroundArgb) >= 1.35f ||
+                            Colors.distance(palette.stroke, palette.backgroundArgb) >= 40f,
+                        "$name / $source: the ring cannot be seen on the paper under it",
                     )
                 }
             }
@@ -428,15 +534,22 @@ class RenderPaletteTest {
         val onRed = RenderPalette.forBlock(page(red), layout, RenderStyle(), 0, lettering = source)
         assertEquals(black, onRed.stroke, "a black ring around white letters on a red bubble is a design")
 
-        // On white paper the same source is lettered in the dark standard ink, and the ring that was
-        // a border around white letters is now the ink's own colour: it would only thicken them.
+        // On white paper the same white ink is darkened until it reads, and the ring that was a
+        // border around white letters is now a shade of the ink: it would only thicken them.
         val onWhite = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), 0, lettering = source)
-        assertEquals(RenderStyle().textColor, onWhite.text)
-        assertEquals(0, onWhite.stroke, "a black ring around black letters separates nothing")
+        assertTrue(Colors.contrastRatio(onWhite.text, 0xFFFFFFFF.toInt()) >= 4.5f)
+        // The ring reads here only because the ink was darkened: a black ring around a near-black
+        // ink is that ink drawn twice, and the palette drops it.
+        if (onWhite.stroke != 0) {
+            assertTrue(
+                Colors.contrastRatio(onWhite.stroke, onWhite.text) >= 2f,
+                "the surviving ring is a shade of the ink",
+            )
+        }
     }
 
     @Test
-    fun `a pale ink the paper cannot carry becomes the standard ink on every pale paper`() {
+    fun `a pale ink the paper cannot carry is darkened on every pale paper, keeping its yellow`() {
         for (paper in listOf(0xFFFFFFFF.toInt(), 0xFFF7F6F2.toInt(), 0xFFEDEDEF.toInt(), 0xFFF4E3A1.toInt())) {
             val palette = RenderPalette.forBlock(
                 page(paper),
@@ -445,32 +558,47 @@ class RenderPaletteTest {
                 originalTextColorArgb = 0,
                 lettering = LetteringStyle(ink = 0xFFFFE9A8.toInt()),
             )
-            assertEquals(
-                RenderStyle().textColor,
-                palette.text,
-                "pale yellow on #%08X has to come out in the standard ink".format(paper),
+            assertTrue(
+                Colors.contrastRatio(palette.text, paper) >= palette.contrastFloor,
+                "pale yellow on #%08X still cannot be read: #%08X".format(paper, palette.text),
+            )
+            assertTrue(
+                Colors.red(palette.text) >= Colors.blue(palette.text) && Colors.green(palette.text) >= Colors.blue(palette.text),
+                "the ink is still a yellow on #%08X: #%08X".format(paper, palette.text),
             )
         }
     }
 
     @Test
-    fun `light source lettering on a coloured bubble stays light`() {
-        // White dialogue on a dusty rose panel. Black would score a higher ratio there, but the
-        // artist lettered the bubble light and the translation is lettered light too.
+    fun `light source lettering on a dark panel is kept exactly, and lifted only where it must be`() {
+        // White dialogue on a dusty rose panel: large lettering clears the lower floor and is left
+        // exactly as the artist set it; small lettering is lifted just far enough to read.
         val rose = 0xFFC97E8E.toInt()
-        val palette = RenderPalette.forBlock(
+        val large = RenderPalette.forBlock(
+            page(rose),
+            layout.copy(textSizePx = 30f),
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = 0xFFFFFFFF.toInt()),
+        )
+        assertEquals(0xFFFFFFFF.toInt(), large.text, "large white lettering on the rose panel is kept")
+        assertTrue(Colors.contrastRatio(large.text, rose) >= 3f)
+
+        val small = RenderPalette.forBlock(
             page(rose),
             layout,
             RenderStyle(),
             originalTextColorArgb = 0,
             lettering = LetteringStyle(ink = 0xFFFFFFFF.toInt()),
         )
-
-        assertEquals(0xFFF6F6F6.toInt(), palette.text)
+        assertTrue(
+            Colors.contrastRatio(small.text, rose) >= small.contrastFloor,
+            "small white lettering has to be moved to read: #%08X".format(small.text),
+        )
     }
 
     @Test
-    fun `a washed out pale ink on white paper still lands on the dark ink`() {
+    fun `a washed out pale ink on white paper is darkened, and stays grey`() {
         val palette = RenderPalette.forBlock(
             page(0xFFFFFFFF.toInt()),
             layout,
@@ -479,7 +607,12 @@ class RenderPaletteTest {
             lettering = LetteringStyle(ink = 0xFFB0B0B0.toInt()),
         )
 
-        assertEquals(RenderStyle().textColor, palette.text, "a pale ink cannot choose the light tone on white paper")
+        assertTrue(
+            Colors.contrastRatio(palette.text, 0xFFFFFFFF.toInt()) >= palette.contrastFloor,
+            "the ink still cannot be read: #%08X".format(palette.text),
+        )
+        assertEquals(Colors.red(palette.text), Colors.green(palette.text), "a grey stays grey")
+        assertEquals(Colors.green(palette.text), Colors.blue(palette.text), "a grey stays grey")
     }
 
     @Test
@@ -493,7 +626,7 @@ class RenderPaletteTest {
 
     @Test
     fun `a default shadow is kept over an ink it separates from`() {
-        val gold = 0xFFD4AF37.toInt()
+        val gold = 0xFFC0392B.toInt()
         val palette = RenderPalette.forBlock(page(0xFFFFFFFF.toInt()), layout, RenderStyle(), originalTextColorArgb = gold)
 
         assertEquals(gold, palette.text)

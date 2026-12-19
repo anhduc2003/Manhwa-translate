@@ -288,7 +288,7 @@ class LetteringStylerTest {
     }
 
     @Test
-    fun `a neutral source ink is lettered in the standard ink and says so`() {
+    fun `a neutral source ink is darkened until it reads and is still reported as measured`() {
         val image = blank()
         // Grey enough to be seen, and still grey: the source's own ink, not a chosen colour.
         val pale = Colors.opaque(220, 220, 222)
@@ -303,16 +303,20 @@ class LetteringStylerTest {
             lettering = style,
         )
 
-        assertTrue(palette.usedStandardInk, "the source ink was not a colour the artist chose")
-        assertTrue(!palette.fellBackToAutoContrast, "nothing was dropped for being unreadable")
-        assertEquals(com.manhwatranslate.core.render.RenderStyle().textColor, palette.text)
+        // The page's ink is the page's: a grey that cannot be read on white is darkened, not
+        // replaced by this app's black.
+        assertTrue(
+            com.manhwatranslate.core.image.Colors.contrastRatio(palette.text, palette.backgroundArgb) >= palette.contrastFloor,
+            "the drawn ink reads on the paper",
+        )
+        assertTrue(!palette.usedStandardInk, "the measured grey is the block's ink")
         assertEquals(style.ink, palette.measuredInk, "the report still knows what the source used")
     }
 
     @Test
-    fun `a coloured ink the paper would swallow falls back to the standard one`() {
-        // A brown-orange ink on a paper of almost the same tone: a colour worth keeping, but not
-        // on this page.
+    fun `a coloured ink the paper would swallow is moved along its own lightness until it reads`() {
+        // A brown-orange ink on a paper of almost the same tone: the colour is the artist's, so it
+        // is darkened until it reads rather than swapped for this app's ink.
         val weak = ArgbImage.filled(width, height, Colors.opaque(120, 96, 74))
         val style = LetteringStyle(ink = Colors.opaque(150, 96, 54))
         val layout = TextLayoutEngine(FakeMonospaceMeasurer()).layout("Xin chào", RectI(60, 30, 200, 180))
@@ -325,8 +329,12 @@ class LetteringStylerTest {
             lettering = style,
         )
 
-        assertTrue(palette.fellBackToAutoContrast, "the measurement was dropped and the report says so")
-        assertTrue(palette.text != style.ink, "the block is drawn in a colour that can be read")
+        assertTrue(
+            com.manhwatranslate.core.image.Colors.contrastRatio(palette.text, palette.backgroundArgb) >= palette.contrastFloor,
+            "the block is drawn in a colour that can be read",
+        )
+        assertTrue(palette.text != style.ink, "a swallowed ink is moved, not drawn as it was")
+        assertTrue(palette.text != com.manhwatranslate.core.render.RenderStyle().textColor, "and not replaced either")
     }
 
     /**
