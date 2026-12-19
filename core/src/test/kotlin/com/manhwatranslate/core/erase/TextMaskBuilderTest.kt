@@ -75,6 +75,112 @@ class TextMaskBuilderTest {
     )
 
     @Test
+    fun `a two-pixel stroke is measured in its own ink, not in the colour of its rim`() {
+        // A 2 px stroke carries no pure pixel: the rasteriser writes two dark columns and lighter
+        // rims on each side, and the rims hold twice the pixels. The cluster that wins the count is
+        // the rim, so the region reports a mid grey that is on the page nowhere — and the
+        // translation is drawn, and the fill painted, in that grey.
+        val paper = Colors.opaque(250, 250, 252)
+        val ink = Colors.opaque(81, 86, 95)
+        val image = ArgbImage.filled(220, 120, paper)
+        val core = blend(paper, ink, 0.90f)
+        val rim = blend(paper, ink, 0.45f)
+        val edge = blend(paper, ink, 0.30f)
+        for (left in 40 until 176 step 10) {
+            for (y in 40 until 80) {
+                image.set(left, y, edge)
+                image.set(left + 1, y, rim)
+                image.set(left + 2, y, rim)
+                image.set(left + 3, y, core)
+                image.set(left + 4, y, core)
+                image.set(left + 5, y, core)
+                image.set(left + 6, y, rim)
+                image.set(left + 7, y, rim)
+                image.set(left + 8, y, edge)
+            }
+        }
+        val box = RectI(36, 36, 180, 84)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(RectI(40, 40, 176, 80), "hello")),
+            text = "hello",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        val toCore = Colors.distance(mask.inkArgb, core)
+        val toRim = Colors.distance(mask.inkArgb, rim)
+        assertTrue(
+            toCore < toRim,
+            "the ink was read off the rim: #%08X is %f from the core and %f from the rim"
+                .format(mask.inkArgb, toCore, toRim),
+        )
+        assertTrue(Colors.luminance(mask.inkArgb) < 140f, "the ink is the rim's grey: #%08X".format(mask.inkArgb))
+    }
+
+    @Test
+    fun `white lettering with a black outline keeps its own ink`() {
+        // The rim rule must not walk a bright glyph down into its outline: the white is the ink and
+        // the black is the outline, and the outline is not on the paper-white line.
+        val paper = Colors.opaque(70, 75, 85)
+        val image = ArgbImage.filled(240, 130, paper)
+        for (stem in 0 until 5) {
+            val left = 50 + stem * 30
+            for (y in 44 until 84) {
+                for (dx in 0 until 16) image.set(left + dx, y, Colors.opaque(12, 12, 14))
+            }
+            for (y in 47 until 81) {
+                for (dx in 3 until 13) image.set(left + dx, y, Colors.opaque(250, 250, 252))
+            }
+        }
+        val box = RectI(46, 40, 214, 88)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(RectI(50, 44, 210, 84), "hello")),
+            text = "hello",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(
+            Colors.luminance(mask.inkArgb) > 200f,
+            "the white of the letters was lost to its outline: #%08X".format(mask.inkArgb),
+        )
+    }
+
+    @Test
+    fun `dark lettering on dark art keeps its own ink`() {
+        // The art around the letters is deeper than the letters and sits next to them; the rim rule
+        // must not take it for the core of the strokes.
+        val image = ArgbImage.filled(240, 130, Colors.opaque(120, 124, 132))
+        for (y in 30 until 100) {
+            for (x in 30 until 210) image.set(x, y, Colors.opaque(52, 56, 66))
+        }
+        for (stem in 0 until 5) {
+            val left = 50 + stem * 30
+            for (y in 52 until 76) {
+                for (dx in 0 until 8) image.set(left + dx, y, Colors.opaque(88, 92, 100))
+            }
+        }
+        val box = RectI(46, 48, 200, 80)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(RectI(50, 52, 196, 76), "hello")),
+            text = "hello",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(
+            Colors.luminance(mask.inkArgb) > 60f,
+            "the art was taken for the ink of the letters: #%08X".format(mask.inkArgb),
+        )
+    }
+
+    @Test
     fun `mask covers the lettering`() {
         val mask = requireNotNull(builder.build(page(), region()))
         val insideText = mask.at(textBlock.centerX - mask.left, textBlock.centerY - mask.top)
