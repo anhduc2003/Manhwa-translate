@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.scan
 
+import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.ComicMode
@@ -25,6 +26,13 @@ data class SfxAnalysis(
  * around them is busy and their letters are large relative to the page.
  */
 object SfxFilter {
+
+    /** Share of the surround one quantised colour must cover to count as the paper behind text. */
+    private const val PAPER_SHARE = 0.58f
+    /** A bubble's paper is bright; a glow, a shaded panel or artwork around text is not. */
+    private const val PAPER_LUMINANCE = 170f
+    /** Glyph height, as a share of the page width, at which lettering is display type. */
+    private const val DISPLAY_HEIGHT = 0.07f
 
     fun analyze(
         image: ArgbImage,
@@ -56,8 +64,17 @@ object SfxFilter {
         // is the whole sentence, which is what the old division by letter count approximated.
         val lineHeight = if (region.lines.isEmpty()) region.box.height else medianLineHeight(region)
         val lineWidth = if (region.lines.isEmpty()) region.box.width else medianLineWidth(region)
-        val vertical = lineHeight > lineWidth * 1.4f
-        val glyphHeight = if (vertical) lineWidth.toFloat() else lineHeight.toFloat()
+        // A turned reading's box is the axis-aligned corner of the line, wider and much taller than
+        // the lettering drawn at that angle: a 96px line at 12 degrees measures 223px tall. Sizing
+        // the letters from that box made display lettering look like a page-filling paragraph and
+        // a normal line look like a shout, so the turn is undone first.
+        val (uprightWidth, uprightHeight) = if (region.rotationDegrees != 0f) {
+            OcrGeometry.uprightSize(RectI(0, 0, lineWidth, lineHeight), region.rotationDegrees)
+        } else {
+            lineWidth to lineHeight
+        }
+        val vertical = uprightHeight > uprightWidth * 1.4f
+        val glyphHeight = (if (vertical) uprightWidth else uprightHeight).toFloat()
         val relativeHeight = glyphHeight / pageWidth.toFloat()
         if (relativeHeight > 0.055f) {
             score += 2
@@ -66,17 +83,28 @@ object SfxFilter {
             score += 1
             reasons += "chữ lớn"
         }
-        // White-on-black effects and giant hand-drawn kana have a quiet surround too: the black
-        // panel behind them looks like uniform paper. A single glyph several percent of the page
-        // wide is artwork, not a bubble line, even when that test would otherwise subtract points.
-        if (letters <= 2 && relativeHeight > 0.06f) {
-            reasons += "một ký tự hiển thị lớn trên tranh"
-            return SfxAnalysis(true, maxOf(score, sensitivity.threshold), reasons)
-        }
 
+        val words = region.text.split(' ').count { word -> word.any { it.isLetter() } }
         val surround = surroundStats(image, region)
+        // Display lettering is drawn on the artwork: a uniform glow, shaded panel or splash page
+        // reads as "quiet paper" to the surround test, so the size points were subtracted and a
+        // shout as tall as a sixth of the page came out as dialogue and was painted over. Two
+        // signals separate it from a bubble line: the letters fill a large share of the page, and
+        // the text is a word or two of capitals rather than a sentence. Bubble paper is bright, so
+        // a big shout inside a white bubble keeps its dialogue reading.
+        val bubblePaper = surround.dominantShare >= PAPER_SHARE &&
+            Colors.luminance(surround.dominantArgb) >= PAPER_LUMINANCE
+        val capsOnly = region.text.any { it.isLetter() } && region.text.none { it.isLowerCase() }
+        val displayType = (letters <= 2 && relativeHeight > 0.06f) ||
+            (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && capsOnly)
+        if (displayType && !bubblePaper) {
+            reasons += "chữ hiển thị lớn trên tranh"
+            // A definite reading, so the reported score does not depend on the setting: mixing the
+            // threshold into it made the low setting report a higher score than the high one.
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
         when {
-            surround.dominantShare >= 0.58f -> {
+            surround.dominantShare >= PAPER_SHARE -> {
                 // Mostly uniform bubble paper or UI panel around the text even if spiky outlines
                 // or glowing borders cross part of the band.
                 score -= 2
@@ -121,7 +149,6 @@ object SfxFilter {
         // A sound effect is one shout: "BAM", "CRASH". Two words with a sentence shape are
         // dialogue even when the letters are large and the bubble is drawn on the artwork, which
         // is exactly what a spiky speech balloon looks like from the outside.
-        val words = region.text.split(' ').count { word -> word.any { it.isLetter() } }
         val hasSentenceCue = region.text.contains("...") || region.text.endsWith("?") || region.text.endsWith("!")
         if ((words >= 2 && letters >= 8) || (words >= 2 && letters >= 5 && (hasSentenceCue || surround.dominantShare >= 0.42f))) {
             reasons += "câu thoại, không phải hiệu ứng"
@@ -134,12 +161,13 @@ object SfxFilter {
         return SfxAnalysis(score >= sensitivity.threshold, score, reasons)
     }
 
-    private data class SurroundStats(val stdDev: Float, val dominantShare: Float)
+    private data class SurroundStats(val stdDev: Float, val dominantShare: Float, val dominantArgb: Int)
 
     /** Standard deviation and dominant-paper coverage in a band just outside the text box. */
     private fun surroundStats(image: ArgbImage, region: TextRegion): SurroundStats {
         val band = (region.box.width / 40).coerceIn(4, 10)
-        val outer = region.box.expanded(band).clamped(image.width, image.height) ?: return SurroundStats(0f, 1f)
+        val outer = region.box.expanded(band).clamped(image.width, image.height)
+            ?: return SurroundStats(0f, 1f, Colors.opaque(255, 255, 255))
         val inner = region.box.expanded(-1)
         var sum = 0.0
         var sumSquares = 0.0
@@ -162,13 +190,19 @@ object SfxFilter {
                 count++
             }
         }
-        if (count < 24) return SurroundStats(0f, 1f)
+        if (count < 24) return SurroundStats(0f, 1f, Colors.opaque(255, 255, 255))
         val mean = sum / count
         val variance = sumSquares / count - mean * mean
         val stdDev = if (variance <= 0.0) 0f else kotlin.math.sqrt(variance).toFloat()
-        val maxBucket = counts.values.maxOrNull() ?: 0
-        val dominantShare = maxBucket.toFloat() / count.toFloat()
-        return SurroundStats(stdDev, dominantShare)
+        val dominant = counts.maxByOrNull { it.value }?.key ?: 0
+        val dominantShare = (counts[dominant] ?: 0).toFloat() / count.toFloat()
+        // The bucket's centre colour, so the caller can ask how bright the paper is.
+        val dominantArgb = Colors.opaque(
+            ((dominant shr 8 and 0xF) shl 4) + 8,
+            ((dominant shr 4 and 0xF) shl 4) + 8,
+            ((dominant and 0xF) shl 4) + 8,
+        )
+        return SurroundStats(stdDev, dominantShare, dominantArgb)
     }
 
     private fun medianLineHeight(region: TextRegion): Int =

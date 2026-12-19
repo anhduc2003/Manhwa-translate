@@ -46,6 +46,19 @@ class RegionGrouperTest {
     }
 
     @Test
+    fun `a bubble with wide leading joins into one region`() {
+        val image = whitePage()
+        // Leading of 28px above 30px lettering is 0.93x the line height: the usual manhwa bubble
+        // is set looser than the 0.9x the grouper used to accept, so one bubble arrived as one
+        // block per line and every line was translated as a sentence of its own.
+        val upper = block(RectI(80, 100, 300, 130), "TOI DA KHONG")
+        val lower = block(RectI(60, 158, 320, 188), "NGHI RANG BUOC")
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+        assertEquals(1, grouped.size, "wide leading split one bubble: ${grouped.size}")
+        assertEquals("TOI DA KHONG NGHI RANG BUOC", grouped.first().text)
+    }
+
+    @Test
     fun `blocks separated by artwork stay apart`() {
         val image = whitePage()
         for (y in 168 until 200) {
