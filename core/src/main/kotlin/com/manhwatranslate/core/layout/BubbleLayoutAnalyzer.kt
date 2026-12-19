@@ -69,6 +69,19 @@ object BubbleLayoutAnalyzer {
     /** |cos| at [FIT_QUANTILE] for directions spread evenly around the circle. */
     private const val QUANTILE_COS = 0.924f
 
+    /**
+     * How far past the lettering the interior may reach, in either direction, as a multiple of the
+     * lettering's own box.
+     *
+     * A bubble can be many times the size of the line inside it — one short caption in a tall
+     * sphere is a tenth of its height — and a caller deciding whether a measurement is really the
+     * bubble around this text has to refuse an interior that far past it, because the same shape
+     * also describes a wall missed and a ray that crossed the page. Handing back the part of the
+     * interior that scales with the lettering keeps the measurement usable there: the text is set
+     * in the bubble's own space instead of in the line box, which is a third of the size.
+     */
+    private const val MAX_INTERIOR_GROWTH = 4f
+
     /** A row this much narrower than the widest row is a bubble tail, not somewhere to set text. */
     private const val BODY_SHARE = 0.35f
     private const val SPAN_SMOOTHING = 3
@@ -160,9 +173,31 @@ object BubbleLayoutAnalyzer {
         val raw = polygonBounds(px, py, cleaned) ?: return fallback
         val spans = rowSpans(px, py, raw) ?: return fallback
         val body = bodyRows(spans.first, spans.second) ?: return fallback
-        val bounds = RectI(raw.left, raw.top + body.first, raw.right, raw.top + body.last + 1)
-        val lefts = spans.first.copyOfRange(body.first, body.last + 1)
-        val rights = spans.second.copyOfRange(body.first, body.last + 1)
+        val fitted = RectI(raw.left, raw.top + body.first, raw.right, raw.top + body.last + 1)
+        // The interior is handed back scaled to the lettering: the part of the bubble a block of
+        // this size can be set in without the caller having to believe in a shape nine times the
+        // line it surrounds. Rows outside the cap are dropped and the rest are trimmed to it, so
+        // what comes back is the bubble's own outline, closer in.
+        val capWidth = (base.width * MAX_INTERIOR_GROWTH).roundToInt()
+        val capHeight = (base.height * MAX_INTERIOR_GROWTH).roundToInt()
+        val cap = RectI(
+            base.centerX - capWidth / 2,
+            base.centerY - capHeight / 2,
+            base.centerX - capWidth / 2 + capWidth,
+            base.centerY - capHeight / 2 + capHeight,
+        )
+        val firstRow = (max(fitted.top, cap.top) - fitted.top).coerceIn(0, body.last - body.first)
+        val lastRow = (min(fitted.bottom, cap.bottom) - fitted.top).coerceIn(firstRow + 1, body.last - body.first + 1)
+        if (lastRow - firstRow < 3) return fallback
+        val bounds = RectI(fitted.left, fitted.top + firstRow, fitted.right, fitted.top + lastRow)
+        val lefts = IntArray(lastRow - firstRow) { index ->
+            max(spans.first[body.first + firstRow + index], cap.left)
+        }
+        val rights = IntArray(lastRow - firstRow) { index ->
+            min(spans.second[body.first + firstRow + index], cap.right)
+        }
+        val widest = (0 until lefts.size).maxOfOrNull { rights[it] - lefts[it] } ?: 0
+        if (widest <= 0) return fallback
         smooth(lefts, rights)
         val container = TextContainer.ofSpans(
             bounds = bounds,
