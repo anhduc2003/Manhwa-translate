@@ -108,6 +108,21 @@ object RenderPalette {
     private const val MIN_BARE_INK_CONTRAST = 2.1f
     private const val MIN_RINGED_INK_CONTRAST = 1.45f
 
+    /** Least contrast a ring has to reach against its own ink before it is that ink drawn twice. */
+    private const val OUTLINE_TO_INK_RATIO = 2f
+
+    /** What makes a ring visible on the paper: contrast, or failing that a colour of its own. */
+    private const val OUTLINE_TO_PAPER_RATIO = 1.35f
+    private const val OUTLINE_FROM_PAPER_DISTANCE = 40f
+
+    /**
+     * Least contrast a kept tone needs on its paper, and how unlike this app's inks it must be: a
+     * near-white that only lost a few levels to the scan is still the app's off-white, while a
+     * cream the artist chose sits a good way off it.
+     */
+    private const val MIN_KEPT_TONE_CONTRAST = 3f
+    private const val MIN_KEPT_TONE_DISTANCE = 40f
+
     /** One quantised colour bucket of a box: how many samples it holds and their channel sums. */
     private const val BUCKET_COUNT = 0
     private const val BUCKET_RED = 1
@@ -194,6 +209,23 @@ object RenderPalette {
             }
         }
 
+        // A tone the artist set that is not one of this app's two inks — cream lettering on a dark
+        // panel — is the artist's colour even though it has almost no chroma. It is kept when it
+        // reads on the paper; only a tone that reads as the app's own white or black is re-lettered.
+        val tone = measured?.ink?.takeIf { it != 0 } ?: originalTextColorArgb.takeIf { it != 0 }
+        if (tone != null && keepsItsOwnTone(tone, paper.argb)) {
+            return drawnIn(
+                tone,
+                measured,
+                style,
+                paper,
+                textSizePx,
+                sourceTextSizePx,
+                fellBackToAutoContrast = fellBack,
+                usedStandardInk = usedStandardInk,
+            )
+        }
+
         // Everything else is the page's own ink: this app's lettering, readable on this paper. The
         // source's outline still comes along when it is a border the paper can show, which is what
         // keeps a dark line around light dialogue on a shaded bubble.
@@ -236,7 +268,7 @@ object RenderPalette {
         // The line keeps its own colour only if it can be read here; otherwise the block's ink,
         // which was already chosen for this paper, stays.
         if (!LetteringStyler.isLegible(line, paper.argb)) return block
-        val ring = LetteringStyler.usableOutline(line, paper.argb)
+        val ring = ringToDraw(block.stroke, originalTextColorArgb, paper.argb)
         val candidate = block.copy(
             text = originalTextColorArgb,
             stroke = ring,
@@ -263,10 +295,7 @@ object RenderPalette {
         val ring = if (style.explicitStroke) {
             style.strokeColor.takeIf { it != 0 && Colors.distance(it, ink) >= 12f } ?: 0
         } else {
-            LetteringStyler.usableOutline(
-                LetteringStyle(ink = ink, outline = measured?.outline ?: 0),
-                paper.argb,
-            )
+            ringToDraw(measured?.outline ?: 0, ink, paper.argb)
         }
         val shadow = shadowFor(measured, style, ink)
         return TextPalette(
@@ -335,6 +364,35 @@ object RenderPalette {
             measuredInk = measured?.ink ?: 0,
             measuredOutline = measured?.outline ?: 0,
         )
+    }
+
+    /**
+     * The ring worth drawing around [ink] on [paper], or zero for none.
+     *
+     * A ring has to separate something. One it cannot be told from its ink is that ink drawn twice
+     * and is dropped; one it cannot be told from the paper is a ring nobody sees. "Cannot be told
+     * from the paper" is stricter than a luminance ratio: a brown border on grey artwork is close to
+     * the grey in luminance and still writes the only line between gold letters and the art behind
+     * them, so a ring a colour of its own is kept.
+     */
+    private fun ringToDraw(outline: Int, ink: Int, paper: Int): Int {
+        if (outline == 0) return 0
+        if (Colors.contrastRatio(outline, ink) < OUTLINE_TO_INK_RATIO) return 0
+        if (Colors.contrastRatio(outline, paper) >= OUTLINE_TO_PAPER_RATIO) return outline
+        return outline.takeIf { Colors.distance(it, paper) >= OUTLINE_FROM_PAPER_DISTANCE } ?: 0
+    }
+
+    /**
+     * True when [ink] is a tone of its own that still reads on [paper]: cream lettering on a dark
+     * panel, warm off-white against a night sky. It is no colour the chroma test would call a
+     * design, but it is also nothing like this app's own off-white, and re-lettering it cold loses
+     * the warmth the reader saw. A plain grey or white is still the page's own ink.
+     */
+    private fun keepsItsOwnTone(ink: Int, paper: Int): Boolean {
+        if (!Colors.isDark(paper)) return false
+        if (Colors.isDark(ink)) return false
+        if (Colors.contrastRatio(ink, paper) < MIN_KEPT_TONE_CONTRAST) return false
+        return Colors.distance(ink, LIGHT_INK) >= MIN_KEPT_TONE_DISTANCE
     }
 
     /**
