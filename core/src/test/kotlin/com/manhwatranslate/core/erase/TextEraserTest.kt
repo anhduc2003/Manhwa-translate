@@ -61,6 +61,120 @@ class TextEraserTest {
         }
     }
 
+    /** Largest colour distance from the page paper in the band just outside the mask. */
+    private fun haloWorst(
+        image: ArgbImage,
+        original: ArgbImage,
+        mask: TextMask,
+        paper: Int,
+        reach: Int = 5,
+    ): Float {
+        var worst = 0f
+        for (y in mask.top until mask.top + mask.height) {
+            for (x in mask.left until mask.left + mask.width) {
+                if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue
+                if (mask.at(x - mask.left, y - mask.top)) continue
+                var nearMask = false
+                for (dy in -reach..reach) {
+                    if (nearMask) break
+                    for (dx in -reach..reach) {
+                        val nx = x - mask.left + dx
+                        val ny = y - mask.top + dy
+                        if (nx < 0 || ny < 0 || nx >= mask.width || ny >= mask.height) continue
+                        if (mask.at(nx, ny)) {
+                            nearMask = true
+                            break
+                        }
+                    }
+                }
+                if (!nearMask) continue
+                // Only pixels that were the bubble's own paper: the page outside the bubble is
+                // allowed to be a different colour, and measuring it would only measure the page.
+                if (Colors.distance(original.get(x, y), paper) > 8f) continue
+                val distance = Colors.distance(image.get(x, y), paper)
+                if (distance > worst) worst = distance
+            }
+        }
+        return worst
+    }
+
+    @Test
+    fun `a white bubble on a painted page keeps no grey halo around the letters`() {
+        // The page travels from dark to light, the bubble's own paper does not: the halo around the
+        // letters is inside the bubble, so the bubble's paper is what decides whether it can be
+        // painted flat. Measured over the whole crop, the travelling page always says no and the
+        // halo stays as a grey band inside the white bubble.
+        val image = ArgbImage(240, 140, IntArray(240 * 140) { index ->
+            val x = index % 240
+            val tone = (40 + x).coerceAtMost(255)
+            Colors.opaque(tone, tone, tone)
+        })
+        for (y in 46 until 94) {
+            for (x in 66 until 174) image.set(x, y, Colors.opaque(252, 252, 252))
+        }
+        for (y in 54 until 86) {
+            for (x in 72 until 168) image.set(x, y, Colors.opaque(20, 20, 22))
+        }
+        val box = RectI(70, 52, 170, 88)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        val original = image.copy()
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+
+        val worst = haloWorst(image, original, mask, Colors.opaque(252, 252, 252))
+        assertTrue(worst <= 6, "the bubble kept a halo around the letters: $worst levels off its paper")
+    }
+
+    /** Tone travel of the pixels just outside the mask, which only the halo flattening repaints. */
+    private fun haloSpread(image: ArgbImage, mask: TextMask, reach: Int = 5): Int {
+        var low = Int.MAX_VALUE
+        var high = -Int.MAX_VALUE
+        for (y in mask.top until mask.top + mask.height) {
+            for (x in mask.left until mask.left + mask.width) {
+                if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue
+                if (mask.at(x - mask.left, y - mask.top)) continue
+                var nearMask = false
+                for (dy in -reach..reach) {
+                    if (nearMask) break
+                    for (dx in -reach..reach) {
+                        val nx = x - mask.left + dx
+                        val ny = y - mask.top + dy
+                        if (nx < 0 || ny < 0 || nx >= mask.width || ny >= mask.height) continue
+                        if (mask.at(nx, ny)) {
+                            nearMask = true
+                            break
+                        }
+                    }
+                }
+                if (!nearMask) continue
+                val tone = Colors.luminance(image.get(x, y)).toInt()
+                if (tone < low) low = tone
+                if (tone > high) high = tone
+            }
+        }
+        return if (high < low) 0 else high - low
+    }
+
+    @Test
+    fun `a gradient under the letters keeps travelling in the halo band`() {
+        // FIL-01's case: a page that travels under the letters. The band just outside the mask is
+        // the halo's own ground, and painting it one colour would band the gradient the fill was
+        // following, so the ring's travel is what has to survive the erase.
+        val image = ArgbImage(240, 140, IntArray(240 * 140) { index ->
+            val x = index % 240
+            val tone = 150 + x / 2
+            Colors.opaque(tone, tone, tone)
+        })
+        for (y in 56 until 84) {
+            for (x in 60 until 180) image.set(x, y, Colors.opaque(24, 24, 26))
+        }
+        val box = RectI(56, 52, 184, 88)
+        val mask = requireNotNull(builder.build(image, region(box)))
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+
+        val spread = haloSpread(image, mask)
+        assertTrue(spread >= 4, "the halo band was flattened over a travelling page: spread $spread")
+    }
+
     @Test
     fun `auto mode chooses solid for flat bubbles`() {
         val image = bubblePage()
