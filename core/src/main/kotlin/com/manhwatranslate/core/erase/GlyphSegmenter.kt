@@ -60,6 +60,16 @@ class GlyphSegmenter(private val options: Options = Options()) {
         val minCorridorPx: Int = 8,
         /** Holes inside a glyph smaller than this are filled. */
         val holeFillMax: Int = 64,
+        /**
+         * How far from a tight ink pixel lettering may sit when it is tangled with a pattern.
+         *
+         * A component mostly made of something other than ink — a screentone, a hatch, a drawing the
+         * letters are set over — is accepted only this close to its own ink, so the mask follows the
+         * strokes instead of covering their box. A stroke's anti-aliased edge and a glow or shadow
+         * around it are inside this reach; the pattern beyond it is not.
+         */
+        val sparseReachFactor: Float = 0.25f,
+        val minSparseReachPx: Int = 4,
     )
 
     private companion object {
@@ -77,6 +87,17 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         /** Share of its own pixels a component has to carry in the region's ink to be lettering. */
         const val MIN_INK_SHARE = 0.34f
+
+        /**
+         * Stroke-body ink pixels a component needs before its ink-poor remains may be taken as
+         * lettering. A letter has hundreds; the anti-aliased ledge where a pattern meets its own
+         * edge, or the rim of a bubble outline, is one pixel thick and has none.
+         */
+        const val MIN_SPARSE_BODY = 24
+
+        /** Smallest stroke body that counts as one letter's own: a few pixels of solid ink. */
+        const val MIN_LETTER_BODY = 6
+
     }
 
     data class Result(
@@ -182,12 +203,52 @@ class GlyphSegmenter(private val options: Options = Options()) {
             }
         }
 
+        // How deep inside a stroke each ink pixel sits: 1 on the anti-aliased rim, 2 and more in the
+        // body. A glyph stroke is several pixels thick and carries a body; the ledge where a pattern
+        // meets its own edge, an outline's rim or a hatch line is one or two pixels and carries none,
+        // which is what keeps the sparse rule below off the artist's artwork.
+        val inkDepth = IntArray(size)
+        for (index in 0 until size) {
+            if (strong[index] && matchesAnyInk(pixels[index], inkness[index], inks)) inkDepth[index] = 3
+        }
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                val index = row + x
+                if (inkDepth[index] == 0) continue
+                var limit = 3
+                if (x > 0) limit = minOf(limit, inkDepth[index - 1] + 1)
+                if (x + 1 < width) limit = minOf(limit, inkDepth[index + 1] + 1)
+                if (y > 0) limit = minOf(limit, inkDepth[index - width] + 1)
+                if (y + 1 < height) limit = minOf(limit, inkDepth[index + width] + 1)
+                if (limit < inkDepth[index]) inkDepth[index] = limit
+            }
+        }
+        for (y in height - 1 downTo 0) {
+            val row = y * width
+            for (x in width - 1 downTo 0) {
+                val index = row + x
+                if (inkDepth[index] == 0) continue
+                var limit = inkDepth[index]
+                if (x > 0) limit = minOf(limit, inkDepth[index - 1] + 1)
+                if (x + 1 < width) limit = minOf(limit, inkDepth[index + 1] + 1)
+                if (y > 0) limit = minOf(limit, inkDepth[index - width] + 1)
+                if (y + 1 < height) limit = minOf(limit, inkDepth[index + width] + 1)
+                inkDepth[index] = limit
+            }
+        }
+        val inkBody = BooleanArray(size) { inkDepth[it] >= 2 }
+
         var roiStrong = 0
         for (index in 0 until size) if (strong[index] && roi[index].toInt() != 0) roiStrong++
         if (roiStrong == 0) return null
         val areaCap = max(options.minAreaCap, (roiStrong * options.areaCapFactor).toInt())
         val glyphHeight = max(8f, lineHeight * options.maxGlyphHeightLines)
         val glyphWidth = max(8f, lineHeight * options.maxGlyphWidthLines)
+        // A stroke's body only counts as lettering when it is letter-sized: a wall, an outline or a
+        // hatch line has a body too, but its body runs the length of the bubble rather than fitting
+        // a glyph, and masking it is what eats the artist's border.
+        val sparseSeed = letterSizedBodies(inkBody, width, height, glyphWidth, glyphHeight)
 
         val labels = IntArray(size)
         java.util.Arrays.fill(labels, -1)
@@ -198,6 +259,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
         val componentBottom = ArrayList<Int>()
         val componentSeeds = ArrayList<Int>()
         val componentInk = ArrayList<Int>()
+        val componentBody = ArrayList<Int>()
         val queue = IntArray(size)
 
         for (start in 0 until size) {
@@ -214,6 +276,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
             var bottom = -1
             var seeds = 0
             var inkPixels = 0
+            var bodyPixels = 0
             while (head < tail) {
                 val index = queue[head++]
                 val x = index % width
@@ -225,6 +288,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 if (y > bottom) bottom = y
                 val pixel = pixels[index]
                 if (matchesAnyInk(pixel, inkness[index], inks)) inkPixels++
+                if (sparseSeed[index]) bodyPixels++
                 if (roi[index].toInt() != 0 && isSeed(pixel, inks)) seeds++
                 if (x > 0) {
                     val neighbour = index - 1
@@ -262,6 +326,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
             componentBottom += bottom
             componentSeeds += seeds
             componentInk += inkPixels
+            componentBody += bodyPixels
         }
 
         // Horizontal runs per occupied row separates lettering from a border stroke: a wall arc
@@ -294,6 +359,9 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         val accepted = BooleanArray(componentArea.size)
         val isWall = BooleanArray(componentArea.size)
+        // Components mostly made of something other than ink, whose own lettering is still inside
+        // them; only the part within reach of that lettering is masked.
+        val sparse = BooleanArray(componentArea.size)
         var acceptedAny = false
         for (id in componentArea.indices) {
             val area = componentArea[id]
@@ -327,9 +395,27 @@ class GlyphSegmenter(private val options: Options = Options()) {
             // component, and the halo is not the ink colour: white letters on dark art measure
             // about two fifths ink. A third is the floor that still lets those strokes through
             // while a painted shape the ink test only clips keeps falling below it.
-            if (componentInk[id] < area * MIN_INK_SHARE) continue
+            if (componentInk[id] < area * MIN_INK_SHARE) {
+                // Below that floor the component is mostly something else: a screentone lattice, a
+                // hatch or a drawing the letters are set on, all of which the ink test clips and the
+                // growth then bridges into a solid block over the box. The letters inside it are
+                // still ink, and they are what has to go; the rest is the artist's texture and is
+                // kept. Only the part of such a component within reach of tight ink is masked, so
+                // the mask follows the strokes instead of covering their box.
+                if (componentBody[id] < MIN_SPARSE_BODY) continue
+                sparse[id] = true
+                accepted[id] = true
+                acceptedAny = true
+                continue
+            }
             accepted[id] = true
             acceptedAny = true
+        }
+        val sparseReach = max(options.minSparseReachPx, (lineHeight * options.sparseReachFactor).toInt())
+        val inkReach = if (sparse.any { it }) {
+            seedReach(pixels, width, height, inks, sparseReach, sparseSeed)
+        } else {
+            null
         }
         if (System.getProperty("glyph.debug") != null) {
             for (id in componentArea.indices) {
@@ -346,11 +432,29 @@ class GlyphSegmenter(private val options: Options = Options()) {
         if (!acceptedAny) return null
 
         val mask = ByteArray(size)
+        val notLettering = ByteArray(size)
+        // A wall's own stroke must never be reached by the halo growth that rounds off glyph edges:
+        // it is ink, so growth would walk along it and eat the border the letters sit against.
+        val wallStroke = ByteArray(size)
+        for (index in 0 until size) {
+            val id = labels[index]
+            if (id >= 0 && isWall[id]) wallStroke[index] = 1
+        }
         var marked = 0
         for (index in 0 until size) {
             val id = labels[index]
-            if (id < 0 || !accepted[id]) continue
+            if (id < 0) continue
+            if (!accepted[id]) {
+                notLettering[index] = 1
+                continue
+            }
             if (roi[index].toInt() == 0 && !corridor[index]) continue
+            // A pattern the letters are set on keeps everything but the strokes themselves: the
+            // fill must never paint over the artist's tone, and the eraser must not either.
+            if (sparse[id] && inkReach != null && inkReach[index] > sparseReach) {
+                notLettering[index] = 1
+                continue
+            }
             mask[index] = 1
             marked++
         }
@@ -358,16 +462,9 @@ class GlyphSegmenter(private val options: Options = Options()) {
 
         if (System.getProperty("glyph.debug") != null) {
             println("SEG paper=$paper thr=$threshold inks=$inks roiStrong=$roiStrong comps=${componentArea.size} accepted=${accepted.count { it }} areaCap=$areaCap")
-            for (id in componentArea.indices) println("  comp $id area=${componentArea[id]} seeds=${componentSeeds[id]} ink=${componentInk[id]} box=${componentLeft[id]},${componentTop[id]},${componentRight[id]},${componentBottom[id]} rpr=${runsPerRow[id]} acc=${accepted[id]}")
+            for (id in componentArea.indices) println("  comp $id area=${componentArea[id]} seeds=${componentSeeds[id]} ink=${componentInk[id]} body=${componentBody[id]} box=${componentLeft[id]},${componentTop[id]},${componentRight[id]},${componentBottom[id]} rpr=${runsPerRow[id]} acc=${accepted[id]} sparse=${sparse[id]}")
         }
-        val notLettering = ByteArray(size)
-        for (index in 0 until size) {
-            val id = labels[index]
-            if (id < 0) continue
-            if (accepted[id]) continue
-            notLettering[index] = 1
-        }
-        growHalo(mask, inkness, corridor, roi, width, height, threshold)
+        growHalo(mask, inkness, corridor, roi, width, height, threshold, wallStroke)
         fillHoles(mask, width, height)
         marked = 0
         for (value in mask) if (value.toInt() != 0) marked++
@@ -506,6 +603,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
         width: Int,
         height: Int,
         threshold: Float,
+        blocked: ByteArray,
     ) {
         repeat(options.haloSteps) {
             val source = mask.copyOf()
@@ -513,6 +611,7 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 for (x in 0 until width) {
                     val index = y * width + x
                     if (source[index].toInt() != 0) continue
+                    if (blocked[index].toInt() != 0) continue
                     if (roi[index].toInt() == 0 && !corridor[index]) continue
                     if (inkness[index] <= options.haloThreshold) continue
                     var touches = false
@@ -632,6 +731,117 @@ class GlyphSegmenter(private val options: Options = Options()) {
         }
         if (total == 0) return 0f
         return inside.toFloat() / total.toFloat()
+    }
+
+    /**
+     * Stroke bodies whose connected shape fits a glyph.
+     *
+     * The body of a letter is a few pixels of ink that fill a letter-sized box once they are joined;
+     * the body of a bubble outline or a hatch line is the same ink but runs across the whole crop.
+     * Only the first kind may seed the sparse rule, so a wall tangled up with a pattern cannot be
+     * taken for the lettering it is drawn around.
+     */
+    private fun letterSizedBodies(
+        body: BooleanArray,
+        width: Int,
+        height: Int,
+        glyphWidth: Float,
+        glyphHeight: Float,
+    ): BooleanArray {
+        val seeds = BooleanArray(body.size)
+        val seen = BooleanArray(body.size)
+        val queue = IntArray(body.size)
+        for (start in body.indices) {
+            if (!body[start] || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            var left = width
+            var top = height
+            var right = -1
+            var bottom = -1
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x > 0 && body[index - 1] && !seen[index - 1]) {
+                    seen[index - 1] = true
+                    queue[tail++] = index - 1
+                }
+                if (x + 1 < width && body[index + 1] && !seen[index + 1]) {
+                    seen[index + 1] = true
+                    queue[tail++] = index + 1
+                }
+                if (y > 0 && body[index - width] && !seen[index - width]) {
+                    seen[index - width] = true
+                    queue[tail++] = index - width
+                }
+                if (y + 1 < height && body[index + width] && !seen[index + width]) {
+                    seen[index + width] = true
+                    queue[tail++] = index + width
+                }
+            }
+            val boxWidth = right - left + 1
+            val boxHeight = bottom - top + 1
+            if (tail < MIN_LETTER_BODY) continue
+            if (boxWidth > glyphWidth * 1.2f || boxHeight > glyphHeight * 1.2f) continue
+            for (k in 0 until tail) seeds[queue[k]] = true
+        }
+        return seeds
+    }
+
+    /**
+     * Distance from every pixel to the nearest tight ink pixel, saturated one step past [cap].
+     *
+     * A stroke's own anti-aliased edge sits a pixel or two from its body, and a glow or shadow a few
+     * more; anything further out that only shares a component with the letters through a pattern
+     * they are drawn over is that pattern, not the lettering.
+     */
+    private fun seedReach(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        inks: List<Int>,
+        cap: Int,
+        body: BooleanArray,
+    ): IntArray {
+        val reach = IntArray(width * height) { cap + 1 }
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        for (index in pixels.indices) {
+            if (!body[index] && !isSeed(pixels[index], inks)) continue
+            reach[index] = 0
+            queue[tail++] = index
+        }
+        if (tail == 0) return reach
+        while (head < tail) {
+            val index = queue[head++]
+            val depth = reach[index]
+            if (depth >= cap) continue
+            val x = index % width
+            val y = index / width
+            val next = depth + 1
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny < 0 || ny >= height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx < 0 || nx >= width) continue
+                    val neighbour = ny * width + nx
+                    if (reach[neighbour] <= next) continue
+                    reach[neighbour] = next
+                    queue[tail++] = neighbour
+                }
+            }
+        }
+        return reach
     }
 
     private fun isInkPlausible(pixel: Int, background: Int, inks: List<Int>): Boolean {
