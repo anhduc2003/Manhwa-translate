@@ -214,9 +214,14 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         fun pool(allowHyphen: Boolean, limit: Int): Map<Int, Solution> {
             val out = LinkedHashMap<Int, Solution>()
             // Line counts far from the source shape cannot win the score, so they are not solved
-            // for. One line is always tried: a short translation belongs on one line.
+            // for. One line is always tried: a short translation belongs on one line. The window
+            // still has to cover the height the container gives: a tall narrow bubble holds six
+            // lines of a readable size where the source's one line holds four of half the size,
+            // and stopping three past the source left the block at a fifth of the bubble.
             val first = if (preferred > 0) maxOf(1, targetLines - 2) else 1
-            val last = if (preferred > 0) minOf(limit, targetLines + 3) else limit
+            val tightPitch = measurer.lineHeight(ideal, font) * 0.95f
+            val heightLines = (box.height / tightPitch.coerceAtLeast(1f)).toInt()
+            val last = if (preferred > 0) minOf(limit, maxOf(targetLines + 3, heightLines)) else limit
             for (lines in first..last) {
                 val solution = bestForLines(normalized, lines, allowHyphen, container, style, hardFloor, ideal, ::cacheFor)
                 if (solution != null) out[lines] = solution
