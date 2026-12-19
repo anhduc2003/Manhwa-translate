@@ -453,6 +453,54 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `a shadow the reader turned off is not drawn even when the source had one`() {
+        // The shadow switch in the reader's settings is the reader's, not the artwork's: a page
+        // whose original lettering had a drop shadow still comes out flat when shadows are off.
+        val measured = LetteringStyle(
+            ink = 0xFFC0392B.toInt(),
+            shadow = com.manhwatranslate.core.layout.ShadowStyle(
+                offsetX = 3f,
+                offsetY = 5f,
+                spreadPx = 4f,
+                argb = 0xFF6E6E70.toInt(),
+            ),
+        )
+        val palette = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(shadowEnabled = false),
+            originalTextColorArgb = 0,
+            lettering = measured,
+        )
+
+        assertEquals(0, palette.shadow, "the reader switched every shadow off")
+        assertEquals(null, palette.shadowStyle, "a shadow the block does not draw is not handed to the compositor")
+    }
+
+    @Test
+    fun `a measured shadow is kept when the reader left shadows on`() {
+        val measured = LetteringStyle(
+            ink = 0xFFC0392B.toInt(),
+            shadow = com.manhwatranslate.core.layout.ShadowStyle(
+                offsetX = 3f,
+                offsetY = 5f,
+                spreadPx = 4f,
+                argb = 0xFF6E6E70.toInt(),
+            ),
+        )
+        val palette = RenderPalette.forBlock(
+            page(0xFFFFFFFF.toInt()),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = measured,
+        )
+
+        assertEquals(0xFF6E6E70.toInt(), palette.shadow)
+        assertNotNull(palette.shadowStyle)
+    }
+
+    @Test
     fun `a box that reaches over a dark border still letters on the bubble`() {
         // Three quarters bubble, one quarter black border: the average of the box is a grey nothing
         // on the page has, and ink chosen for that grey comes out light where the bubble is white.
