@@ -383,6 +383,30 @@ class LetteringStylerTest {
     }
 
     @Test
+    fun `the soft edge of thin lettering is not an outline`() {
+        // Two-pixel strokes have no pixel of pure ink: the anti-aliased edge is a darker skin
+        // around a light core, it wraps the core on every side, and it was lettered as a ring two
+        // pixels thick. On small-thin's 11px grey captions that ring was #676B73 around #94979E —
+        // a page whose lettering has no outline at all.
+        val style = ringedStyle(
+            bubbleArgb = Colors.opaque(246, 246, 246),
+            fill = Colors.opaque(148, 151, 158),
+            ring = Colors.opaque(103, 107, 115),
+            glyphWidth = 2,
+            glyphHeight = 20,
+            gap = 6,
+            ringWidth = 2,
+        )
+
+        assertEquals(0, style.outline, "the fringe of the letters was read as a ring")
+        assertEquals(
+            Colors.opaque(148, 151, 158),
+            style.ink,
+            "the core of the letters should still be the ink",
+        )
+    }
+
+    @Test
     fun `light letters in a dark ring are light with a dark outline, not dark`() {
         // The ring and the white core reach as deep as each other where the rings run together, so
         // the deepest pixel cannot tell them apart. Reading the ring as the ink drew the whole block

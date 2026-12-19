@@ -232,7 +232,22 @@ object LetteringStyler {
     private const val RING_MIN_SHARE = 0.05f
 
     /** Share of the lettering a second ink must cover before it counts as a second outline. */
-    private const val SECOND_RING_MIN_SHARE = 0.06f
+    private const val SECOND_RING_MIN_SHARE = 0.06
+
+    /**
+     * How far a ring's own colour has to stand from the ink it surrounds before it is a drawn
+     * outline rather than the ink's own soft edge.
+     *
+     * Thin lettering has no pixel of pure ink: an anti-aliased two-pixel stroke is a light core
+     * with a darker edge around it, and the edge wraps the core on every side, so it reads as a
+     * ring. What tells them apart is colour — a drawn ring is a different ink, while a fringe is
+     * the same ink at a lower coverage. Across this app's corpus the drawn rings stand 170 to 240
+     * from their ink, and the fringes 77 and 94, so the line sits between them.
+     */
+    private const val RING_MIN_INK_DISTANCE = 120f
+
+    /** A ring thinner than this is a one-pixel fringe, whatever colour it reads as. */
+    private const val RING_MIN_DEPTH = 2
 
     /** Share of the lettering a second ink must cover before it can be a shadow. */
     private const val SHADOW_MIN_SHARE = 0.06f
@@ -300,6 +315,9 @@ object LetteringStyler {
             // so it won the "hugs the fill" vote and the block was drawn ringed in its own fringe.
             // A fringe is a mixture of the fill and a heavier ink, and a ring is not.
             .filterNot { edgeIndex -> isFringe(clusters, edgeIndex, fillIndex) }
+            // A fringe of the ink's own edge is thin and close to the ink; a drawn ring is neither.
+            .filter { clusters[it].depth >= RING_MIN_DEPTH }
+            .filter { Colors.distance(clusters[it].argb, fill.argb) >= RING_MIN_INK_DISTANCE }
             .maxByOrNull { beside[it].toFloat() / clusters[it].count } ?: -1
         val ring = clusters.getOrNull(ringIndex)
         val secondIndex = if (ring == null) {
