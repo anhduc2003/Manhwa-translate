@@ -71,6 +71,21 @@ data class EraseOptions(
      * fill instead of the reader waiting.
      */
     val patchBudgetMillis: Long = 2000,
+
+    /**
+     * Longest side of the image the patch fill searches on. The patch is the fill that keeps a
+     * streaky page looking like itself, and its resolution is what decides whether a thin highlight
+     * or a fine hatch survives the hole or is averaged into a smear; raising it costs time per
+     * region and buys detail a reader can see on a large bubble.
+     */
+    val patchWorkSide: Int = 420,
+
+    /**
+     * Mask pixels a region may cover and still be patched. A hole past this is filled by the
+     * surface or the diffusion instead of the patch search, which is the cheap answer for a panel
+     * of text that the geometric fill already matches.
+     */
+    val patchMaxPixels: Int = 260_000,
 )
 
 data class EraseStats(
@@ -236,7 +251,7 @@ class TextEraser(
         val tone = surfaceSpread(mask)
         val geometric = when {
             structure > PATCH_GRAIN_FLOOR &&
-                mask.markedCount() <= PATCH_MAX_PIXELS &&
+                mask.markedCount() <= options.patchMaxPixels &&
                 patchMillis < options.patchBudgetMillis -> EraseMode.PATCH
             solidCovers(mask) && tone <= SOLID_TONE_LIMIT -> EraseMode.SOLID
             else -> EraseMode.DIFFUSION
@@ -257,7 +272,7 @@ class TextEraser(
             // level of the page.
             val toneValues = HarmonicFill.reconstruct(target, mask, options.diffusionPasses)
             val began = System.nanoTime()
-            val patched = if (mask.markedCount() <= PATCH_MAX_PIXELS && patchMillis < options.patchBudgetMillis) {
+            val patched = if (mask.markedCount() <= options.patchMaxPixels && patchMillis < options.patchBudgetMillis) {
                 fillWithPatches(target, mask)
             } else {
                 0
@@ -1057,6 +1072,7 @@ class TextEraser(
             cropWidth = mask.width,
             cropHeight = mask.height,
             mask = mask.data,
+            maxWorkSide = options.patchWorkSide,
         ).fill()
     } catch (_: Throwable) {
         // A patch search is a preference, not the only answer: a tiny or degenerate crop must
@@ -1115,9 +1131,6 @@ class TextEraser(
 
         /** Ring grain above which the paper counts as structured and gets the patch fill. */
         const val PATCH_GRAIN_FLOOR = 1.5f
-
-        /** Largest mask the patch search runs on, so a whole panel cannot stall a phone. */
-        const val PATCH_MAX_PIXELS = 260_000
     }
 
     /**

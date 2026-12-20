@@ -155,6 +155,36 @@ class OcrStabilityTest {
     }
 
     @Test
+    fun `a re-read that dropped most of the text is refused`() = runBlocking {
+        val box = RectI(300, 250, 600, 290)
+        val first = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "I NEVER THOUGHT IT WOULD END")),
+            text = "I NEVER THOUGHT IT WOULD END",
+            script = SourceScript.LATIN,
+            confidence = 0.30f,
+        )
+        // The crop was padded, so a confident answer that kept five of the twenty-one letters read
+        // the part of the line it could see and lost the rest. It is not a better reading.
+        val reread = TextRegion(
+            id = 0,
+            box = RectI(300, 250, 600, 290),
+            lines = listOf(TextLine(RectI(300, 250, 600, 290), "WOULD")),
+            text = "WOULD",
+            script = SourceScript.LATIN,
+            confidence = 0.95f,
+        )
+        val calls = AtomicInteger(0)
+        val result = rereadingPipeline(first, reread, calls).process(
+            letteredPage(),
+            PipelineOptions(script = SourceScript.LATIN, rotationAngles = emptyList()),
+        )
+        assertEquals(2, calls.get(), "the low-confidence region should have been re-read once")
+        assertEquals("I NEVER THOUGHT IT WOULD END", result.regions.single().text)
+    }
+
+    @Test
     fun `a re-read that found the whole line is accepted`() = runBlocking {
         val box = RectI(300, 250, 600, 290)
         val first = TextRegion(

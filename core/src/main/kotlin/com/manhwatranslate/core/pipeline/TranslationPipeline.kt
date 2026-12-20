@@ -56,6 +56,7 @@ import com.manhwatranslate.core.scan.ComicModeDetector
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
+import com.manhwatranslate.core.scan.OcrResolution
 import com.manhwatranslate.core.scan.PanelGridDetector
 import com.manhwatranslate.core.scan.RegionClassifier
 import com.manhwatranslate.core.scan.RegionBoxExtender
@@ -118,6 +119,12 @@ data class PipelineOptions(
     val translateSfx: Boolean = false,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val eraseMode: EraseMode = EraseMode.AUTO,
+    /**
+     * Fill parameters for this page: the patch search's resolution, the masks it may take on, and
+     * the time each fill may spend. [eraseMode] and [matchBackgroundColor] still decide which fill
+     * is asked for; everything else about how carefully it is done lives here.
+     */
+    val erase: EraseOptions = EraseOptions(),
     val render: RenderStyle = RenderStyle(),
     val minLetterCount: Int = 1,
     /**
@@ -149,6 +156,13 @@ data class PipelineOptions(
      * each tile faster without changing the resolution of the rendered page.
      */
     val ocrPixelBudget: Int = 2_200_000,
+    /**
+     * How many times taller than wide an OCR tile may be before it is read in shorter slices. A
+     * recogniser works on an input of a fixed size, so a 1800-pixel-tall strip makes every letter
+     * small on it while a 1000-pixel-tall slice of the same page makes the same letter a third
+     * larger. Every extra slice is another recogniser call, and 0 keeps the tile as configured.
+     */
+    val ocrTileAspect: Float = 0f,
     /** Maximum OCR tiles processed concurrently. Lower values reduce peak RAM on mid-range phones. */
     val maxConcurrentOcrTiles: Int = 2,
 ) {
@@ -1263,7 +1277,15 @@ class TranslationPipeline(
         pageOffsetY: Int,
         lettering: List<RectI>?,
     ): List<TextRegion> {
+        // A tile is cut twice: the tiler keeps a slice of page small enough to hold at once, and
+        // the resolution cut keeps it short enough that the recogniser gives each letter the
+        // pixels it wants. The second cut only runs when the caller asked for it, because it
+        // trades recogniser calls for glyph size.
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
+            .flatMap { tile ->
+                OcrResolution.slices(tile, options.ocrPixelBudget, options.ocrTileAspect, options.tileOverlap)
+            }
+            .mapIndexed { index, tile -> if (tile.index == index) tile else tile.copy(index = index) }
         if (tiles.isEmpty()) return emptyList()
         val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -1766,7 +1788,14 @@ class TranslationPipeline(
     private fun fitsReread(region: TextRegion, reread: TextRegion): Boolean {
         val maxWidth = (region.box.width * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
         val maxHeight = (region.box.height * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
-        return reread.box.width <= maxWidth && reread.box.height <= maxHeight
+        if (reread.box.width > maxWidth || reread.box.height > maxHeight) return false
+        // A second look at a crop is allowed to fix letters, not to lose words. The crop is padded,
+        // so a recogniser that answers with half of what the first pass read has read the half it
+        // could see and dropped the rest; that is more confident than the first pass and worse for
+        // the reader (inventory OCR-07). Short readings are exempt: comparing one letter against
+        // two is noise, not a loss.
+        if (region.letterCount < REREAD_LETTER_COUNT_FLOOR) return true
+        return reread.letterCount * 2 >= region.letterCount
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
@@ -1878,6 +1907,9 @@ class TranslationPipeline(
          */
         const val REREAD_MAX_GROWTH = 1.6f
         const val REREAD_GROWTH_PAD = 8
+
+        /** Letters under which a re-read is not compared by how much of the text it kept. */
+        const val REREAD_LETTER_COUNT_FLOOR = 4
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16
@@ -2088,7 +2120,7 @@ class TranslationPipeline(
             options.eraseMode
         }
         val eraser = TextEraser(
-            EraseOptions(mode = eraseMode, matchBackground = options.matchBackgroundColor),
+            options.erase.copy(mode = eraseMode, matchBackground = options.matchBackgroundColor),
             filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
@@ -2158,7 +2190,7 @@ class TranslationPipeline(
                     usedContrastFallback = true
                     val fillEraser = if (backgroundFiller != null) {
                         TextEraser(
-                            EraseOptions(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
+                            options.erase.copy(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
                             filler = backgroundFiller,
                         )
                     } else {
