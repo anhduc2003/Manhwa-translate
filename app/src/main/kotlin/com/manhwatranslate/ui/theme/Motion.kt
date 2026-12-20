@@ -39,6 +39,9 @@ object Motion {
     /** Thời lượng chuyển màu, icon, toggle. */
     const val Fast = 140
 
+    /** Thời lượng cho một thay đổi kích thước hoặc vị trí nhỏ (viên chọn tab, chip). */
+    const val Normal = 180
+
     /** Thời lượng thêm/xoá item trong danh sách. */
     const val Item = 200
 

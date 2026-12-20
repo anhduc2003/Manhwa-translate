@@ -447,7 +447,10 @@ internal fun HomeContent(
                                 }
                             }
                             if (loosePages.isNotEmpty()) {
-                                items(loosePages.chunked(2), key = { row -> "home-loose-" + row.joinToString("-") { it.id } }) { rowPages ->
+                                // The hero/history cards used a fixed two-column row while the
+                                // gridColumns value above was computed and never read; on a tablet
+                                // the same cards sat tiny in a wide window. Chunk by the real count.
+                                items(loosePages.chunked(gridColumns), key = { row -> "home-loose-" + row.joinToString("-") { it.id } }) { rowPages ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth().animateItem(),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -457,7 +460,7 @@ internal fun HomeContent(
                                                 PageCard(page = page, onOpen = { onOpenPage(page.id) }, onDelete = { onDeletePages(setOf(page.id)) })
                                             }
                                         }
-                                        repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
+                                        repeat(gridColumns - rowPages.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
@@ -787,6 +790,19 @@ internal fun PageCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.74f),
+                )
+                // A bottom fade keeps the page count and the delete button readable on a
+                // bright thumbnail, where white-on-white used to disappear.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
+                            ),
+                        ),
                 )
                 if (accents.imageScrim.alpha > 0f) {
                     Box(

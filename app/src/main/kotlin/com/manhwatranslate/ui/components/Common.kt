@@ -2,6 +2,7 @@ package com.manhwatranslate.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -214,6 +215,22 @@ fun SectionTitle(
             .padding(top = 8.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // A short gradient tick before the label: the sections of a long scrolling page
+        // (history, web chapters, groups) were only told apart by small grey text.
+        Box(
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(width = 3.dp, height = 14.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            LocalAccents.current.accentStart,
+                            LocalAccents.current.accentPink,
+                        ),
+                    ),
+                ),
+        )
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall,
@@ -221,11 +238,17 @@ fun SectionTitle(
             modifier = Modifier.weight(1f),
         )
         if (trailing != null) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            ) {
+                Text(
+                    text = trailing,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
         }
     }
 }
@@ -665,9 +688,14 @@ fun ManhwaBottomNavBar(
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (selected) 46.dp else 32.dp,
+                        animationSpec = tween(Motion.Normal, easing = Motion.Standard),
+                        label = "navPillWidth",
+                    )
                     Box(
                         modifier = Modifier
-                            .size(width = 46.dp, height = 32.dp)
+                            .size(width = pillWidth, height = 32.dp)
                             .then(
                                 if (selected) {
                                     Modifier
@@ -682,7 +710,10 @@ fun ManhwaBottomNavBar(
                                             RoundedCornerShape(12.dp),
                                         )
                                 } else {
-                                    Modifier
+                                    Modifier.background(
+                                        accents.glowStart.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp),
+                                    )
                                 },
                             ),
                         contentAlignment = Alignment.Center,
