@@ -33,7 +33,12 @@ class PatchFill(
     private val cropHeight: Int,
     /** One byte per crop pixel: non-zero where the lettering has to be invented. */
     private val mask: ByteArray,
-    private val workSide: Int = 0,
+    /**
+     * Longest side of the image the patch search runs on, which is as much detail as the fill can
+     * put back. A larger cap keeps a fine streak or a thin highlight in a panel-sized hole at a
+     * resolution the reader can see; the default is what a phone can afford per region.
+     */
+    private val maxWorkSide: Int = MAX_WORK_SIDE,
     private val random: Random = Random(20261202),
 ) {
     private companion object {
@@ -90,12 +95,8 @@ class PatchFill(
         for (value in unknown) if (value) unknownCount++
         if (unknownCount == 0 || unknownCount == unknown.size) return 0
 
-        val side = if (workSide > 0) {
-            workSide
-        } else {
-            (WORK_SIDE_PER_ROOT_PIXEL * kotlin.math.sqrt(unknownCount.toFloat())).toInt()
-                .coerceIn(MIN_WORK_SIDE, MAX_WORK_SIDE)
-        }
+        val side = (WORK_SIDE_PER_ROOT_PIXEL * kotlin.math.sqrt(unknownCount.toFloat())).toInt()
+            .coerceIn(MIN_WORK_SIDE, maxWorkSide.coerceAtLeast(MIN_WORK_SIDE))
         val longest = maxOf(cropWidth, cropHeight)
         val scale = maxOf(1, (longest + side - 1) / side)
         val width = (cropWidth + scale - 1) / scale

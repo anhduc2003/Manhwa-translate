@@ -219,3 +219,90 @@ one the app would. It now resolves `fonts/…` paths from the font root and pref
   the bundled face shows it in capitals. Both renders are attached to the pull request.
 
 No on-device run and no APK build are claimed for this phase.
+
+## Phase 7 — ML Kit confidence, OCR resolution and fill detail
+
+### The recogniser's own confidence is used now
+
+`Text.Element` and `Text.Line` report a confidence for what they read, and `MlKitTextRecognizer`
+threw it away: every region came back with `confidence = null`. Two things were dead as a result.
+`TranslationPipeline.rereadLowConfidence` — the pass that re-reads an unsure bubble from its own
+padded crop — never ran for ML Kit, only for the remote Paddle backend, and the four-model merge in
+auto mode had nothing but a character-range check to choose between answers.
+
+A block's confidence is now the letter-weighted mean of its elements' confidences, falling back to
+the line's own number for a line with no elements. It is carried on `TextRegion.confidence`, which
+is the field the re-read pass and `RegionGrouper` already read, so no downstream contract changed.
+
+The re-read pass also gained the guard it needed to be switched on for ML Kit: a crop answer is
+accepted only if it kept at least half the letters the first pass read. The crop is padded, so a
+recogniser that answers with a fragment of the line has read what it could see, not more, and a
+confident fragment is worse for the reader than a hesitant whole line (readings under four letters
+are exempt — comparing one letter with two is noise).
+
+`OcrReadings` (new, core) holds the comparison: `score = confidence × (0.55 + 0.45 × scriptShare)`
+and an overlapping reading loses to the stronger one; otherwise tied readings go to the one that
+recognised more letters. The script-share floor the merge already applied (0.15) is kept as a
+separate filter, so a confident model that produced no letters of its own script — the Latin model
+turning a Korean bubble into "210" — is still rejected rather than winning on confidence.
+
+### A tall tile is read in shorter slices
+
+A recogniser works on an input of a fixed size, which makes a tile's shape the thing that decides
+how much of that input one letter covers. A typical 800x1800 webtoon tile puts a line of dialogue in
+a fifth of the picture; the 800x948 slice of the same page puts it in a sixth of the picture at the
+same letter size, and the added weighting is the whole gain. `OcrResolution` (new, core) computes
+both sides of this: the scale a tile is read at (width target, memory budget, 1.75x ceiling) and the
+cut that keeps a tile no taller than `ocrTileAspect` times its width, bounded by `MAX_SLICES` and a
+640px minimum so the extra calls cannot multiply.
+
+`PipelineOptions.ocrTileAspect` is the switch (`0` keeps the old geometry) and
+`SpeedProfile.QUALITY` sets it to 1.25 together with a 3.2MP OCR budget. Slices keep page
+coordinates and overlap by `tileOverlap`, so the existing dedupe already handles the seam. The ML Kit
+backend uses the same `OcrResolution.scale` to size its bitmap, so the cut and the upscale cannot
+disagree.
+
+### Washed-out tiles are repaired before recognition
+
+`OcrTileEnhancer` (new, core) measures the 2–98% luminance spread of a tile and, only when that
+spread is under 96 levels, applies one luminance offset — the same delta added to red, green and
+blue — aimed at 150 levels with a 2.2x cap. A tinted bubble keeps its tint because the offset is
+equal on every channel; a tile with real contrast is returned as the same instance, not copied. It
+runs before the upscale in `MlKitTextRecognizer`, so the enlarged bitmap carries the separation
+instead of an interpolation of it.
+
+### Fill detail is a parameter, and the deep preset pays for it
+
+`EraseOptions.patchWorkSide` was a constant inside `TextEraser` (420px) and `PATCH_MAX_PIXELS`
+(260k) was a private constant; a hole larger than it silently took the surface fill. Both are now
+`EraseOptions` fields, and `PatchFill` takes the work side as a cap instead of a fixed size, so a
+small hole keeps the resolution it needs and a large one can be given more. `PipelineOptions.erase`
+carries the whole `EraseOptions` so a page profile can tune the fill the way it already tunes OCR.
+
+`SpeedProfile.QUALITY` now raises the patch work side to 560, the mask it will patch to 420k pixels,
+the patch budget to 4s, the neural budget to 1.2s and the diffusion to 5 passes. `FAST` and
+`BALANCED` are unchanged apart from `FAST` turning the slice cut off.
+
+### Sound effects
+
+`SfxLexicon` gained a repeated-syllable rule (`ワクワク`, `ドキドキ`, `두근두근`, `砰砰`) plus
+Chinese hanzi effects, and entries for medium-sized Korean katakana/hangul effects that the
+display-type test alone reads as captions (`으르렁`, `철컥`, `우당탕`, `슬렁`, `부들부들`). The rule
+only raises the score; a shout inside a clean bubble still wins the dialogue test.
+
+### Validation
+
+- `./gradlew :core:test` — 763 tests, 0 failures (728 before this change, 35 new).
+- New tests: `OcrResolutionTest` (scale, memory height, slice coverage/overlap/caps, the settings
+  that turn the cut off), `OcrReadingsTest` (confidence, script share, tie-break, no-confidence
+  backend, no-letter reading), `OcrTileEnhancerTest` (gain, untouched high-contrast tile, hue
+  preservation, cap, alpha), `OcrTileSliceTest` (a 3000px strip read in slices with the setting and
+  whole without it), `SfxLexiconTest`, three `SpeedProfileTest` cases for the deep preset, and the
+  re-read fragment rule in `OcrStabilityTest`.
+- `./gradlew :app:testDebugUnitTest` — 138 tests, 0 failures.
+- `./gradlew :app:compileDebugKotlin` — clean.
+
+No on-device ML Kit run and no APK build are claimed for this phase: the confidence path is
+compiled against `play-services-mlkit-text-recognition-common` 19.1.0 (where `Text.Line` and
+`Text.Element` both expose `getConfidence()`), and the resolution and enhancement work is measured
+on the platform-independent core it lives in.

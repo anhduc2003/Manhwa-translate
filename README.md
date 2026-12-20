@@ -34,8 +34,9 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 
 | | |
 | --- | --- |
-| **Nhận diện thông minh** | Tự chọn mô hình phù hợp, bắt cả chữ nhỏ trên ảnh nén. |
-| **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng. |
+| **Nhận diện thông minh** | Tự chọn mô hình phù hợp, đọc cả chữ nhỏ trên ảnh nén: ML Kit trả độ tin cậy từng phần tử, app cân nhắc giữa bốn mô hình theo độ tin cậy và tự đọc lại vùng chưa chắc chắn bằng chính khung của nó. |
+| **Ảnh mờ vẫn đọc được** | Tile thiếu tương phản (ảnh qua nhiều lần nén) được đo rồi kéo giãn độ sáng trước khi nhận diện; **Chuẩn sâu** còn cắt dải ảnh ngắn hơn để mỗi con chữ chiếm nhiều pixel hơn trong đầu vào của mô hình. |
+| **Inpaint giữ nền gốc** | Vá màu sát vân giấy, gradient và độ dốc của bong bóng; **Chuẩn sâu** vá ở độ phân giải và ngân sách thời gian cao hơn cho vùng lớn. |
 | **Dịch linh hoạt** | Miễn phí không cần key, hoặc dùng Google Cloud, DeepL, Gemini, OpenAI. |
 | **Ngôn ngữ nguồn** | Anh, Tây Ban Nha, Indonesia, Bồ Đào Nha, Pháp, Hàn, Trung giản/phồn thể, Nhật, Thái → tiếng Việt. Chọn đúng ngôn ngữ trên ảnh thì prompt, mã ngôn ngữ gửi API và gói ML Kit đều theo ngôn ngữ đó; chế độ Tự động đọc chữ trên ảnh rồi tự nhận (kể cả Tây Ban Nha/Indonesia nhờ từ khoá). |
 | **Bộ nhớ dịch** | Câu đã dịch trong phiên được nhớ lại: trang sau, chương sau chỉ trả tiền cho câu mới; đổi backend hay prompt thì bộ nhớ tự bỏ qua bản cũ. |
@@ -43,6 +44,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 | **Trình đọc webtoon** | Đọc web, chặn quảng cáo, tự dịch ảnh ngay khi trang tải xong và dò tiếp ảnh mới khi cuộn. |
 | **Ảnh sắc nét như gốc** | Ảnh chương được giữ đúng chiều rộng mà màn hình vẽ ra: trang dài được cắt thành dải cùng độ phân giải gốc, phần thu nhỏ dùng lọc vùng thay vì lấy mẫu bilinear. |
 | **Chữ Việt đúng kiểu** | Font thoại đi kèm là font small-caps, nên câu tiếng Việt viết thường được vẽ bằng font có chữ thường thật trong cùng bộ; câu in hoa và font người đọc tự chọn giữ nguyên. |
+| **Hiệu ứng âm thanh** | Từ tượng thanh viết tay (Hàn, Nhật, Trung, Anh) được nhận theo bộ từ điển và theo nhịp lặp âm tiết, nên chữ "두근두근", "ワクワク", "砰砰" vẽ trên tranh được giữ nguyên thay vì bị dịch đè lên. |
 | **Tuỳ chỉnh** | Nhập font riêng, chỉnh cỡ chữ, kiểu chữ, màu và bóng. |
 
 ### Manga và manhwa
