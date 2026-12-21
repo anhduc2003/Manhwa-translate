@@ -4,6 +4,7 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FaceCoverage
+import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.model.ComicPagePlan
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
@@ -210,6 +211,15 @@ class TranslationEngine(
         translations,
         if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
     )
+
+    /**
+     * The block a region's text lays out to under [settings], for the editor's frame tools.
+     *
+     * The editor needs the height a block takes at the width the reader just dragged, so the frame
+     * can grow to hold it instead of letting the text spill out of the frame.
+     */
+    fun layoutFor(region: TextRegion, text: String, settings: AppSettings): TextLayout =
+        createPipeline(settings).layoutFor(region, text, settings.toPipelineOptions())
 
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))

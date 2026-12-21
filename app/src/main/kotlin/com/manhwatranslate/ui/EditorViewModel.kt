@@ -1002,9 +1002,28 @@ class EditorViewModel(
         val page = _state.value.page ?: return
         val region = _state.value.selectedRegion ?: return
         if (region.styleOverride?.locked == true) return
-        val resized = TextEditOperations.resizeRegion(region, newBox, page.width, page.height)
+        val resized = fitFrameToText(page, TextEditOperations.resizeRegion(region, newBox, page.width, page.height))
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang đổi cỡ khung")
+    }
+
+    /**
+     * Grows a hand-drawn frame until it holds the block it wraps.
+     *
+     * The frame the reader drags is the width the text is set in, and a narrower frame takes more
+     * lines at the same size. Without this the block grew past the frame the reader had just drawn,
+     * which reads as the text spilling out of its own box. The frame only ever grows: a reader who
+     * dragged it taller than the text keeps the room they asked for.
+     */
+    private fun fitFrameToText(page: SavedPage, region: TextRegion): TextRegion {
+        val text = page.translations.firstOrNull { it.regionId == region.id }?.translatedText
+        if (text.isNullOrBlank()) return region
+        val layout = runCatching { container.engine.layoutFor(region, text, settings) }.getOrNull() ?: return region
+        val needed = (layout.blockHeightPx + 2f * layout.padding).toInt()
+        if (needed <= region.box.height) return region
+        val bottom = (region.box.top + needed).coerceAtMost(page.height)
+        if (bottom <= region.box.bottom) return region
+        return region.copy(box = RectI(region.box.left, region.box.top, region.box.right, bottom))
     }
 
     fun expandOrShrinkSelected(deltaPx: Int) {
@@ -1014,7 +1033,7 @@ class EditorViewModel(
             return
         }
         if (isSelectedLocked(page, region.id)) return
-        val updated = TextEditOperations.expandOrShrinkRegion(region, deltaPx, page.width, page.height)
+        val updated = fitFrameToText(page, TextEditOperations.expandOrShrinkRegion(region, deltaPx, page.width, page.height))
         val updatedRegions = page.regions.map { if (it.id == region.id) updated else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
     }
@@ -1035,7 +1054,7 @@ class EditorViewModel(
             right = b.right + (dWidthPx - dwHalf),
             bottom = b.bottom + (dHeightPx - dhHalf),
         )
-        val resized = TextEditOperations.resizeRegion(region, target, page.width, page.height)
+        val resized = fitFrameToText(page, TextEditOperations.resizeRegion(region, target, page.width, page.height))
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
     }

@@ -1,6 +1,7 @@
 package com.manhwatranslate.core.edit
 
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.model.RegionStyleOverride
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
@@ -248,6 +249,9 @@ object TextEditOperations {
         return region.copy(
             box = fixed,
             lines = scaledLines,
+            // The frame the reader just drew is the space the text is set in from now on; the
+            // bubble the page showed is not, or the block would keep the old width and spill out.
+            styleOverride = (region.styleOverride ?: RegionStyleOverride.Empty).copy(frameIsContainer = true),
             uprightWidthPx = if (region.rotationDegrees != 0f) fixed.width else 0,
             uprightHeightPx = if (region.rotationDegrees != 0f) fixed.height else 0,
         )

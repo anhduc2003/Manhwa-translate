@@ -280,6 +280,9 @@ private const val PAGE_BLACK_STROKE = 0.30f
 private const val PAGE_HEAVIER_STEP = 1.35f
 private const val PAGE_LIGHTER_STEP = 0.75f
 
+/** Lines a hand-drawn frame may take. A narrow frame on a long line needs more than a bubble. */
+private const val MANUAL_FRAME_MAX_LINES = 20
+
 /** Colour distance at which a pixel counts as the fill of the lettering. */
 private const val FILL_COLOUR_TOLERANCE = 26
 
@@ -1058,7 +1061,12 @@ class TranslationPipeline(
         // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
         // the interior is where the walls are, and a caption plate measured across the whole page
         // would otherwise set a two-line message on the far side of the artwork.
+        // A frame the reader drew by hand is the space the text is set in. The bubble the page
+        // shows is not: it is wider than the frame the reader just narrowed, so the block kept the
+        // old width, did not re-wrap, and spilled over the frame.
+        val manualFrame = override?.frameIsContainer == true
         val container = when {
+            manualFrame -> containerForBox(baseBox)
             detected != null -> detected
             plate != null -> {
                 val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
@@ -1117,9 +1125,13 @@ class TranslationPipeline(
             Float.MAX_VALUE
         }
         val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
-        val minSize = explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
+        // A hand-drawn frame keeps the size the block is set at and takes as many lines as the
+        // frame's width needs. Letting the engine shrink the text to hold the source's line count
+        // is what squeezed a block the reader had just narrowed instead of re-wrapping it.
+        val frameSize = if (manualFrame) explicitSize ?: ownSize else null
+        val minSize = frameSize ?: explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
             style.textSizeScale.coerceAtLeast(0.2f))
-        val maxSize = explicitSize ?: (
+        val maxSize = frameSize ?: explicitSize ?: (
             minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
                 style.textSizeScale.coerceAtLeast(0.2f)
             )
@@ -1133,10 +1145,13 @@ class TranslationPipeline(
             } else {
                 typography.lineSpacing
             },
-            maxLines = minOf(style.maxLines, profile.maxPreferredLines),
+            maxLines = if (manualFrame) MANUAL_FRAME_MAX_LINES else minOf(style.maxLines, profile.maxPreferredLines),
+            // The frame keeps the block's size, so the search may not trade size for fewer lines:
+            // without this a narrow frame answered with one tiny line instead of four readable ones.
+            minTextSizeRatio = if (manualFrame) 1f else LayoutStyle.DEFAULT_MIN_TEXT_SIZE_RATIO,
             font = drawFont,
             strokeWidthFactor = effectiveStroke,
-            preferredLines = preferredLinesFor(region, text, container, options, profile),
+            preferredLines = if (manualFrame) 0 else preferredLinesFor(region, text, container, options, profile),
             alignment = override?.alignment ?: typography.alignment,
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
@@ -1145,7 +1160,9 @@ class TranslationPipeline(
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
-        return layout.copy(facePath = drawFace)
+        // The reader's frame is the last word on the block's size, so a block that still overflows
+        // it is drawn as it is rather than pulled back to a size the reader did not ask for.
+        return layout.copy(facePath = drawFace, fitScaleAllowed = !manualFrame)
     }
 
     /**
