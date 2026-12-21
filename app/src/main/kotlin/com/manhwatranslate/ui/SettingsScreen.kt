@@ -578,7 +578,6 @@ internal fun SettingsContent(
                 )
 
                 SettingsSheet.TYPOGRAPHY -> TypographySheet(
-                    palette = palette,
                     settings = settings,
                     onUpdate = onUpdate,
                     onPickFont = onPickFont,
@@ -2207,8 +2206,7 @@ private fun LibreServerSheet(
 }
 
 @Composable
-private fun TypographySheet(
-    palette: SettingsPalette,
+internal fun TypographySheet(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onPickFont: () -> Unit,
@@ -2216,6 +2214,7 @@ private fun TypographySheet(
     onOpenLibrary: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val palette = rememberSettingsPalette()
     val fontModes = listOf(
         FontMode.AUTO to "Theo tranh",
         FontMode.SANS to "Thoại",
@@ -2253,8 +2252,9 @@ private fun TypographySheet(
         )
         FontSampleCard(palette = palette, mode = settings.fontMode, bundledFont = settings.bundledFont)
         Text(
-            text = "Bộ font truyện tranh có sẵn trong app: mỗi bong bóng tự lấy kiểu chữ khớp với " +
-                "chữ gốc — nét mảnh hay đậm, nghiêng, hay kiểu hét trên tiêu đề.",
+            text = "Bộ font truyện tranh có sẵn trong app: ở chế độ “Theo tranh”, mỗi bong bóng tự " +
+                "lấy nét mảnh hay đậm và độ nghiêng theo chữ gốc. Chọn một kiểu bên trên nếu muốn " +
+                "cả trang dùng chung một mặt chữ.",
             color = palette.textSecondary,
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
@@ -2432,9 +2432,7 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
     val samplePath = FontLibrary.face(bundledFont.takeIf { mode == FontMode.CUSTOM }.orEmpty())
         ?.assetPath
         ?: ManhwaFonts.sampleAsset(family)
-    val sampleFamily = samplePath
-        ?.let { path -> runCatching { FontFamily(Font(path, assets)) }.getOrNull() }
-        ?: FontFamily.Default
+    val sampleFamily = sampleFamily(assets, samplePath)
 
     MinimalSettingsCard(palette) {
         Column(
@@ -2448,21 +2446,62 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
                 color = palette.textSecondary,
                 fontSize = 11.5.sp,
             )
-            Text(
-                text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
-                color = palette.textPrimary,
-                fontFamily = sampleFamily,
-                fontSize = 20.sp,
-                lineHeight = 26.sp,
-            )
             if (mode == FontMode.AUTO) {
+                // Auto picks per bubble, so the card shows what it picks between instead of one
+                // face. Naming a single family here read as "Theo tranh is running Thoại", which is
+                // not what the mode does: the same page is set in a plain, a leaning and a heavy
+                // line, each following the lettering it replaces.
+                AutoSampleRow(palette, sampleFamily(assets, ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = false)), "Thường", "Đừng động vào cô ấy!")
+                AutoSampleRow(palette, sampleFamily(assets, ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = true)), "Nghiêng", "Đừng động vào cô ấy!")
+                AutoSampleRow(palette, sampleFamily(assets, ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = true, italic = false)), "Đậm", "Đừng động vào cô ấy!")
                 Text(
-                    text = "Đang chạy: ${ManhwaFonts.label(FontFamilyKind.SANS)}",
+                    text = "Đang chạy: tự chọn theo từng bong bóng",
                     color = palette.textSecondary,
                     fontSize = 11.5.sp,
                 )
+            } else {
+                Text(
+                    text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
+                    color = palette.textPrimary,
+                    fontFamily = sampleFamily,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                )
             }
         }
+    }
+}
+
+/** The bundled face at [path], or the platform default when the asset is missing. */
+private fun sampleFamily(assets: android.content.res.AssetManager, path: String?): FontFamily =
+    path?.let { runCatching { FontFamily(Font(it, assets)) }.getOrNull() } ?: FontFamily.Default
+
+@Composable
+private fun AutoSampleRow(
+    palette: SettingsPalette,
+    family: FontFamily,
+    label: String,
+    sample: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontSize = 11.5.sp,
+            modifier = Modifier.width(52.dp),
+        )
+        Text(
+            text = sample,
+            color = palette.textPrimary,
+            fontFamily = family,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
