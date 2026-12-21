@@ -74,7 +74,10 @@ fun main(args: Array<String>) {
             styleOverride = RegionStyleOverride(frameIsContainer = true),
         )
         val layout = pipeline.layoutFor(region, text, options)
-        println("$name: ${layout.lines.size} dòng, ${layout.textSizePx}px, khối cao ${layout.blockHeightPx}px")
+        println(
+            "$name: ${layout.lines.size} dòng, ${layout.textSizePx}px, giãn dòng ${layout.lineHeightPx}px, " +
+                "canh ${layout.alignment}, khối cao ${layout.blockHeightPx}px",
+        )
         name to (box to layout)
     }
 

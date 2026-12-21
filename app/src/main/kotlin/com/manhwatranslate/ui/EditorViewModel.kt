@@ -1022,6 +1022,21 @@ class EditorViewModel(
     }
 
     /**
+     * Re-wraps the selected block for a frame the reader is still dragging.
+     *
+     * Returns the frame the block was drawn in, which is the one the reader dragged grown to the
+     * height the text needs, so the outline on screen matches the text inside it.
+     */
+    fun previewResizeSelected(newBox: RectI): RectI? {
+        val page = _state.value.page ?: return null
+        val region = _state.value.selectedRegion ?: return null
+        if (region.styleOverride?.locked == true) return null
+        val resized = fitFrameToText(page, TextEditOperations.resizeRegion(region, newBox, page.width, page.height))
+        drawResizedBlock(page, region, resized)
+        return resized.box
+    }
+
+    /**
      * Draws the block the reader just resized straight onto the page on screen.
      *
      * Composing a whole page takes long enough to be felt as a delay between letting go of the
