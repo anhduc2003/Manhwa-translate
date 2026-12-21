@@ -100,6 +100,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -578,7 +579,6 @@ internal fun SettingsContent(
                 )
 
                 SettingsSheet.TYPOGRAPHY -> TypographySheet(
-                    palette = palette,
                     settings = settings,
                     onUpdate = onUpdate,
                     onPickFont = onPickFont,
@@ -2207,8 +2207,7 @@ private fun LibreServerSheet(
 }
 
 @Composable
-private fun TypographySheet(
-    palette: SettingsPalette,
+internal fun TypographySheet(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onPickFont: () -> Unit,
@@ -2216,6 +2215,7 @@ private fun TypographySheet(
     onOpenLibrary: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val palette = rememberSettingsPalette()
     val fontModes = listOf(
         FontMode.AUTO to "Theo tranh",
         FontMode.SANS to "Thoại",
@@ -2253,8 +2253,9 @@ private fun TypographySheet(
         )
         FontSampleCard(palette = palette, mode = settings.fontMode, bundledFont = settings.bundledFont)
         Text(
-            text = "Bộ font truyện tranh có sẵn trong app: mỗi bong bóng tự lấy kiểu chữ khớp với " +
-                "chữ gốc — nét mảnh hay đậm, nghiêng, hay kiểu hét trên tiêu đề.",
+            text = "Bộ font truyện tranh có sẵn trong app: ở chế độ “Theo tranh”, mỗi bong bóng tự " +
+                "lấy nét mảnh hay đậm và độ nghiêng theo chữ gốc. Chọn một kiểu bên trên nếu muốn " +
+                "cả trang dùng chung một mặt chữ.",
             color = palette.textSecondary,
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
@@ -2418,6 +2419,27 @@ private fun com.manhwatranslate.core.layout.FontFace.weightLabel(): String = whe
     else -> "thường"
 }
 
+/** The line every sample card draws, in the sentence case a translation comes back in. */
+private const val SAMPLE_TEXT = "Đừng động vào cô ấy! Ế ộ ữ ợ"
+
+/**
+ * The face the pipeline would draw [SAMPLE_TEXT] in, and the style it would fake on top of it.
+ *
+ * The bundled dialogue faces draw lowercase as small capitals, so the pipeline swaps a
+ * sentence-cased line into the pack's lowercase face — which is the face a reader sees on almost
+ * every translated page. Previewing the small-capital file instead showed a face the page never
+ * used, and the reader read that as the translation running a different font from the one the
+ * settings named.
+ */
+private data class SampleFace(val path: String?, val weight: FontWeight, val italic: Boolean)
+
+private fun drawnFace(asset: String?, weight: FontWeight, italic: Boolean): SampleFace {
+    val drawn = ManhwaFonts.sentenceCaseFace(asset, SAMPLE_TEXT)
+    // The lowercase dialogue face ships in one weight and no italic, so the renderer fakes both;
+    // a face that already carries the style is drawn as it is.
+    return if (drawn == asset) SampleFace(drawn, FontWeight.Normal, false) else SampleFace(drawn, weight, italic)
+}
+
 @Composable
 private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont: String = "") {
     val assets = LocalContext.current.assets
@@ -2432,9 +2454,7 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
     val samplePath = FontLibrary.face(bundledFont.takeIf { mode == FontMode.CUSTOM }.orEmpty())
         ?.assetPath
         ?: ManhwaFonts.sampleAsset(family)
-    val sampleFamily = samplePath
-        ?.let { path -> runCatching { FontFamily(Font(path, assets)) }.getOrNull() }
-        ?: FontFamily.Default
+    val sample = drawnFace(samplePath, FontWeight.Normal, italic = false)
 
     MinimalSettingsCard(palette) {
         Column(
@@ -2448,21 +2468,66 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
                 color = palette.textSecondary,
                 fontSize = 11.5.sp,
             )
-            Text(
-                text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
-                color = palette.textPrimary,
-                fontFamily = sampleFamily,
-                fontSize = 20.sp,
-                lineHeight = 26.sp,
-            )
             if (mode == FontMode.AUTO) {
+                // Auto picks per bubble, so the card shows what it picks between instead of one
+                // face. Naming a single family here read as "Theo tranh is running Thoại", which is
+                // not what the mode does: the same page is set in a plain, a leaning and a heavy
+                // line, each following the lettering it replaces.
+                AutoSampleRow(palette, assets, "Thường", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = false), FontWeight.Normal, italic = false))
+                AutoSampleRow(palette, assets, "Nghiêng", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = true), FontWeight.Normal, italic = true))
+                AutoSampleRow(palette, assets, "Đậm", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = true, italic = false), FontWeight.Bold, italic = false))
                 Text(
-                    text = "Đang chạy: ${ManhwaFonts.label(FontFamilyKind.SANS)}",
+                    text = "Đang chạy: tự chọn theo từng bong bóng",
                     color = palette.textSecondary,
                     fontSize = 11.5.sp,
                 )
+            } else {
+                Text(
+                    text = SAMPLE_TEXT,
+                    color = palette.textPrimary,
+                    fontFamily = sampleFamily(assets, sample.path),
+                    fontWeight = sample.weight,
+                    fontStyle = if (sample.italic) FontStyle.Italic else FontStyle.Normal,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                )
             }
         }
+    }
+}
+
+/** The bundled face at [path], or the platform default when the asset is missing. */
+private fun sampleFamily(assets: android.content.res.AssetManager, path: String?): FontFamily =
+    path?.let { runCatching { FontFamily(Font(it, assets)) }.getOrNull() } ?: FontFamily.Default
+
+@Composable
+private fun AutoSampleRow(
+    palette: SettingsPalette,
+    assets: android.content.res.AssetManager,
+    label: String,
+    face: SampleFace,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontSize = 11.5.sp,
+            modifier = Modifier.width(52.dp),
+        )
+        Text(
+            text = SAMPLE_TEXT,
+            color = palette.textPrimary,
+            fontFamily = sampleFamily(assets, face.path),
+            fontWeight = face.weight,
+            fontStyle = if (face.italic) FontStyle.Italic else FontStyle.Normal,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

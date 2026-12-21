@@ -65,6 +65,42 @@ class ScreenshotTest {
     }
 
     @Test
+    fun typographySheet() {
+        // The auto mode's sample card is what the reader checks before trusting "Theo tranh": it
+        // has to show the three weights auto picks between, not one family's name.
+        screenshot("typography") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF0B0A1F))) {
+            TypographySheet(
+                settings = com.manhwatranslate.data.AppSettings(),
+                onUpdate = {},
+                onPickFont = {},
+                onClearFont = {},
+                onOpenLibrary = {},
+                onClose = {},
+            )
+            }
+        }
+    }
+
+    @Test
+    fun typographyPinned() {
+        // A pinned family keeps its own face: only the dialogue family is swapped for the
+        // lowercase face, so the display face must still show as itself.
+        screenshot("typography-pinned") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF0B0A1F))) {
+                TypographySheet(
+                    settings = com.manhwatranslate.data.AppSettings(fontMode = com.manhwatranslate.core.layout.FontMode.CONDENSED),
+                    onUpdate = {},
+                    onPickFont = {},
+                    onClearFont = {},
+                    onOpenLibrary = {},
+                    onClose = {},
+                )
+            }
+        }
+    }
+
+    @Test
     fun splash() {
         // The splash pulses forever, so the test clock is driven by hand and one frame is captured
         // after the logo has faded in.
