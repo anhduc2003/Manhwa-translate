@@ -129,6 +129,18 @@ tasks.register<JavaExec>("corpus") {
         .filter { it.isNotBlank() }
 }
 
+tasks.register<JavaExec>("frameProbe") {
+    group = "application"
+    description = "Draws one block in a wide and a narrow hand-drawn frame: -Pargs=\"outDir\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.manhwatranslate.demo.FrameProbeKt")
+    workingDir = rootProject.projectDir
+    jvmArgs = listOf("-Xmx1g")
+    args = ((project.findProperty("args") as String?) ?: "build/frame-probe")
+        .split(" ")
+        .filter { it.isNotBlank() }
+}
+
 tasks.register<JavaExec>("stageDump") {
     group = "application"
     description = "Dumps detect/regions/mask/erase/fill/compose stages: -Pargs=\"image|pagesDir [ocr.json] outDir\""

@@ -9,7 +9,7 @@ data class LayoutStyle(
     val minPaddingPx: Float = 2f,
     val lineSpacing: Float = 1.12f,
     val maxLines: Int = 8,
-    val minTextSizeRatio: Float = 0.55f,
+    val minTextSizeRatio: Float = DEFAULT_MIN_TEXT_SIZE_RATIO,
     val font: FontSpec = FontSpec.Default,
     /** Outline drawn around the letters, reserved on both sides so nothing spills out of the box. */
     val strokeWidthFactor: Float = 0f,
@@ -35,7 +35,12 @@ data class LayoutStyle(
     val capBandCenterYPx: Float? = null,
     /** When true, keeps the caller's explicit `\n` line breaks instead of re-wrapping words. */
     val preserveLineBreaks: Boolean = false,
-)
+) {
+    companion object {
+        /** How far under [minTextSizePx] the search may go before it gives up on a line count. */
+        const val DEFAULT_MIN_TEXT_SIZE_RATIO = 0.55f
+    }
+}
 
 /**
  * A ready-to-draw block of translated text: chosen font size, wrapped lines and the
@@ -64,6 +69,12 @@ data class TextLayout(
      * engine produced on its own, which knows nothing about faces.
      */
     val facePath: String? = null,
+    /**
+     * Whether the compositor may pull this block back to fit its box. A block the reader framed by
+     * hand is drawn at the size it was set at even when it overflows: shrinking it is what made a
+     * narrowed frame squeeze the text instead of re-wrapping it.
+     */
+    val fitScaleAllowed: Boolean = true,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
 
@@ -122,7 +133,7 @@ data class TextLayout(
      * artwork next to the bubble.
      */
     fun scaleToFit(maxLineWidthPx: Float): Float {
-        if (fits) return 1f
+        if (fits || !fitScaleAllowed) return 1f
         val widthScale = if (maxLineWidthPx > 0f) availableWidth / maxLineWidthPx else 1f
         val availableHeight = (box.height - 2 * padding).coerceAtLeast(1f)
         val heightScale = if (blockHeightPx > 0f) availableHeight / blockHeightPx else 1f

@@ -23,19 +23,47 @@ import com.manhwatranslate.core.render.TextPalette
  */
 class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageCompositor {
 
+    /**
+     * A page-sized bitmap kept between renders.
+     *
+     * A page is tens of millions of pixels, and allocating one per render was a large part of the
+     * wait after every edit. The buffer is reused; it is only ever touched on the render thread.
+     */
+    private var scratch: Bitmap? = null
+
+    private fun scratchFor(width: Int, height: Int): Bitmap {
+        val current = scratch
+        if (current != null && !current.isRecycled && current.width == width && current.height == height) {
+            return current
+        }
+        current?.recycle()
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { scratch = it }
+    }
+
+    // A cancelled render keeps running to its end, so two of them can overlap on the shared
+    // buffer; the lock is what keeps the reused bitmap to one writer.
+    @Synchronized
     override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
         if (items.isEmpty()) return page
-        val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
-        try {
-            bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
-            val canvas = Canvas(bitmap)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-            for (item in items) drawItem(canvas, page, item, paint)
-            bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
-        } finally {
-            bitmap.recycle()
-        }
+        val bitmap = scratchFor(page.width, page.height)
+        bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+        for (item in items) drawItem(canvas, page, item, paint)
+        bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
         return page
+    }
+
+    /**
+     * Draws one block onto a page bitmap the caller already holds.
+     *
+     * The editor redraws the block the reader is dragging straight onto the bitmap on screen, so
+     * the text follows the frame instead of waiting for a whole page to be composed.
+     */
+    fun drawOnto(bitmap: Bitmap, page: ArgbImage, item: RenderItem) {
+        if (bitmap.isRecycled || bitmap.width != page.width || bitmap.height != page.height) return
+        val canvas = Canvas(bitmap)
+        drawItem(canvas, page, item, Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG))
     }
 
     private fun drawItem(canvas: Canvas, page: ArgbImage, item: RenderItem, paint: Paint) {

@@ -4,6 +4,7 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FaceCoverage
+import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.model.ComicPagePlan
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
@@ -14,6 +15,7 @@ import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
+import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.DialogueRepairProvider
@@ -210,6 +212,43 @@ class TranslationEngine(
         translations,
         if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
     )
+
+    /**
+     * One block of a page, planned the way the page's own render plans it.
+     *
+     * The editor redraws a single block while the reader drags its frame; the page's lettering
+     * size and weight come from the last full render so the block is drawn at the same size and
+     * face it will have once the page is composed again.
+     */
+    fun planItem(
+        cleaned: ArgbImage,
+        region: TextRegion,
+        translation: RegionTranslation?,
+        settings: AppSettings,
+        pageLetteringPx: Float?,
+        pageStrokeRatio: Float?,
+    ): RenderItem? = createPipeline(settings).planItem(
+        cleaned = cleaned,
+        region = region,
+        translation = translation,
+        options = settings.toPipelineOptions(),
+        pageLetteringPx = pageLetteringPx,
+        pageStrokeRatio = pageStrokeRatio,
+    )
+
+    /** Draws one planned block onto a page bitmap the caller already holds. */
+    fun drawOnto(bitmap: android.graphics.Bitmap, page: ArgbImage, item: RenderItem) {
+        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawOnto(bitmap, page, item)
+    }
+
+    /**
+     * The block a region's text lays out to under [settings], for the editor's frame tools.
+     *
+     * The editor needs the height a block takes at the width the reader just dragged, so the frame
+     * can grow to hold it instead of letting the text spill out of the frame.
+     */
+    fun layoutFor(region: TextRegion, text: String, settings: AppSettings): TextLayout =
+        createPipeline(settings).layoutFor(region, text, settings.toPipelineOptions())
 
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))

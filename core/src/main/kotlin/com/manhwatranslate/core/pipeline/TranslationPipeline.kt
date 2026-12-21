@@ -280,6 +280,9 @@ private const val PAGE_BLACK_STROKE = 0.30f
 private const val PAGE_HEAVIER_STEP = 1.35f
 private const val PAGE_LIGHTER_STEP = 0.75f
 
+/** Lines a hand-drawn frame may take. A narrow frame on a long line needs more than a bubble. */
+private const val MANUAL_FRAME_MAX_LINES = 20
+
 /** Colour distance at which a pixel counts as the fill of the lettering. */
 private const val FILL_COLOUR_TOLERANCE = 26
 
@@ -1005,7 +1008,14 @@ class TranslationPipeline(
         val faces = LinkedHashMap<Int, String?>()
         val fontSizes = LinkedHashMap<Int, Float>()
         val items = planItems(cleaned, regions, translations, options, faces, fontSizes)
-        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces, fontSizes = fontSizes)
+        return PageRender(
+            image = compositor.compose(cleaned.copy(), items),
+            faces = faces,
+            fontSizes = fontSizes,
+            items = items,
+            pageLetteringPx = medianLetteringPx(regions),
+            pageStrokeRatio = medianStrokeRatio(regions),
+        )
     }
 
     fun layoutFor(
@@ -1058,7 +1068,12 @@ class TranslationPipeline(
         // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
         // the interior is where the walls are, and a caption plate measured across the whole page
         // would otherwise set a two-line message on the far side of the artwork.
+        // A frame the reader drew by hand is the space the text is set in. The bubble the page
+        // shows is not: it is wider than the frame the reader just narrowed, so the block kept the
+        // old width, did not re-wrap, and spilled over the frame.
+        val manualFrame = override?.frameIsContainer == true
         val container = when {
+            manualFrame -> containerForBox(baseBox)
             detected != null -> detected
             plate != null -> {
                 val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
@@ -1117,9 +1132,13 @@ class TranslationPipeline(
             Float.MAX_VALUE
         }
         val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
-        val minSize = explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
+        // A hand-drawn frame keeps the size the block is set at and takes as many lines as the
+        // frame's width needs. Letting the engine shrink the text to hold the source's line count
+        // is what squeezed a block the reader had just narrowed instead of re-wrapping it.
+        val frameSize = if (manualFrame) explicitSize ?: ownSize else null
+        val minSize = frameSize ?: explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
             style.textSizeScale.coerceAtLeast(0.2f))
-        val maxSize = explicitSize ?: (
+        val maxSize = frameSize ?: explicitSize ?: (
             minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
                 style.textSizeScale.coerceAtLeast(0.2f)
             )
@@ -1133,10 +1152,13 @@ class TranslationPipeline(
             } else {
                 typography.lineSpacing
             },
-            maxLines = minOf(style.maxLines, profile.maxPreferredLines),
+            maxLines = if (manualFrame) MANUAL_FRAME_MAX_LINES else minOf(style.maxLines, profile.maxPreferredLines),
+            // The frame keeps the block's size, so the search may not trade size for fewer lines:
+            // without this a narrow frame answered with one tiny line instead of four readable ones.
+            minTextSizeRatio = if (manualFrame) 1f else LayoutStyle.DEFAULT_MIN_TEXT_SIZE_RATIO,
             font = drawFont,
             strokeWidthFactor = effectiveStroke,
-            preferredLines = preferredLinesFor(region, text, container, options, profile),
+            preferredLines = if (manualFrame) 0 else preferredLinesFor(region, text, container, options, profile),
             alignment = override?.alignment ?: typography.alignment,
             sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
@@ -1145,7 +1167,9 @@ class TranslationPipeline(
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
-        return layout.copy(facePath = drawFace)
+        // The reader's frame is the last word on the block's size, so a block that still overflows
+        // it is drawn as it is rather than pulled back to a size the reader did not ask for.
+        return layout.copy(facePath = drawFace, fitScaleAllowed = !manualFrame)
     }
 
     /**
@@ -2654,6 +2678,11 @@ class TranslationPipeline(
         val image: ArgbImage,
         val faces: Map<Int, String?>,
         val fontSizes: Map<Int, Float> = emptyMap(),
+        /** The blocks this page was drawn with, so one of them can be re-planned on its own. */
+        val items: List<RenderItem> = emptyList(),
+        /** The page's own lettering size and weight, which a single-block re-plan has to reuse. */
+        val pageLetteringPx: Float? = null,
+        val pageStrokeRatio: Float? = null,
     )
 
     /**
@@ -2683,9 +2712,41 @@ class TranslationPipeline(
         val pageStrokeRatio = medianStrokeRatio(regions)
         val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
         for (region in orderedRegions) {
+            val item = planItem(
+                cleaned = cleaned,
+                region = region,
+                translation = byId[region.id],
+                options = options,
+                pageLetteringPx = pageLetteringPx,
+                pageStrokeRatio = pageStrokeRatio,
+                faces = faces,
+                fontSizes = fontSizes,
+            ) ?: continue
+            items += item
+        }
+        return items
+    }
+
+    /**
+     * One block of a page, planned exactly as [planItems] would plan it.
+     *
+     * The editor redraws a single block when the reader drags its frame, and it has to draw the
+     * same size and face the page's own pass would: the page's lettering size and weight are
+     * passed in from the last full render instead of being re-measured from one block.
+     */
+    fun planItem(
+        cleaned: ArgbImage?,
+        region: TextRegion,
+        translation: RegionTranslation?,
+        options: PipelineOptions,
+        pageLetteringPx: Float?,
+        pageStrokeRatio: Float?,
+        faces: MutableMap<Int, String?>? = null,
+        fontSizes: MutableMap<Int, Float>? = null,
+    ): RenderItem? {
+        run {
             val override = region.styleOverride
-            if (override?.hidden == true) continue
-            val translation = byId[region.id]
+            if (override?.hidden == true) return null
             val text = when {
                 translation == null -> if (options.keepOriginalWhenFailed) region.text else ""
                 translation.status == com.manhwatranslate.core.model.TranslationStatus.SKIPPED &&
@@ -2694,7 +2755,7 @@ class TranslationPipeline(
                     !options.keepOriginalWhenFailed -> ""
                 else -> translation.translatedText
             }
-            if (text.isBlank()) continue
+            if (text.isBlank()) return null
             val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, pageStrokeRatio)
             faces?.put(region.id, layout.facePath)
             fontSizes?.put(region.id, layout.textSizePx)
@@ -2726,7 +2787,7 @@ class TranslationPipeline(
                 override?.shadowColorArgb != null -> region.lettering?.copy(shadow = null)
                 else -> region.lettering
             }
-            items += RenderItem(
+            return RenderItem(
                 layout = layout,
                 style = effectiveStyle,
                 rotationDegrees = region.rotationDegrees,
@@ -2745,7 +2806,6 @@ class TranslationPipeline(
                 shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
-        return items
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {

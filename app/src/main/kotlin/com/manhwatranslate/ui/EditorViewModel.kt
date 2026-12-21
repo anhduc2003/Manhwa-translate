@@ -303,6 +303,12 @@ class EditorViewModel(
         }
     }
 
+    /** The bitmap behind the page on screen, so a single block can be redrawn onto it. */
+    private var displayBitmap: android.graphics.Bitmap? = null
+
+    /** The last full render, whose page-level lettering size and weight a single block reuses. */
+    private var lastRender: TranslationPipeline.PageRender? = null
+
     private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): TranslationPipeline.PageRender =
         container.engine.render(
             cleaned = cleanedImage,
@@ -315,6 +321,13 @@ class EditorViewModel(
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         bitmap.asImageBitmap()
+    }
+
+    /** The same bitmap the display image wraps, kept so one block can be redrawn onto it. */
+    private suspend fun ArgbImage.toDisplayBitmap(): Bitmap = withContext(Dispatchers.Default) {
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+        }
     }
 
     // ---- Tool & Viewport Dispatch (#1 .. #150) ----
@@ -1002,9 +1015,70 @@ class EditorViewModel(
         val page = _state.value.page ?: return
         val region = _state.value.selectedRegion ?: return
         if (region.styleOverride?.locked == true) return
-        val resized = TextEditOperations.resizeRegion(region, newBox, page.width, page.height)
+        val resized = fitFrameToText(page, TextEditOperations.resizeRegion(region, newBox, page.width, page.height))
+        drawResizedBlock(page, region, resized)
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang đổi cỡ khung")
+    }
+
+    /**
+     * Draws the block the reader just resized straight onto the page on screen.
+     *
+     * Composing a whole page takes long enough to be felt as a delay between letting go of the
+     * frame and the text re-wrapping. One block is a few milliseconds, so it is drawn here and the
+     * full render that follows replaces the page with the same result.
+     */
+    private fun drawResizedBlock(page: SavedPage, before: TextRegion, after: TextRegion) {
+        val bitmap = displayBitmap ?: return
+        val composedImage = composed ?: return
+        val cleanedImage = cleaned ?: return
+        val previous = lastRender ?: return
+        if (bitmap.isRecycled || bitmap.width != composedImage.width || bitmap.height != composedImage.height) return
+        val translation = page.translations.firstOrNull { it.regionId == after.id } ?: return
+        val item = runCatching {
+            container.engine.planItem(
+                cleaned = cleanedImage,
+                region = after,
+                translation = translation,
+                settings = settings,
+                pageLetteringPx = previous.pageLetteringPx,
+                pageStrokeRatio = previous.pageStrokeRatio,
+            )
+        }.getOrNull() ?: return
+        // The old block's ink has to come off the page before the new one goes on: the frame the
+        // reader dragged can be smaller than the block that was drawn in it, and a block drawn
+        // without a fit scale can reach past its own box.
+        val margin = maxOf(32, maxOf(before.box.height, after.box.height) / 2)
+        val area = before.box.union(after.box).expanded(margin).clamped(composedImage.width, composedImage.height) ?: return
+        val row = IntArray(area.width)
+        for (y in area.top until area.bottom) {
+            System.arraycopy(cleanedImage.pixels, y * cleanedImage.width + area.left, row, 0, area.width)
+            bitmap.setPixels(row, 0, area.width, area.left, y, area.width, 1)
+        }
+        container.engine.drawOnto(bitmap, cleanedImage, item)
+        _state.value = _state.value.copy(
+            image = bitmap.asImageBitmap(),
+            imageVersion = _state.value.imageVersion + 1,
+        )
+    }
+
+    /**
+     * Grows a hand-drawn frame until it holds the block it wraps.
+     *
+     * The frame the reader drags is the width the text is set in, and a narrower frame takes more
+     * lines at the same size. Without this the block grew past the frame the reader had just drawn,
+     * which reads as the text spilling out of its own box. The frame only ever grows: a reader who
+     * dragged it taller than the text keeps the room they asked for.
+     */
+    private fun fitFrameToText(page: SavedPage, region: TextRegion): TextRegion {
+        val text = page.translations.firstOrNull { it.regionId == region.id }?.translatedText
+        if (text.isNullOrBlank()) return region
+        val layout = runCatching { container.engine.layoutFor(region, text, settings) }.getOrNull() ?: return region
+        val needed = (layout.blockHeightPx + 2f * layout.padding).toInt()
+        if (needed <= region.box.height) return region
+        val bottom = (region.box.top + needed).coerceAtMost(page.height)
+        if (bottom <= region.box.bottom) return region
+        return region.copy(box = RectI(region.box.left, region.box.top, region.box.right, bottom))
     }
 
     fun expandOrShrinkSelected(deltaPx: Int) {
@@ -1014,7 +1088,8 @@ class EditorViewModel(
             return
         }
         if (isSelectedLocked(page, region.id)) return
-        val updated = TextEditOperations.expandOrShrinkRegion(region, deltaPx, page.width, page.height)
+        val updated = fitFrameToText(page, TextEditOperations.expandOrShrinkRegion(region, deltaPx, page.width, page.height))
+        drawResizedBlock(page, region, updated)
         val updatedRegions = page.regions.map { if (it.id == region.id) updated else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
     }
@@ -1035,7 +1110,8 @@ class EditorViewModel(
             right = b.right + (dWidthPx - dwHalf),
             bottom = b.bottom + (dHeightPx - dhHalf),
         )
-        val resized = TextEditOperations.resizeRegion(region, target, page.width, page.height)
+        val resized = fitFrameToText(page, TextEditOperations.resizeRegion(region, target, page.width, page.height))
+        drawResizedBlock(page, region, resized)
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
         commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
     }
@@ -2349,10 +2425,17 @@ class EditorViewModel(
             val result = withContext(Dispatchers.Default) { composeResult(page, cleanedImage) }
             val composedImage = result.image
             composed = composedImage
+            lastRender = result
             val display = when {
-                _state.value.showOriginal -> sourceImage(page)?.toImageBitmap()
-                _state.value.peekCleanedOnly -> cleanedImage.toImageBitmap()
-                else -> composedImage.toImageBitmap()
+                _state.value.showOriginal -> {
+                    displayBitmap = null
+                    sourceImage(page)?.toImageBitmap()
+                }
+                _state.value.peekCleanedOnly -> {
+                    displayBitmap = null
+                    cleanedImage.toImageBitmap()
+                }
+                else -> composedImage.toDisplayBitmap().also { displayBitmap = it }.asImageBitmap()
             }
             _state.value = _state.value.copy(
                 busy = false,
