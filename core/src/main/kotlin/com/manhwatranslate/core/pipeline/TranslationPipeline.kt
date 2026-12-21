@@ -1008,7 +1008,14 @@ class TranslationPipeline(
         val faces = LinkedHashMap<Int, String?>()
         val fontSizes = LinkedHashMap<Int, Float>()
         val items = planItems(cleaned, regions, translations, options, faces, fontSizes)
-        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces, fontSizes = fontSizes)
+        return PageRender(
+            image = compositor.compose(cleaned.copy(), items),
+            faces = faces,
+            fontSizes = fontSizes,
+            items = items,
+            pageLetteringPx = medianLetteringPx(regions),
+            pageStrokeRatio = medianStrokeRatio(regions),
+        )
     }
 
     fun layoutFor(
@@ -2671,6 +2678,11 @@ class TranslationPipeline(
         val image: ArgbImage,
         val faces: Map<Int, String?>,
         val fontSizes: Map<Int, Float> = emptyMap(),
+        /** The blocks this page was drawn with, so one of them can be re-planned on its own. */
+        val items: List<RenderItem> = emptyList(),
+        /** The page's own lettering size and weight, which a single-block re-plan has to reuse. */
+        val pageLetteringPx: Float? = null,
+        val pageStrokeRatio: Float? = null,
     )
 
     /**
@@ -2700,9 +2712,41 @@ class TranslationPipeline(
         val pageStrokeRatio = medianStrokeRatio(regions)
         val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
         for (region in orderedRegions) {
+            val item = planItem(
+                cleaned = cleaned,
+                region = region,
+                translation = byId[region.id],
+                options = options,
+                pageLetteringPx = pageLetteringPx,
+                pageStrokeRatio = pageStrokeRatio,
+                faces = faces,
+                fontSizes = fontSizes,
+            ) ?: continue
+            items += item
+        }
+        return items
+    }
+
+    /**
+     * One block of a page, planned exactly as [planItems] would plan it.
+     *
+     * The editor redraws a single block when the reader drags its frame, and it has to draw the
+     * same size and face the page's own pass would: the page's lettering size and weight are
+     * passed in from the last full render instead of being re-measured from one block.
+     */
+    fun planItem(
+        cleaned: ArgbImage?,
+        region: TextRegion,
+        translation: RegionTranslation?,
+        options: PipelineOptions,
+        pageLetteringPx: Float?,
+        pageStrokeRatio: Float?,
+        faces: MutableMap<Int, String?>? = null,
+        fontSizes: MutableMap<Int, Float>? = null,
+    ): RenderItem? {
+        run {
             val override = region.styleOverride
-            if (override?.hidden == true) continue
-            val translation = byId[region.id]
+            if (override?.hidden == true) return null
             val text = when {
                 translation == null -> if (options.keepOriginalWhenFailed) region.text else ""
                 translation.status == com.manhwatranslate.core.model.TranslationStatus.SKIPPED &&
@@ -2711,7 +2755,7 @@ class TranslationPipeline(
                     !options.keepOriginalWhenFailed -> ""
                 else -> translation.translatedText
             }
-            if (text.isBlank()) continue
+            if (text.isBlank()) return null
             val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, pageStrokeRatio)
             faces?.put(region.id, layout.facePath)
             fontSizes?.put(region.id, layout.textSizePx)
@@ -2743,7 +2787,7 @@ class TranslationPipeline(
                 override?.shadowColorArgb != null -> region.lettering?.copy(shadow = null)
                 else -> region.lettering
             }
-            items += RenderItem(
+            return RenderItem(
                 layout = layout,
                 style = effectiveStyle,
                 rotationDegrees = region.rotationDegrees,
@@ -2762,7 +2806,6 @@ class TranslationPipeline(
                 shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
-        return items
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {

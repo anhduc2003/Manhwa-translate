@@ -133,6 +133,36 @@ class FrameResizeTest {
     }
 
     @Test
+    fun `a single block is planned the way the page plans it`() {
+        // The editor redraws one block while the reader drags its frame, and that block has to be
+        // the size and face the page's own pass gives it, or the text jumps when the page lands.
+        val page = ArgbImage(720, 400, IntArray(720 * 400) { 0xFFF4F4F4.toInt() })
+        val first = region(RectI(100, 60, 420, 200))
+        val second = region(RectI(100, 240, 420, 360)).copy(id = 1, originalTextSizePx = 30f)
+        val translations = listOf(first, second).map {
+            com.manhwatranslate.core.model.RegionTranslation(
+                regionId = it.id,
+                sourceText = "x",
+                translatedText = text,
+            )
+        }
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val rendered = pipeline.render(page, listOf(first, second), translations, options)
+        val planned = pipeline.planItem(
+            cleaned = page,
+            region = first,
+            translation = translations[0],
+            options = options,
+            pageLetteringPx = rendered.pageLetteringPx,
+            pageStrokeRatio = rendered.pageStrokeRatio,
+        )
+        val fromPage = rendered.items.first { it.layout.box == first.box }
+        assertEquals(fromPage.layout.textSizePx, planned!!.layout.textSizePx, 0.01f)
+        assertEquals(fromPage.layout.lines, planned.layout.lines)
+        assertEquals(fromPage.layout.facePath, planned.layout.facePath)
+    }
+
+    @Test
     fun `resizing a region marks its frame as the container`() {
         val plain = TextRegion(
             id = 0,

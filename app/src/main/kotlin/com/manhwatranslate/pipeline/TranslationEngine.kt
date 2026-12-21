@@ -15,6 +15,7 @@ import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
+import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.translate.DialogueRepairProvider
@@ -211,6 +212,34 @@ class TranslationEngine(
         translations,
         if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
     )
+
+    /**
+     * One block of a page, planned the way the page's own render plans it.
+     *
+     * The editor redraws a single block while the reader drags its frame; the page's lettering
+     * size and weight come from the last full render so the block is drawn at the same size and
+     * face it will have once the page is composed again.
+     */
+    fun planItem(
+        cleaned: ArgbImage,
+        region: TextRegion,
+        translation: RegionTranslation?,
+        settings: AppSettings,
+        pageLetteringPx: Float?,
+        pageStrokeRatio: Float?,
+    ): RenderItem? = createPipeline(settings).planItem(
+        cleaned = cleaned,
+        region = region,
+        translation = translation,
+        options = settings.toPipelineOptions(),
+        pageLetteringPx = pageLetteringPx,
+        pageStrokeRatio = pageStrokeRatio,
+    )
+
+    /** Draws one planned block onto a page bitmap the caller already holds. */
+    fun drawOnto(bitmap: android.graphics.Bitmap, page: ArgbImage, item: RenderItem) {
+        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawOnto(bitmap, page, item)
+    }
 
     /**
      * The block a region's text lays out to under [settings], for the editor's frame tools.
