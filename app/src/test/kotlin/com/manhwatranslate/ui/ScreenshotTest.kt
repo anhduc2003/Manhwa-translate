@@ -83,6 +83,24 @@ class ScreenshotTest {
     }
 
     @Test
+    fun typographyPinned() {
+        // A pinned family keeps its own face: only the dialogue family is swapped for the
+        // lowercase face, so the display face must still show as itself.
+        screenshot("typography-pinned") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF0B0A1F))) {
+                TypographySheet(
+                    settings = com.manhwatranslate.data.AppSettings(fontMode = com.manhwatranslate.core.layout.FontMode.CONDENSED),
+                    onUpdate = {},
+                    onPickFont = {},
+                    onClearFont = {},
+                    onOpenLibrary = {},
+                    onClose = {},
+                )
+            }
+        }
+    }
+
+    @Test
     fun splash() {
         // The splash pulses forever, so the test clock is driven by hand and one frame is captured
         // after the logo has faded in.
