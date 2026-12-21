@@ -62,10 +62,9 @@ class FontEstimatorTest {
     }
 
     @Test
-    fun `a slight lean in the original stays upright`() {
-        // A leaning face measured at about a fifth of a pixel per row reads as upright lettering to
-        // a reader. Setting the whole bubble in italic to match it is the warped look a real page
-        // reported, so only an unmistakable slant switches the face.
+    fun `a real lean in the original sets the bubble in italic`() {
+        // A real chapter's italic face measured 0.20 of shear on every one of its lines; at the old
+        // seventeen-degree threshold that page was drawn upright, which is the miss a reader sees.
         val result = FontEstimator.estimate(
             region = region("Đừng động vào cô ấy", RectI(0, 0, 300, 40)),
             metrics = InkMetrics(coverage = 0.25f, strokeWidthPx = 5f, slant = 0.22f, inkCount = 300),
@@ -73,7 +72,21 @@ class FontEstimatorTest {
             maxSizePx = 96f,
             minSizePx = 11f,
         )
-        assertFalse(result.font.italic, "a 0.22 lean set the bubble in italic")
+        assertTrue(result.font.italic, "a 0.22 lean stayed upright")
+    }
+
+    @Test
+    fun `a couple of hundredths of lean stays upright`() {
+        // Upright lettering on the same chapter measured 0.00 to 0.10; that is the noise the
+        // threshold has to sit above, not the lean of a face drawn at an angle.
+        val result = FontEstimator.estimate(
+            region = region("Đừng động vào cô ấy", RectI(0, 0, 300, 40)),
+            metrics = InkMetrics(coverage = 0.25f, strokeWidthPx = 5f, slant = 0.10f, inkCount = 300),
+            preferredFamily = null,
+            maxSizePx = 96f,
+            minSizePx = 11f,
+        )
+        assertFalse(result.font.italic, "a 0.10 lean set the bubble in italic")
     }
 
     @Test

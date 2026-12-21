@@ -51,7 +51,11 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
                 ?: com.manhwatranslate.core.layout.ManhwaFonts
                     .assetFor(spec.family, spec.weight, spec.italic)
                     ?.let { assetFont(it) }
-            val base = manhwa?.deriveFont(sizePx) ?: Font(family, style, 12).deriveFont(sizePx)
+            // The style travels with the face: a swapped or pinned file is still drawn at the
+            // weight and slant the page was matched to, which is what the Android renderer does
+            // with a fake bold and a skew. Deriving only the size drew every preview upright and
+            // regular, so a preview could not show the style the app would actually draw.
+            val base = manhwa?.deriveFont(style, sizePx) ?: Font(family, style, 12).deriveFont(sizePx)
             if (spec.tracking == 0f) {
                 base
             } else {

@@ -50,6 +50,18 @@ object CreditFilter {
 
     private val PAID_WORDS = setOf("paid", "apply", "salary", "position", "positions", "vacancy")
 
+    /**
+     * The word a scanlation card prints beside each role. It is set in the card's decorative face,
+     * so OCR returns "Stafr" or "StafF" as often as "Staff"; one letter of noise is still the card.
+     */
+    private val CARD_WORDS = setOf("staff", "team", "credits", "credit")
+
+    /** Letter pairs a decorative face makes OCR swap, in either direction. */
+    private val OCR_CONFUSIONS = setOf(
+        'f' to 'r', 'r' to 'f', 'f' to 't', 't' to 'f', 'l' to 'i', 'i' to 'l',
+        'i' to 'j', 'j' to 'i', 'c' to 'e', 'e' to 'c', 'o' to '0', '0' to 'o',
+    )
+
     private val PAGE_NUMBER = Regex("""^\d{1,3}$""")
 
     fun isPageCredit(
@@ -67,7 +79,11 @@ object CreditFilter {
         // "RANGER SCAN" is two words and carries no domain, but it is a banner all the same. A
         // scan word on an all-caps line at the top or bottom of the page is page furniture; the
         // same word in a lowercase sentence ("scan the area") is not.
-        val scanWord = words.any { it in SCAN_WORDS }
+        //
+        // A group names itself as one word — MEGASCANS, OMEGASCANS, REAPERSCANS — so the scan word
+        // is also matched as a suffix. Without that, the banner at the top of a chapter was read as
+        // dialogue and the group's own mark was erased and redrawn in the translation's face.
+        val scanWord = words.any { it in SCAN_WORDS || it.endsWith("scans") || it.endsWith("scan") }
         if (scanWord) {
             val originalLetters = region.text.filter { it.isLetter() }
             val allCaps = originalLetters.isNotEmpty() && originalLetters.all { it.isUpperCase() }
@@ -85,10 +101,20 @@ object CreditFilter {
             if (credits >= 2 && credits * 2 >= words.size) return true
         }
 
-        // A chapter's outro is lettering too: the Discord invite, the "read early" pitch and the
-        // recruitment ad sit on the last strip over artwork, and translating them paints a block
-        // across the artist's panel. They are set in caps and read as channels or roles, which is
-        // what separates them from a bubble whose line happens to contain "join" or "paid".
+        // A card prints one word per slot — "Staff" under TL, PR, ED and QC — and that word on a
+        // line of its own is the card, never a bubble. The card sits over artwork, so translating
+        // it paints Vietnamese across the group's own title panel.
+        if (words.size == 1 && isCardWord(words.first())) return true
+
+        // An invite is written "discord.gg", "discordgg" and "discord gg" on real banners; the
+        // first is caught by the domain rule, the other two by the word it starts with. An invite
+        // is a credit whatever case it is written in, so this is checked before the caps gate.
+        if (words.any { it.startsWith("discord") }) return true
+
+        // A chapter's outro is lettering too: the "read early" pitch and the recruitment ad sit on
+        // the last strip over artwork, and translating them paints a block across the artist's
+        // panel. They are set in caps and read as channels or roles, which is what separates them
+        // from a bubble whose line happens to contain "join" or "paid".
         val caps = region.text.filter { it.isLetter() }.let { it.isNotEmpty() && it.all(Char::isUpperCase) }
         if (!caps) return false
         if (words.any { it in OUTRO_WORDS }) return true
@@ -99,6 +125,17 @@ object CreditFilter {
         return "read" in words &&
             ("chapter" in words || "chapters" in words) &&
             "early" in words
+    }
+
+    private fun isCardWord(word: String): Boolean {
+        if (word in CARD_WORDS) return true
+        // Only the pairs a decorative face actually swaps are forgiven: "Stafr" for "Staff". A
+        // blanket one-letter tolerance would read "STUFF" as the card as well.
+        return CARD_WORDS.any { candidate ->
+            if (candidate.length != word.length) return@any false
+            val off = candidate.indices.filter { candidate[it] != word[it] }
+            off.size == 1 && (candidate[off[0]] to word[off[0]]) in OCR_CONFUSIONS
+        }
     }
 
     /**

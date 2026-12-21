@@ -24,6 +24,29 @@ class CreditFilterTest {
     }
 
     @Test
+    fun `a group that names itself in one word is page furniture`() {
+        // Real banners write the group as a single word, so the scan word is a suffix of it. These
+        // three were read as dialogue on a real chapter and redrawn in the translation's face.
+        assertTrue(CreditFilter.isPageCredit(region("MEGASCANS"), pageWidth = 720, pageHeight = 14833))
+        assertTrue(CreditFilter.isPageCredit(region("OMEGASCANS"), pageWidth = 720, pageHeight = 14833))
+        assertTrue(CreditFilter.isPageCredit(region("REAPERSCANS"), pageWidth = 720, pageHeight = 14833))
+        assertTrue(CreditFilter.isPageCredit(region("discordgg/omegascans")))
+    }
+
+    @Test
+    fun `a card slot word is page furniture`() {
+        // The title card of a real chapter prints "Staff" beside TL, PR, ED and QC; the decorative
+        // face made OCR read two of the four as "Stafr" and "StafF". All four were translated and
+        // drawn over the card.
+        assertTrue(CreditFilter.isPageCredit(region("Staff")))
+        assertTrue(CreditFilter.isPageCredit(region("Stafr")))
+        assertTrue(CreditFilter.isPageCredit(region("StafF")))
+        assertTrue(CreditFilter.isPageCredit(region("CREDITS")))
+        assertFalse(CreditFilter.isPageCredit(region("STUFF")))
+        assertFalse(CreditFilter.isPageCredit(region("I STAFF THE COUNTER")))
+    }
+
+    @Test
     fun `scanlation credits are page furniture`() {
         assertTrue(CreditFilter.isPageCredit(region("translated by midnight scans")))
         assertTrue(CreditFilter.isPageCredit(region("proofreader and typesetter credits")))
