@@ -94,6 +94,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,6 +149,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.compose.material3.Button
+
+/** How often the block under a dragged frame is re-wrapped, in milliseconds. */
+private const val PREVIEW_INTERVAL_MS = 60L
 
 @Composable
 fun EditorScreen(
@@ -394,6 +398,7 @@ internal fun EditorContent(
                     onSelectRegion = { viewModel.selectRegion(it) },
                     onMoveRegion = { dx, dy -> viewModel.moveSelectedRegionBy(dx, dy) },
                     onResizeRegion = { box -> viewModel.resizeSelectedRegion(box) },
+                    onPreviewResize = { box -> viewModel.previewResizeSelected(box) },
                     onDragLine = { start, end -> viewModel.applyRetouchLine(start, end) },
                     onDragRect = { rect ->
                         when (state.activeTool) {
@@ -736,6 +741,8 @@ private fun InteractiveCanvasViewport(
     onSelectRegion: (Int?) -> Unit,
     onMoveRegion: (Int, Int) -> Unit,
     onResizeRegion: (RectI) -> Unit,
+    /** Re-wraps the selected block for a frame the reader is still dragging; returns the frame. */
+    onPreviewResize: (RectI) -> RectI?,
     onDragLine: (PointF2, PointF2) -> Unit,
     onDragRect: (RectI) -> Unit,
     onBrushStroke: (List<PointF2>) -> Unit,
@@ -752,6 +759,7 @@ private fun InteractiveCanvasViewport(
     var previewRectEnd by remember { mutableStateOf<Offset?>(null) }
     var previewMoveDelta by remember { mutableStateOf(Offset.Zero) }
     var previewResizeBox by remember { mutableStateOf<RectI?>(null) }
+    var lastPreviewAt by remember { mutableLongStateOf(0L) }
     val previewStroke = remember { mutableStateListOf<PointF2>() }
 
     val accents = LocalAccents.current
@@ -946,11 +954,21 @@ private fun InteractiveCanvasViewport(
                                     val b = selected.box
                                     val ix = curImg.x.roundToInt()
                                     val iy = curImg.y.roundToInt()
-                                    previewResizeBox = when (dragCorner) {
+                                    val dragged = when (dragCorner) {
                                         DragCorner.TOP_LEFT -> RectI(min(ix, b.right - 20), min(iy, b.bottom - 20), b.right, b.bottom)
                                         DragCorner.TOP_RIGHT -> RectI(b.left, min(iy, b.bottom - 20), max(ix, b.left + 20), b.bottom)
                                         DragCorner.BOTTOM_LEFT -> RectI(min(ix, b.right - 20), b.top, b.right, max(iy, b.top + 20))
                                         DragCorner.BOTTOM_RIGHT -> RectI(b.left, b.top, max(ix, b.left + 20), max(iy, b.top + 20))
+                                    }
+                                    previewResizeBox = dragged
+                                    // The text follows the frame while it is dragged, not only when it
+                                    // is let go. One block is cheap to lay out and draw, but not
+                                    // free, so the preview runs at a steady rate instead of per
+                                    // pointer event.
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
+                                        lastPreviewAt = now
+                                        onPreviewResize(dragged)?.let { previewResizeBox = it }
                                     }
                                     change.consume()
                                 } else if (draggingMove) {

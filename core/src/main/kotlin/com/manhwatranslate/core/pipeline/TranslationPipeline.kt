@@ -28,6 +28,7 @@ import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
+import com.manhwatranslate.core.layout.TextAlignment
 import com.manhwatranslate.core.layout.TextContainer
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
@@ -1147,7 +1148,10 @@ class TranslationPipeline(
         val layoutStyle = LayoutStyle(
             minTextSizePx = minSize,
             maxTextSizePx = maxSize,
-            lineSpacing = override?.lineSpacing ?: if (sourceLinePitch(region) > 0f) {
+            // A hand-drawn frame keeps one line spacing. The source pitch is measured from the
+            // region's own line boxes, and a resize scales those boxes, so reading it back made
+            // the spacing change every time the frame was dragged.
+            lineSpacing = override?.lineSpacing ?: if (manualFrame || sourceLinePitch(region) <= 0f) {
                 style.lineSpacing
             } else {
                 typography.lineSpacing
@@ -1159,8 +1163,11 @@ class TranslationPipeline(
             font = drawFont,
             strokeWidthFactor = effectiveStroke,
             preferredLines = if (manualFrame) 0 else preferredLinesFor(region, text, container, options, profile),
-            alignment = override?.alignment ?: typography.alignment,
-            sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
+            // A frame the reader drew is a text box: its lines are centred in it unless the
+            // reader picked an alignment. The inferred alignment describes the source lettering,
+            // which the frame no longer follows.
+            alignment = override?.alignment ?: if (manualFrame) TextAlignment.CENTER else typography.alignment,
+            sourceLinePitchPx = if (manualFrame || override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
             preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
             capBandCenterYPx = capBandCenterY(region),

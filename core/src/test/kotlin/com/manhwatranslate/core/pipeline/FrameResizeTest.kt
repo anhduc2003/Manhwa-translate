@@ -133,6 +133,36 @@ class FrameResizeTest {
     }
 
     @Test
+    fun `the line spacing does not change with the frame`() {
+        // The source pitch is measured from the region's own line boxes, and a resize scales those
+        // boxes, so reading it back made the spacing change every time the frame was dragged.
+        val threeLines = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 500, 300),
+            lines = listOf(
+                TextLine(RectI(100, 100, 500, 160), text),
+                TextLine(RectI(100, 170, 500, 230), text),
+                TextLine(RectI(100, 240, 500, 300), text),
+            ),
+            text = text,
+            script = SourceScript.LATIN,
+            originalTextSizePx = 22f,
+        )
+        val options = PipelineOptions(script = SourceScript.LATIN)
+        val wideRegion = TextEditOperations.resizeRegion(threeLines, RectI(100, 100, 500, 300), 1000, 1000)
+        val narrowRegion = TextEditOperations.resizeRegion(wideRegion, RectI(100, 100, 300, 300), 1000, 1000)
+        val wide = pipeline.layoutFor(wideRegion, text, options)
+        val narrow = pipeline.layoutFor(narrowRegion, text, options)
+        assertEquals(wide.lineHeightPx, narrow.lineHeightPx, 0.01f)
+    }
+
+    @Test
+    fun `a hand-drawn frame centres its lines`() {
+        val layout = layout(RectI(100, 100, 300, 300))
+        assertEquals(com.manhwatranslate.core.layout.TextAlignment.CENTER, layout.alignment)
+    }
+
+    @Test
     fun `a single block is planned the way the page plans it`() {
         // The editor redraws one block while the reader drags its frame, and that block has to be
         // the size and face the page's own pass gives it, or the text jumps when the page lands.
