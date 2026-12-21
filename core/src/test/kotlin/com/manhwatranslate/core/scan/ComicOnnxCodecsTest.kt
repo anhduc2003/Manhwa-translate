@@ -45,22 +45,27 @@ class ComicOnnxCodecsTest {
     }
 
     @Test
-    fun `CtdSegCodec packs multiple-of-32 input and extracts segmented text boxes`() {
+    fun `CtdSegCodec packs multiple-of-64 input and extracts segmented text boxes`() {
+        // 160 is an odd multiple of 32 (5 x 32) and used to make the CTD-1024 graph fail on its
+        // skip connection; the packer rounds it to 192 (3 x 64) instead.
         val image = ArgbImage(320, 160, IntArray(320 * 160) { Colors.opaque(200, 100, 50) })
         val packed = CtdSegCodec.packInput(image)
         assertEquals(320, packed.inputWidth)
-        assertEquals(160, packed.inputHeight)
+        assertEquals(192, packed.inputHeight)
+        assertEquals(0, packed.inputWidth % 64)
+        assertEquals(0, packed.inputHeight % 64)
         assertEquals(200f / 255f, packed.data[0], 0.01f)
 
-        val prob = FloatArray(320 * 160)
+        val prob = FloatArray(320 * 192)
         for (y in 20 until 50) {
             for (x in 40 until 120) {
                 prob[y * 320 + x] = 0.9f
             }
         }
-        val boxes = CtdSegCodec.extractBoxes(prob, 320, 160, packed.scaleX, packed.scaleY, 320, 160)
+        val boxes = CtdSegCodec.extractBoxes(prob, 320, 192, packed.scaleX, packed.scaleY, 320, 160)
         assertEquals(1, boxes.size)
         assertTrue(boxes[0].left <= 40 && boxes[0].right >= 120)
+        assertTrue(boxes[0].top <= 20 && boxes[0].bottom >= 40)
     }
 
     @Test
