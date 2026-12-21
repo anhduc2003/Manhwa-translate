@@ -22,7 +22,6 @@ import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
-import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
@@ -173,8 +172,13 @@ data class PipelineOptions(
 /**
  * How much larger than the measured original a translation may be drawn. A little room keeps a
  * short translation from looking squeezed, while still letting a whisper stay a whisper.
+ *
+ * It is a ceiling, not a target: the layout takes the largest size that fits, so a quarter of
+ * allowance was drawn on every block that had room for it, and a page whose lettering was set at
+ * 24px came out at 30px. Eight percent is enough to keep a two-word line from looking cramped
+ * without turning the page's lettering into a different size than the artist drew.
  */
-private const val ORIGINAL_SIZE_ALLOWANCE = 1.24f
+private const val ORIGINAL_SIZE_ALLOWANCE = 1.08f
 
 private const val LOW_CONFIDENCE = 0.7f
 
@@ -268,11 +272,18 @@ private const val MIN_CONTAINER_PADDING = 3f
 private const val REREAD_MIN_PADDING = 8
 
 /**
- * How far a bubble's size may be pulled toward the page's typical size. Bubbles of similar
- * lettering end up the same size, but a whisper or a shout keeps its own scale.
+ * How far a block's own measurement may sit from the page's typical size before it is treated as a
+ * measurement error rather than a block drawn at that size.
+ *
+ * The block's own measurement is what the translation is drawn at: a page sets its dialogue at one
+ * size and its whispers and shouts at others, and pulling every block to the page's median is what
+ * made a 18px whisper come out at 24px and a 46px shout at 29px. What the page's size is still for
+ * is a block whose measurement is missing, and a block whose measurement is far outside the band —
+ * a box the scan stage grew over two lines reads twice the lettering, and that is the box being
+ * wrong, not the artist drawing one bubble twice as large as its neighbours.
  */
-private const val PAGE_SIZE_PULL_MIN = 0.9f
-private const val PAGE_SIZE_PULL_MAX = 1.22f
+private const val PAGE_SIZE_OUTLIER_LOW = 0.5f
+private const val PAGE_SIZE_OUTLIER_HIGH = 2f
 private const val SEAM_RENDER_OVERLAP_PX = 80
 
 /**
@@ -1059,7 +1070,12 @@ class TranslationPipeline(
         val pinnedFace = override?.customAssetPath != null || style.fontMode == FontMode.CUSTOM
         val drawFace = if (pinnedFace) face else ManhwaFonts.sentenceCaseFace(face, text)
         val drawFont = if (drawFace != face) {
-            val swapped = font.copy(customFacePath = drawFace, weight = FontWeightLevel.REGULAR)
+            // The swap changes the file, not the style the page was matched to. The pack's lowercase
+            // dialogue face ships in one weight, so a bold original is drawn bold by the renderer's
+            // own emboldening; forcing the weight back to regular here is what made every
+            // sentence-cased line read thinner than the lettering it replaced, however heavy the
+            // original was measured to be.
+            val swapped = font.copy(customFacePath = drawFace)
             swapped.copy(tracking = override?.letterSpacingEm ?: FontTracking.em(measurer, swapped))
         } else {
             font
@@ -1069,10 +1085,12 @@ class TranslationPipeline(
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
         val ownSize = region.originalTextSizePx.takeIf { it > 0f }
-        val measuredSize = if (pageLetteringPx != null && ownSize != null) {
-            pageLetteringPx.coerceIn(ownSize * PAGE_SIZE_PULL_MIN, ownSize * PAGE_SIZE_PULL_MAX)
-        } else {
-            pageLetteringPx ?: ownSize
+        val measuredSize = when {
+            ownSize == null -> pageLetteringPx
+            pageLetteringPx == null -> ownSize
+            ownSize > pageLetteringPx * PAGE_SIZE_OUTLIER_HIGH -> pageLetteringPx * PAGE_SIZE_OUTLIER_HIGH
+            ownSize < pageLetteringPx * PAGE_SIZE_OUTLIER_LOW -> pageLetteringPx * PAGE_SIZE_OUTLIER_LOW
+            else -> ownSize
         }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *

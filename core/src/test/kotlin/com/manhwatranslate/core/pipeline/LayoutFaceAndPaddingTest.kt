@@ -73,6 +73,29 @@ class LayoutFaceAndPaddingTest {
     }
 
     @Test
+    fun `a bold original stays bold in the lowercase face`() {
+        // The pack's lowercase dialogue face ships in one weight, and the swap used to force the
+        // style back to regular: the app measured a bold line and then drew it thin, which is the
+        // font not following the artwork at all. The renderer emboldens the single-weight face.
+        val bold = region("HELLO").copy(
+            font = com.manhwatranslate.core.layout.FontSpec(
+                weight = com.manhwatranslate.core.layout.FontWeightLevel.BOLD,
+            ),
+        )
+        val layout = pipeline.layoutFor(
+            bold,
+            "Xam-bô cứ tăng đơn hàng.",
+            PipelineOptions(script = SourceScript.LATIN),
+        )
+        assertEquals(ManhwaFonts.DIALOGUE_LOWERCASE, layout.facePath)
+        assertEquals(
+            com.manhwatranslate.core.layout.FontWeightLevel.BOLD,
+            layout.font.weight,
+            "a bold original was drawn at ${layout.font.weight}",
+        )
+    }
+
+    @Test
     fun `a line the lettering really shouts keeps the bundled caps face`() {
         val layout = pipeline.layoutFor(
             region("HELLO"),

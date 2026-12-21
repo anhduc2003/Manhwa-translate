@@ -113,9 +113,11 @@ class FaceFallbackTest {
         )
 
         // A sentence-cased Vietnamese line is drawn in the pack's lowercase face, so a bundled
-        // small-caps face reports as replaced rather than as the face the family would pick.
+        // small-caps face reports as replaced rather than as the face the family would pick. The
+        // swap changes the file, not the style: the weight the page was matched to travels with it,
+        // and the renderer emboldens the single-weight face when the original was bold.
         assertEquals(ManhwaFonts.DIALOGUE_LOWERCASE, layout.facePath)
-        assertEquals(FontWeightLevel.REGULAR, layout.font.weight)
+        assertEquals(FontWeightLevel.BOLD, layout.font.weight)
     }
 
     @Test
