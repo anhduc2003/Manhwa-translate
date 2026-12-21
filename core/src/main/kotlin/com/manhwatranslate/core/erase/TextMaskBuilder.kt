@@ -99,6 +99,13 @@ private const val INK_CORE_AXIS = 18f
 /** Share of the box a colour has to own before it can be the ground the line is set on. */
 private const val GROUND_SHARE = 0.10f
 
+/**
+ * Share of the mask that may sit on a container outline measured from the enclosed paper before
+ * the outline is treated as the lettering itself. A wall the text crosses can be a large part of
+ * a small mask, so this is far looser than the segmenter's own ring test.
+ */
+private const val CONTAINER_RING_MAX_SHARE = 0.8f
+
 class TextMaskBuilder(
     val options: Options = Options(),
 ) {
@@ -368,8 +375,32 @@ class TextMaskBuilder(
         // the wall itself; the fill then paints paper over them and the outline reads as broken.
         // The segmenter already refuses that stroke as lettering, but the closing and dilation that
         // follow reach onto it anyway, so it is taken back here: the outline is the artist's line.
-        val ring = segmented.frame?.ring
-        if (ring != null) clipToRing(mask, ring)
+        val frameRing = segmented.frame?.ring
+        // When a glyph touches or crosses the wall, the wall and the lettering are one connected
+        // component and the segmenter cannot refuse the wall on its own. The container is still
+        // measurable from the wall pixels the lettering left uncovered, so its outline is rebuilt
+        // from that shape and kept out of the mask too — otherwise the fill paints the page
+        // through the border wherever the text ran over it.
+        val outlineRing = ContainerRing.detect(
+            image = image,
+            left = bounds.left,
+            top = bounds.top,
+            width = width,
+            height = height,
+            mask = mask,
+            roi = roi,
+            corridor = corridor,
+            box = RectI(
+                region.box.left - bounds.left,
+                region.box.top - bounds.top,
+                region.box.right - bounds.left,
+                region.box.bottom - bounds.top,
+            ),
+            paper = paper,
+            bandPx = maxOf(4, minOf(8, lineHeight / 5)),
+        )
+        if (frameRing != null) clipToRing(mask, frameRing)
+        if (outlineRing != null) clipToRing(mask, outlineRing, maxRingShare = CONTAINER_RING_MAX_SHARE)
 
         val lineTints = measureLineTints(
             region = region,
@@ -847,7 +878,7 @@ class TextMaskBuilder(
      * A region whose mask lies mostly on the "outline" is not lettering inside a container at all —
      * a caption over a drawing whose long strokes read as a wall — so nothing is clipped there.
      */
-    private fun clipToRing(mask: ByteArray, ring: ByteArray) {
+    private fun clipToRing(mask: ByteArray, ring: ByteArray, maxRingShare: Float = 1f / 3f) {
         var marked = 0
         var onRing = 0
         for (index in mask.indices) {
@@ -855,7 +886,7 @@ class TextMaskBuilder(
             marked++
             if (ring[index].toInt() != 0) onRing++
         }
-        if (marked == 0 || onRing * 3 > marked) return
+        if (marked == 0 || onRing > marked * maxRingShare) return
         for (index in mask.indices) {
             if (ring[index].toInt() != 0) mask[index] = 0
         }
