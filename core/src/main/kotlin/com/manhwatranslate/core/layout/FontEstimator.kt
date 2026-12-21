@@ -66,13 +66,15 @@ object FontEstimator {
 
     /**
      * Slant, in pixels of horizontal shift per row, above which the original counts as italic.
-     * About seventeen degrees: the measured shear of a leaning line runs about a tenth under the
-     * true lean, so this is a real, unmistakable slant rather than the couple of hundredths that
-     * ordinary artwork and a lightly leaning face both produce. Setting a bubble in italic is a
-     * large, visible change, and being wrong about it is what made translated pages read as
-     * warped; being wrong the other way costs a slight stylistic match on a leaning original.
+     *
+     * About eight and a half degrees. The shear is measured by finding the lean that sharpens the
+     * line's ink columns, and on a real chapter an italic face measured 0.20 on every one of its
+     * lines while upright lettering measured 0.00 to 0.10 — the couple of hundredths the old
+     * seventeen-degree threshold was guarding against are well below this. At 0.30 a plainly
+     * italic page was drawn upright, which is a larger and more visible miss than the slight
+     * stylistic match a leaning original gets from being set in italic.
      */
-    private const val SLANT_ITALIC_LIMIT = 0.30f
+    private const val SLANT_ITALIC_LIMIT = 0.15f
 
     data class Result(
         val font: FontSpec,

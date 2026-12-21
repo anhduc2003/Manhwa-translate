@@ -87,6 +87,13 @@ data class TextRegion(
      */
     val strokeWidthFactor: Float = 0f,
     /**
+     * How heavy the original lettering is, as its stroke thickness over the line pitch it is set
+     * on. The page's median of this is what decides the weight every block is drawn at, because a
+     * chapter is set in one or two faces and a per-block threshold flips between them on
+     * measurement noise. Zero when the block was not measured.
+     */
+    val strokeRatio: Float = 0f,
+    /**
      * How the original lettering was drawn — fill colour, gradient, outline ring and drop shadow —
      * measured from the artwork. Null when the page did not say.
      */

@@ -184,11 +184,11 @@ private fun dumpPage(
     val pageLetteringPx = result.regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         .getOrNull(result.regions.size / 2)
     val translations = result.translations.associateBy { it.regionId }
-    val layouts = result.regions.associate { region ->
-        val text = translations[region.id]?.translatedText ?: region.text
-        val layout = pipeline.layoutFor(region, text, options, result.cleanedImage, pageLetteringPx)
-        region.id to layout
-    }
+    // The page's own layout, not a re-derivation of it: the drawn size and weight are decided for
+    // the whole page (its median lettering size and stroke ratio), so a harness that laid each
+    // block out on its own would report a page the app never draws.
+    val planned = pipeline.layoutsFor(result.cleanedImage, result.regions, result.translations, options)
+    val layouts = result.regions.mapIndexed { index, region -> region.id to planned[index] }.toMap()
     val report = buildStageReport(
         imageFile = imageFile,
         source = source,
@@ -280,12 +280,24 @@ private fun stageFiller(): BackgroundFiller? {
 private fun openStageOcr(): DesktopPaddleOcr? {
     val onnx = File("app/src/main/assets/onnx")
     val det = File(onnx, "tiny_det.onnx")
-    val dict = File(onnx, "small_rec_dict.json")
-    val rec = listOf(File(onnx, "small_rec.onnx"), File("models/small_rec.onnx")).firstOrNull { it.isFile }
-    if (!det.isFile || rec == null || !dict.isFile) {
-        println("! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx, small_rec_dict.json và small_rec.onnx")
+    // The larger recogniser is downloaded by the app at runtime and is not in the repository, so a
+    // checkout only has the bundled tiny pair. Reading with it is what a fresh clone can do; the
+    // bigger graph is used when a previous run left it in models/.
+    val recognisers = listOf(
+        Triple(File(onnx, "small_rec.onnx"), File(onnx, "small_rec_dict.json"), "small"),
+        Triple(File("models/small_rec.onnx"), File(onnx, "small_rec_dict.json"), "small"),
+        Triple(File(onnx, "tiny_rec.onnx"), File(onnx, "tiny_rec_dict.json"), "tiny"),
+    )
+    val (rec, dict, name) = recognisers.firstOrNull { (rec, dict, _) -> rec.isFile && dict.isFile }
+        ?: run {
+            println("! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx và một cặp nhận diện (small_rec/tiny_rec)")
+            return null
+        }
+    if (!det.isFile) {
+        println("! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx")
         return null
     }
+    println("Máy đọc chữ: $name (${rec.path})")
     return DesktopPaddleOcr(det.toPath(), rec.toPath(), dict.toPath())
 }
 
@@ -741,6 +753,17 @@ private fun buildStageReport(
                     }
                     put("originalTextSizePx", region.originalTextSizePx)
                     put("strokeWidthFactor", region.strokeWidthFactor)
+                    put("strokeRatio", region.strokeRatio)
+                    // The raw measurements the font was chosen from: a page whose lettering comes
+                    // out in the wrong weight or slant is diagnosed by these numbers, not by
+                    // guessing from the face that was drawn.
+                    putJsonObject("inkMetrics") {
+                        val metrics = mask?.metrics ?: com.manhwatranslate.core.erase.InkMetrics.Empty
+                        put("strokeWidthPx", metrics.strokeWidthPx)
+                        put("slant", metrics.slant)
+                        put("coverage", metrics.coverage)
+                        put("inkCount", metrics.inkCount)
+                    }
                     put("originalTextColorArgb", hex(region.originalTextColorArgb))
                     region.lettering?.let { style ->
                         putJsonObject("lettering") {
@@ -786,6 +809,8 @@ private fun buildStageReport(
                         val layout = layouts[region.id]
                         layout?.let { put("box", rectJson(it.box)) }
                         put("textSizePx", layout?.textSizePx ?: 0f)
+                        put("weight", layout?.font?.weight?.name ?: "")
+                        put("italic", layout?.font?.italic ?: false)
                         put("lines", layout?.lines?.size ?: 0)
                         put("blockHeightPx", layout?.blockHeightPx ?: 0f)
                         put("facePath", layout?.facePath ?: "")

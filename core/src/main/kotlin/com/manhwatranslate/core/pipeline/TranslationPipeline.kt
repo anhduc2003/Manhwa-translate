@@ -22,6 +22,7 @@ import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
+import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
@@ -262,6 +263,22 @@ private const val LETTERS_BELOW_BASELINE = "gjpqy,;()[]{}|ạẹịọụỳỵ�
 
 /** How far a box may exceed the fill plus the ring and still be the ring's own box. */
 private const val RING_IN_BOX_HEADROOM = 1.15f
+
+/**
+ * Stroke-to-pitch ratios that separate the page's lettering weights.
+ *
+ * The mask measures a stroke as twice the mean distance from an ink pixel to the nearest
+ * background pixel, which includes the anti-aliased edge and so reads about a third wider than the
+ * drawn stem. On a real chapter a light italic face measured 0.10 to 0.17 across its lines and a
+ * heavy display face 0.20 and up, so the line between regular and bold sits above the light face's
+ * whole range rather than inside it.
+ */
+private const val PAGE_REGULAR_STROKE = 0.16f
+private const val PAGE_BLACK_STROKE = 0.30f
+
+/** How far a block's own stroke ratio has to sit from the page's before its weight moves a step. */
+private const val PAGE_HEAVIER_STEP = 1.35f
+private const val PAGE_LIGHTER_STEP = 0.75f
 
 /** Colour distance at which a pixel counts as the fill of the lettering. */
 private const val FILL_COLOUR_TOLERANCE = 26
@@ -560,7 +577,7 @@ class TranslationPipeline(
             }
             scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
             val detected = detect(slice, options, warnings, scoped, coreTop, coreBottom, contextTop)
-            val classified = classifyRegions(slice, detected, options, warnings)
+            val classified = classifyRegions(slice, detected, options, warnings, page.height)
             val numbered = classified.kept.map { it.copy(id = nextId++) }
             detections += BandDetection(
                 band = band,
@@ -839,7 +856,7 @@ class TranslationPipeline(
         onProgress(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
 
         val detected = detect(page, options, warnings, onProgress, coreTop, coreBottom, pageOffsetY)
-        val classified = classifyRegions(page, detected, options, warnings)
+        val classified = classifyRegions(page, detected, options, warnings, page.height)
         return coroutineScope {
             val early = if (overlapTranslationWithErase && classified.kept.isNotEmpty()) {
                 async(Dispatchers.Default) {
@@ -1003,6 +1020,7 @@ class TranslationPipeline(
         options: PipelineOptions,
         cleaned: ArgbImage?,
         pageLetteringPx: Float? = null,
+        pageStrokeRatio: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val override = region.styleOverride
@@ -1056,7 +1074,7 @@ class TranslationPipeline(
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
         val profile = ComicProfiles.of(options.comicMode)
-        val font = fontFor(region, style)
+        val font = fontFor(region, style, pageStrokeRatio)
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
         // draw before it is measured, so the width the layout works out is the width it draws.
@@ -1193,7 +1211,7 @@ class TranslationPipeline(
         return if (center > box.top && center < box.bottom) center else null
     }
 
-    private fun fontFor(region: TextRegion, style: RenderStyle): FontSpec {
+    private fun fontFor(region: TextRegion, style: RenderStyle, pageStrokeRatio: Float?): FontSpec {
         val estimated = region.font
         val override = region.styleOverride
         val customPath = override?.customAssetPath
@@ -1211,7 +1229,9 @@ class TranslationPipeline(
         }
         val font = FontSpec(
             family = family,
-            weight = override?.fontWeight ?: style.fontWeightOverride ?: estimated.weight,
+            weight = override?.fontWeight ?: style.fontWeightOverride
+                ?: pageWeight(region.strokeRatio, pageStrokeRatio)
+                ?: estimated.weight,
             italic = override?.italic ?: estimated.italic,
             customFacePath = customPath,
         )
@@ -2019,12 +2039,19 @@ class TranslationPipeline(
         detected: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
+        pageHeight: Int = 0,
     ): ClassifiedRegions {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
         val profile = ComicProfiles.of(options.comicMode)
         for (region in detected) {
-            val kind = RegionClassifier.classify(page, region, options.comicMode, options.sfxSensitivity)
+            val kind = RegionClassifier.classify(
+                page,
+                region,
+                options.comicMode,
+                options.sfxSensitivity,
+                pageHeight = pageHeight,
+            )
             val annotated = region.copy(kind = kind)
             when {
                 kind == RegionKind.CREDIT || kind == RegionKind.PAGE_NUMBER ||
@@ -2057,6 +2084,7 @@ class TranslationPipeline(
         originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
         originalTextColorArgb = mask.inkArgb,
         strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
+        strokeRatio = lettering?.strokeRatio ?: region.strokeRatio,
         lettering = lettering?.style,
         lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
     )
@@ -2531,6 +2559,7 @@ class TranslationPipeline(
         val font: FontSpec,
         val sizePx: Float,
         val strokeWidthFactor: Float,
+        val strokeRatio: Float,
         val style: LetteringStyle,
         val lineRotations: List<Float>,
     )
@@ -2577,6 +2606,7 @@ class TranslationPipeline(
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
+            strokeRatio = result.strokeRatio,
             style = style,
             lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
         )
@@ -2650,6 +2680,7 @@ class TranslationPipeline(
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = pageLetteringPxOverride ?: medianLetteringPx(regions)
+        val pageStrokeRatio = medianStrokeRatio(regions)
         val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
         for (region in orderedRegions) {
             val override = region.styleOverride
@@ -2664,7 +2695,7 @@ class TranslationPipeline(
                 else -> translation.translatedText
             }
             if (text.isBlank()) continue
-            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, pageStrokeRatio)
             faces?.put(region.id, layout.facePath)
             fontSizes?.put(region.id, layout.textSizePx)
             val effectiveStyle = if (override == null) {
@@ -2720,6 +2751,45 @@ class TranslationPipeline(
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
         val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         return sizes.getOrNull(sizes.size / 2)
+    }
+
+    /** The page's own lettering weight: the median stroke-to-pitch ratio of its blocks. */
+    private fun medianStrokeRatio(regions: List<TextRegion>): Float? {
+        val ratios = regions.map { it.strokeRatio }.filter { it > 0f }.sorted()
+        return ratios.getOrNull(ratios.size / 2)
+    }
+
+    /**
+     * The weight a block is drawn at, decided for the page rather than for the block.
+     *
+     * A chapter is set in one or two lettering faces, so the page's median stroke ratio is what
+     * says whether its dialogue is light or heavy; a per-block threshold on the same measurement
+     * flips between regular and bold from one bubble to the next, because the measurement moves by
+     * a third of itself between lines of the same face. A block that is clearly heavier or lighter
+     * than the page — a shout in a heavy face, a whispered note in a light one — still moves one
+     * step away from it.
+     */
+    private fun pageWeight(own: Float, page: Float?): FontWeightLevel? {
+        if (page == null || page <= 0f || own <= 0f) return null
+        val base = when {
+            page < PAGE_REGULAR_STROKE -> FontWeightLevel.REGULAR
+            page < PAGE_BLACK_STROKE -> FontWeightLevel.BOLD
+            else -> FontWeightLevel.BLACK
+        }
+        val relative = own / page
+        return when {
+            relative >= PAGE_HEAVIER_STEP -> when (base) {
+                FontWeightLevel.REGULAR -> FontWeightLevel.BOLD
+                FontWeightLevel.BOLD -> FontWeightLevel.BLACK
+                else -> FontWeightLevel.BLACK
+            }
+            relative <= PAGE_LIGHTER_STEP -> when (base) {
+                FontWeightLevel.BLACK -> FontWeightLevel.BOLD
+                FontWeightLevel.BOLD -> FontWeightLevel.REGULAR
+                else -> FontWeightLevel.REGULAR
+            }
+            else -> base
+        }
     }
 
     private fun sourceLineRotations(sourceAngles: List<Float>, targetLineCount: Int): List<Float> {
