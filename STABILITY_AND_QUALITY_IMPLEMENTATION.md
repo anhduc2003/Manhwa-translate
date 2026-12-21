@@ -188,10 +188,13 @@ matched to, and a face the reader pinned (a per-region override or `FontMode.CUS
 swapped. A serif narration or a condensed shout keeps its face: those are chosen for a reason and
 a Vietnamese narration line reads correctly in the blockier face.
 
-A swapped block carries the new file on its `FontSpec` (`customFacePath`, weight forced to
-`REGULAR` so no synthetic bold thickens a single-weight face) and its tracking is recomputed for
-that face, so the width the engine measures is the width the renderer draws. `TextLayout.facePath`
-and the page's face tally report the swapped face, so a page report says what it really came out in.
+A swapped block carries the new file on its `FontSpec` (`customFacePath`) and its tracking is
+recomputed for that face, so the width the engine measures is the width the renderer draws. The
+swap changes the file, not the style: the weight and slant the page was matched to travel with it,
+and the renderer emboldens the single-weight face when the original was bold. Forcing the weight
+back to `REGULAR` there — which this revision did — drew every sentence-cased line thinner than the
+lettering it replaced, however heavy the original was measured to be. `TextLayout.facePath` and the
+page's face tally report the swapped face, so a page report says what it really came out in.
 
 ### A block with no measured bubble was drawn edge to edge
 
@@ -306,3 +309,49 @@ No on-device ML Kit run and no APK build are claimed for this phase: the confide
 compiled against `play-services-mlkit-text-recognition-common` 19.1.0 (where `Text.Line` and
 `Text.Element` both expose `getConfidence()`), and the resolution and enhancement work is measured
 on the platform-independent core it lives in.
+
+## Phase 8 — the drawn size follows each block, and the weight survives the face swap
+
+### The page's median size no longer overrides a block's own measurement
+
+`layoutFor` took the page's median measured size and clamped it into `[own × 0.9, own × 1.22]`, so
+every block was drawn at the page's typical size within that band: an 18px whisper on a page of
+24px lettering came out at 22px, and a 46px shout came out at 29px. The block's own measurement is
+now what the translation is drawn at. The page's size is still used for a block whose measurement
+is missing, and as a sanity band for one that is far outside it (`0.5×` to `2×` the page's size) —
+a box the scan stage grew over two lines reads twice the lettering, and that is the box being
+wrong rather than the artist drawing one bubble four times the size of its neighbours.
+
+`ORIGINAL_SIZE_ALLOWANCE` drops from 1.24 to 1.08. It is a ceiling, not a target, and the layout
+takes the largest size that fits, so a quarter of allowance was drawn on every block that had room
+for it.
+
+Measured on the synthetic page (source lettering 18–30px), before → after:
+
+| block | source | before | after |
+| --- | ---: | ---: | ---: |
+| whisper bubble | 18px | 24px | 20px |
+| three-line bubble | 24px | 29px | 26px |
+| four-line bubble | 24px | 28px | 26px |
+| two-line bubble | 26px | 27px | 27px |
+
+### A bold original is no longer drawn thin
+
+The lowercase dialogue face ships in one weight, and the swap to it forced `weight = REGULAR` so no
+synthetic bold would thicken it. The effect was that the app measured a bold or black original and
+then drew it regular — the font not following the artwork at all, on every sentence-cased line,
+which is nearly every line. The swap now changes only the file; the measured weight and slant stay
+on the `FontSpec`, and the renderer emboldens the single-weight face (`needsFakeBold` already
+returns true for a custom face at bold weight).
+
+### Validation
+
+- `./gradlew :core:test` — 767 tests, 0 failures (four new: mixed sizes on one page, the outlier
+  band, a block with no measurement, and a bold original staying bold in the lowercase face).
+- `./gradlew :app:testDebugUnitTest` — 138 tests, 0 failures.
+- `./gradlew :demo:run` — the synthetic page's drawn sizes above, measured with the repo's own
+  harness.
+
+Not verified: a real chapter. The estimator's `SIZE_PER_INK` shares are calibrated for OCR ink
+boxes, and the synthetic page draws em-height line boxes, so its absolute numbers run about a tenth
+high; the change is about which measurement wins, not about those shares.
