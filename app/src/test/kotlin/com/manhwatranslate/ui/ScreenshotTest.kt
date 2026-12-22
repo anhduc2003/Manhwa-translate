@@ -1,6 +1,7 @@
 package com.manhwatranslate.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +17,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.manhwatranslate.ui.theme.ManhwaTranslateTheme
+import com.manhwatranslate.update.UpdatePhase
+import com.manhwatranslate.update.UpdateState
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -309,6 +313,137 @@ class ScreenshotTest {
                     onToggleSkill = {},
                     onEnableAll = {},
                     onDismiss = {},
+                )
+            }
+        }
+    }
+
+    private fun sampleUpdateInfo() = com.manhwatranslate.update.UpdateInfo(
+        versionName = "2.6.50",
+        tagName = "v2.6.50",
+        title = "Manhwa Translate 2.6.50",
+        notes = "## What's Changed\n" +
+            "* ui: refresh home, library, settings and shared chrome by @anhduc2003 in https://github.com/anhduc2003/Manhwa-translate/pull/163\n" +
+            "* fix(web): make the automatic translation recover, stay sharp and stop looping by @anhduc2003 in https://github.com/anhduc2003/Manhwa-translate/pull/162\n" +
+            "* motion: shared-axis depth transitions for every screen by @anhduc2003 in https://github.com/anhduc2003/Manhwa-translate/pull/164\n\n" +
+            "**Full Changelog**: https://github.com/anhduc2003/Manhwa-translate/compare/v2.6.49...v2.6.50",
+        publishedAt = "2026-12-22T06:02:56Z",
+        apkName = "app-arm64-v8a-release.apk",
+        apkUrl = "https://github.com/anhduc2003/Manhwa-translate/releases/download/v2.6.50/app-arm64-v8a-release.apk",
+        apkSize = 179_626_498L,
+        sha256Url = "https://github.com/anhduc2003/Manhwa-translate/releases/download/v2.6.50/SHA256SUMS.txt",
+        htmlUrl = "https://github.com/anhduc2003/Manhwa-translate/releases/tag/v2.6.50",
+        abiLabel = "arm64-v8a",
+    )
+
+    private fun updateShot(name: String, state: UpdateState) {
+        screenshot(name) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0xFF050314)).padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                UpdateDialogContent(
+                    state = state,
+                    currentVersion = "2.6.49",
+                    onDismiss = {},
+                    onUpdate = {},
+                    onInstall = {},
+                    onRetry = {},
+                    onSkip = {},
+                    onOpenPermission = {},
+                    onCancelDownload = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun updateAvailable() {
+        updateShot(
+            "update-available",
+            UpdateState(phase = UpdatePhase.AVAILABLE, info = sampleUpdateInfo(), totalBytes = 179_626_498L),
+        )
+    }
+
+    @Test
+    fun updateDownloading() {
+        updateShot(
+            "update-downloading",
+            UpdateState(
+                phase = UpdatePhase.DOWNLOADING,
+                info = sampleUpdateInfo(),
+                progress = 0.42f,
+                downloadedBytes = 75_443_129L,
+                totalBytes = 179_626_498L,
+            ),
+        )
+    }
+
+    @Test
+    fun updateReady() {
+        updateShot(
+            "update-ready",
+            UpdateState(
+                phase = UpdatePhase.READY,
+                info = sampleUpdateInfo(),
+                progress = 1f,
+                downloadedBytes = 179_626_498L,
+                totalBytes = 179_626_498L,
+            ),
+        )
+    }
+
+    @Test
+    fun updatePermission() {
+        updateShot(
+            "update-permission",
+            UpdateState(phase = UpdatePhase.NEEDS_PERMISSION, info = sampleUpdateInfo(), progress = 1f),
+        )
+    }
+
+    @Test
+    fun updateUpToDate() {
+        updateShot("update-uptodate", UpdateState(phase = UpdatePhase.UP_TO_DATE))
+    }
+
+    @Test
+    fun updateFailed() {
+        updateShot(
+            "update-failed",
+            UpdateState(phase = UpdatePhase.FAILED, error = "Không kết nối được tới GitHub"),
+        )
+    }
+
+    @Test
+    fun updateAboutCard() {
+        screenshot("update-about-card") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314)).padding(18.dp)) {
+                val palette = rememberSettingsPalette()
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    UpdateAboutCard(
+                        palette = palette,
+                        state = UpdateState(phase = UpdatePhase.AVAILABLE, info = sampleUpdateInfo()),
+                        onCheckUpdate = {},
+                        onOpenUpdate = {},
+                    )
+                    UpdateAboutCard(
+                        palette = palette,
+                        state = UpdateState(phase = UpdatePhase.UP_TO_DATE),
+                        onCheckUpdate = {},
+                        onOpenUpdate = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun updateBanner() {
+        screenshot("update-banner") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314)).padding(18.dp)) {
+                UpdateBanner(
+                    state = UpdateState(phase = UpdatePhase.AVAILABLE, info = sampleUpdateInfo()),
+                    onClick = {},
                 )
             }
         }

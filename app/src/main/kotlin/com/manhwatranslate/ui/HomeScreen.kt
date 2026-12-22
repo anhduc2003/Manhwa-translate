@@ -115,6 +115,7 @@ import com.manhwatranslate.ui.components.SectionTitle
 import com.manhwatranslate.ui.components.StatusBadge
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
+import com.manhwatranslate.update.UpdateState
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -128,6 +129,8 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
     onOpenChapter: (String) -> Unit = {},
+    updateState: UpdateState = UpdateState(),
+    onOpenUpdate: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -206,6 +209,8 @@ fun HomeScreen(
         onCancelProcessing = { viewModel.cancel() },
         onOpenChapter = onOpenChapter,
         onDeleteWebChapter = { viewModel.deleteWebChapter(it) },
+        updateState = updateState,
+        onOpenUpdate = onOpenUpdate,
     )
 }
 
@@ -320,6 +325,8 @@ internal fun HomeContent(
     onOpenChapter: (String) -> Unit = {},
     onDeleteWebChapter: (String) -> Unit = {},
     initialTab: Int = 0,
+    updateState: UpdateState = UpdateState(),
+    onOpenUpdate: () -> Unit = {},
 ) {
     // 0 = Trang chủ, 2 = Thư viện (Tab 1 mở Đọc web, Tab 3 mở Cài đặt)
     var activeTab by rememberSaveable { mutableIntStateOf(initialTab) }
@@ -401,6 +408,15 @@ internal fun HomeContent(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             if (tab == 0) {
+                                if (updateState.hasUpdate && !updateState.dialogVisible) {
+                                    item(key = "updateBanner") {
+                                        UpdateBanner(
+                                            state = updateState,
+                                            onClick = onOpenUpdate,
+                                            modifier = Modifier.animateItem(),
+                                        )
+                                    }
+                                }
                                 item(key = "hero") {
                                     val latestThumb = remember(state.pages) {
                                         state.pages.firstOrNull()?.let { page ->
