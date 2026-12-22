@@ -87,6 +87,9 @@ class AwtTextMeasurer(private val fontDir: java.io.File? = DEFAULT_FONT_DIR) : T
     override fun capHeight(sizePx: Float, font: FontSpec): Float =
         font(sizePx, font).createGlyphVector(context, "H").visualBounds.height.toFloat()
 
+    override fun descent(sizePx: Float, font: FontSpec): Float =
+        font(sizePx, font).getLineMetrics("Ag", context).descent
+
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (text.isEmpty() || maxWidth <= 0f) return 1
         var low = 1

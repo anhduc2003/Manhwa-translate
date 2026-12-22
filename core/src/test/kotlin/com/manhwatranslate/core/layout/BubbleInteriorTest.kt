@@ -164,6 +164,24 @@ class BubbleInteriorTest {
         )
     }
 
+    @Test
+    fun `a page-wide interior is the page, not a bubble`() {
+        // A white sheet with a dark border around it. The rays run to the page edge, so the
+        // interior spans the page while the lettering sits well inside it: that is the page, and
+        // setting a translation in it lays the block out across the whole page.
+        val image = ArgbImage.filled(720, 1200, Colors.opaque(255, 255, 255))
+        for (y in 0 until 1200) {
+            for (x in 0 until 720) {
+                if (x < 3 || y < 3 || x >= 717 || y >= 1197) image.set(x, y, Colors.opaque(0, 0, 0))
+            }
+        }
+        val base = RectI(67, 175, 653, 396)
+        val container = BubbleAnalyzerHelper.interior(image, base)
+
+        assertTrue(!container.foundOutline, "the page was taken for a bubble: ${container.bounds}")
+        assertTrue(container.bounds == base, "the fallback is the lettering's own box, got ${container.bounds}")
+    }
+
     private fun assertEveryLineInside(container: TextContainer, layout: TextLayout) {
         for ((index, line) in layout.lines.withIndex()) {
             val width = measurer.measureWidth(line, layout.textSizePx, layout.font)

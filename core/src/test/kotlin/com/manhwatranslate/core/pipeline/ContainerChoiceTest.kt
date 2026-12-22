@@ -32,6 +32,8 @@ class ContainerChoiceTest {
         override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage = page
     }
 
+    private val measurer = FakeMonospaceMeasurer()
+
     private fun pipeline(): TranslationPipeline = TranslationPipeline(
         recognizer = object : TileRecognizer {
             override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = emptyList()
@@ -47,7 +49,7 @@ class ContainerChoiceTest {
                 ): List<String> = texts.map { "CÂU DỊCH NÀY DÀI HƠN BẢN GỐC KHÁ NHIỀU" }
             },
         ),
-        measurer = FakeMonospaceMeasurer(),
+        measurer = measurer,
         compositor = NullCompositor(),
     )
 
@@ -113,6 +115,40 @@ class ContainerChoiceTest {
             layout.box.width <= ink.width * 1.2f,
             "a 180px caption is not a 860px panel: got ${layout.box}",
         )
+    }
+
+    @Test
+    fun `a flat page with a border is not the block's bubble`() {
+        // A white sheet with a dark border around it: the rays run to the page edge and the
+        // interior becomes the page. Setting the translation in it laid the block out across the
+        // whole page, wider than the region box the editor draws around it.
+        val page = ArgbImage.filled(720, 1200, Colors.opaque(255, 255, 255))
+        for (y in 0 until 1200) {
+            for (x in 0 until 720) {
+                if (x < 3 || y < 3 || x >= 717 || y >= 1197) page.set(x, y, Colors.opaque(0, 0, 0))
+            }
+        }
+        val ink = RectI(67, 175, 653, 396)
+        val region = TextRegion(
+            id = 0,
+            box = ink,
+            lines = listOf(
+                TextLine(RectI(67, 175, 653, 249), "x"),
+                TextLine(RectI(67, 249, 653, 323), "x"),
+                TextLine(RectI(67, 323, 653, 396), "x"),
+            ),
+            text = "x",
+            originalTextSizePx = 70f,
+        )
+        val text = "Và tới nghĩ của chúng tôi cuộc sống hàng ngày sẽ trở về bình thường..."
+
+        val layout = pipeline().layoutFor(region, text, PipelineOptions(script = SourceScript.LATIN), page)
+
+        assertEquals(ink, layout.box, "the page is not the bubble: the block is set in its own box")
+        val widest = layout.lines.maxOf { measurer.measureWidth(it, layout.textSizePx, layout.font) }
+        assertTrue(widest <= layout.availableWidth + 0.5f, "widest line $widest does not fit ${layout.availableWidth}")
+        val bottom = layout.baselineFor(layout.lines.lastIndex) + measurer.descent(layout.textSizePx, layout.font)
+        assertTrue(bottom <= ink.bottom + 0.01f, "descenders reach $bottom, past the box bottom ${ink.bottom}")
     }
 
     @Test

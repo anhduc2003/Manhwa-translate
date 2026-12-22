@@ -165,7 +165,8 @@ object LetteringMetrics {
             val baseline = layout.baselineFor(index)
             val top = baseline - layout.capHeightPx
             // Descenders are part of the glyph: they count when checking the outline too.
-            val bottom = baseline + layout.textSizePx * 0.12f
+            val descent = if (layout.descentPx > 0f) layout.descentPx else layout.textSizePx * 0.12f
+            val bottom = baseline + descent
             val inside = top >= layout.box.top - 0.5f && bottom <= layout.box.bottom + 0.5f &&
                 if (container != null) {
                     container.contains(left, top, left + width, bottom)

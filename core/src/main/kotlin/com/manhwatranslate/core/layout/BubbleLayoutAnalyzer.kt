@@ -190,6 +190,11 @@ object BubbleLayoutAnalyzer {
         val lastRow = (min(fitted.bottom, cap.bottom) - fitted.top).coerceIn(firstRow + 1, body.last - body.first + 1)
         if (lastRow - firstRow < 3) return fallback
         val bounds = RectI(fitted.left, fitted.top + firstRow, fitted.right, fitted.top + lastRow)
+        // A flat page with a border around it is not a bubble: the rays run to the page edge and
+        // the interior becomes the page, so a translation set in it is laid out across the whole
+        // page and spills out of the lettering's own box. A container that spans the page while
+        // the lettering keeps a margin from its edges is the page, not a bubble.
+        if (spansPage(bounds, base, cleaned.width, cleaned.height)) return fallback
         val lefts = IntArray(lastRow - firstRow) { index ->
             max(spans.first[body.first + firstRow + index], cap.left)
         }
@@ -224,6 +229,20 @@ object BubbleLayoutAnalyzer {
 
     private fun paddingOf(box: RectI): Float =
         maxOf(2f, minOf(box.width, box.height) * 0.05f)
+
+    /**
+     * True when [interior] spans the page across or down while [lettering] keeps a margin from
+     * those edges. A bubble that really is full-bleed keeps its lettering near the edge, so it is
+     * not rejected; a page-wide interior around a block that sits well inside the page is the page.
+     */
+    private fun spansPage(interior: RectI, lettering: RectI, pageWidth: Int, pageHeight: Int): Boolean {
+        val margin = max(8, min(pageWidth, pageHeight) / 80)
+        val across = interior.left <= margin && interior.right >= pageWidth - margin &&
+            lettering.left >= margin && pageWidth - lettering.right >= margin
+        val down = interior.top <= margin && interior.bottom >= pageHeight - margin &&
+            lettering.top >= margin && pageHeight - lettering.bottom >= margin
+        return across || down
+    }
 
     private class Walls(val distance: FloatArray, val thickness: FloatArray)
 
