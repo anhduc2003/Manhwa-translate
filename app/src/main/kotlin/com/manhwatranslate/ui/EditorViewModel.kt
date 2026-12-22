@@ -1089,7 +1089,7 @@ class EditorViewModel(
         val text = page.translations.firstOrNull { it.regionId == region.id }?.translatedText
         if (text.isNullOrBlank()) return region
         val layout = runCatching { container.engine.layoutFor(region, text, settings) }.getOrNull() ?: return region
-        val needed = (layout.blockHeightPx + 2f * layout.padding).toInt()
+        val needed = (maxOf(layout.blockHeightPx, layout.inkHeightPx) + 2f * layout.padding).toInt()
         if (needed <= region.box.height) return region
         val bottom = (region.box.top + needed).coerceAtMost(page.height)
         if (bottom <= region.box.bottom) return region

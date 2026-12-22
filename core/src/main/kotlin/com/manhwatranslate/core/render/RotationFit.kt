@@ -57,12 +57,13 @@ object RotationFit {
 
     /**
      * Height of the lettering itself, not of the line boxes around it: the last line's leading and
-     * the first line's ascent are empty, and counting them would squeeze a caption that fits.
+     * the first line's ascent are empty, and counting them would squeeze a caption that fits. The
+     * descenders are ink and count.
      */
     private fun drawnHeightPx(layout: TextLayout): Float {
         if (layout.lines.isEmpty()) return 0f
-        val cap = if (layout.capHeightPx > 0f) layout.capHeightPx else layout.blockHeightPx
-        return (layout.blockHeightPx - layout.lineHeightPx + cap).coerceAtLeast(1f)
+        if (layout.capHeightPx <= 0f) return layout.blockHeightPx.coerceAtLeast(1f)
+        return layout.inkHeightPx
     }
 
     /** The turned block against the interior's own rows: every probed point has to land inside. */

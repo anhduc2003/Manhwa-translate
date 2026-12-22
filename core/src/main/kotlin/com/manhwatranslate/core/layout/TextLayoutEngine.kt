@@ -57,6 +57,8 @@ data class TextLayout(
     val fits: Boolean,
     val alignment: TextAlignment = TextAlignment.CENTER,
     val capHeightPx: Float = 0f,
+    /** How far the face reaches below the last baseline; reserved inside the box. */
+    val descentPx: Float = 0f,
     /** Vertical centre of the cap band, after the box pulled it back inside. */
     val anchorY: Float? = null,
     /** Row span each line was fitted into, in draw order. Empty when the box was a plain rectangle. */
@@ -77,6 +79,17 @@ data class TextLayout(
     val fitScaleAllowed: Boolean = true,
 ) {
     val availableWidth: Float get() = (box.width - 2 * padding).coerceAtLeast(1f)
+
+    /**
+     * Height of the drawn lettering: first cap top to last descender bottom. The line boxes can
+     * be shorter than the ink on a face with deep descenders, and the box has to hold the ink.
+     */
+    val inkHeightPx: Float
+        get() = if (lines.isEmpty()) {
+            0f
+        } else {
+            (blockHeightPx - lineHeightPx + capHeightPx + descentPx).coerceAtLeast(1f)
+        }
 
     /** Shared horizontal body axis across [lineSpans] so one asymmetric row does not shift short lines off-center. */
     private val centeredAxisX: Float? = run {
@@ -136,7 +149,8 @@ data class TextLayout(
         if (fits || !fitScaleAllowed) return 1f
         val widthScale = if (maxLineWidthPx > 0f) availableWidth / maxLineWidthPx else 1f
         val availableHeight = (box.height - 2 * padding).coerceAtLeast(1f)
-        val heightScale = if (blockHeightPx > 0f) availableHeight / blockHeightPx else 1f
+        val drawnHeight = maxOf(blockHeightPx, inkHeightPx)
+        val heightScale = if (drawnHeight > 0f) availableHeight / drawnHeight else 1f
         return minOf(1f, widthScale, heightScale).coerceIn(0.05f, 1f)
     }
 }
@@ -175,9 +189,6 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         const val SHORT_LAST_PENALTY = 0.35f
         const val HYPHEN_PENALTY = 1.2f
         const val SPAN_ITERATIONS = 4
-
-        /** Descenders are drawn below the cap band, so the line has to fit that much lower too. */
-        const val DESCENDER_SHARE = 0.16f
     }
 
     fun layout(text: String, box: RectI, style: LayoutStyle = LayoutStyle()): TextLayout =
@@ -347,7 +358,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val strokeReserve = 2f * style.strokeWidthFactor.coerceAtLeast(0f)
 
         fun tryManualAt(size: Float, ignoreBounds: Boolean): Solution? {
-            val placed = placement(size, manualLines.size, box, style, font, ignoreHeight = ignoreBounds)
+            val placed = placement(size, manualLines.size, container, style, font, ignoreHeight = ignoreBounds)
                 ?: return null
             val spans = spansFor(manualLines.size, placed, container, style, size)
             val outline = size * strokeReserve
@@ -476,15 +487,17 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val capHeight: Float = 0f,
         val anchor: Float = 0f,
         val spans: List<TextSpan> = emptyList(),
+        val descent: Float = 0f,
     )
 
-    private data class Placement(val pitch: Float, val capHeight: Float, val anchor: Float)
+    private data class Placement(val pitch: Float, val capHeight: Float, val anchor: Float, val descent: Float)
 
     private fun build(solution: Solution, container: TextContainer, style: LayoutStyle, fits: Boolean): TextLayout {
         val font = style.font
         val count = solution.lines.size.coerceAtLeast(1)
         val pitch = solution.pitch.takeIf { it > 0f } ?: measurer.lineHeight(solution.size, font)
         val capHeight = solution.capHeight.takeIf { it > 0f } ?: measurer.capHeight(solution.size, font)
+        val descent = solution.descent.takeIf { it > 0f } ?: measurer.descent(solution.size, font)
         return TextLayout(
             lines = solution.lines.map { it.text },
             textSizePx = solution.size,
@@ -496,6 +509,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             fits = fits,
             alignment = style.alignment,
             capHeightPx = capHeight,
+            descentPx = descent,
             anchorY = solution.anchor,
             lineSpans = solution.spans,
             container = container,
@@ -508,12 +522,14 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
     private fun placement(
         size: Float,
         count: Int,
-        box: RectI,
+        container: TextContainer,
         style: LayoutStyle,
         font: FontSpec,
         ignoreHeight: Boolean,
     ): Placement? {
+        val box = container.bounds
         val capHeight = measurer.capHeight(size, font)
+        val descent = measurer.descent(size, font)
         val natural = measurer.lineHeight(size, font)
         val sourceScaled = if (style.sourceLinePitchPx > 0f && style.sourceTextSizePx > 0f) {
             style.sourceLinePitchPx * size / style.sourceTextSizePx
@@ -521,13 +537,20 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             natural * style.lineSpacing
         }
         val pitch = sourceScaled.coerceIn(natural * 0.95f, natural * 1.85f)
-        if (!ignoreHeight && pitch * count > box.height + 0.5f) return null
         val band = (count - 1) * pitch + capHeight
+        // The ink runs from the first cap top to the last descender, which on a face with deep
+        // descenders is taller than the line boxes; the box has to hold the ink, not the boxes,
+        // or the last line's descenders are drawn over the box's bottom edge.
+        if (!ignoreHeight && maxOf(pitch * count, band + descent) > box.height + 0.5f) return null
         val wanted = style.capBandCenterYPx ?: box.centerY.toFloat()
         val minCenter = box.top + band / 2f
-        val maxCenter = box.bottom - band / 2f
-        val anchor = if (minCenter > maxCenter) (box.top + box.bottom) / 2f else wanted.coerceIn(minCenter, maxCenter)
-        return Placement(pitch, capHeight, anchor)
+        val maxCenter = box.bottom - band / 2f - descent
+        val anchor = if (minCenter > maxCenter) {
+            (box.top + box.bottom - descent) / 2f
+        } else {
+            wanted.coerceIn(minCenter, maxCenter)
+        }
+        return Placement(pitch, capHeight, anchor, descent)
     }
 
     /** Per-line spans for a block of [count] lines, reduced by the outline drawn around it. */
@@ -536,7 +559,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val blockTop = placement.anchor - ((count - 1) * placement.pitch + placement.capHeight) / 2f
         return Array(count) { index ->
             val glyphTop = blockTop + index * placement.pitch
-            val glyphBottom = glyphTop + placement.capHeight + size * DESCENDER_SHARE
+            val glyphBottom = glyphTop + placement.capHeight + placement.descent
             val span = container.spanBetween(glyphTop, glyphBottom)
             TextSpan(span.left + inset, span.right - inset)
         }
@@ -571,14 +594,14 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
 
         if (exactLines == null) {
             val limit = lineLimit.coerceAtMost(maxOf(1, totalPieces))
-            val single = placement(size, 1, box, style, font, ignoreHeight) ?: return null
+            val single = placement(size, 1, container, style, font, ignoreHeight) ?: return null
             val fitsHeight = if (ignoreHeight) limit else maxOf(1, kotlin.math.floor(box.height / single.pitch).toInt())
             val preferred = style.preferredLines.takeIf { it > 0 } ?: limit
             var assumed = minOf(limit, preferred).coerceAtLeast(1).coerceAtMost(fitsHeight)
             var solved: List<SolutionLine>? = null
             var iteration = 0
             while (iteration++ < SPAN_ITERATIONS) {
-                val candidate = placement(size, assumed, box, style, font, ignoreHeight)
+                val candidate = placement(size, assumed, container, style, font, ignoreHeight)
                 if (candidate == null) {
                     if (assumed <= 1) return null
                     assumed -= 1
@@ -595,7 +618,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             return validated(lines, size, container, style, font, ignoreHeight)
         }
 
-        val placement = placement(size, exactLines, box, style, font, ignoreHeight) ?: return null
+        val placement = placement(size, exactLines, container, style, font, ignoreHeight) ?: return null
         val spans = spansFor(exactLines, placement, container, style, size)
         val lines = solve(paragraphs, size, font, spans, exactLines, exact = true, cache = cache ?: MeasureCache(size, font)) ?: return null
         if (lines.size != exactLines) return null
@@ -611,13 +634,13 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         font: FontSpec,
         ignoreHeight: Boolean,
     ): Solution? {
-        val exact = placement(size, lines.size, container.bounds, style, font, ignoreHeight) ?: return null
+        val exact = placement(size, lines.size, container, style, font, ignoreHeight) ?: return null
         val blockTop = exact.anchor - ((lines.size - 1) * exact.pitch + exact.capHeight) / 2f
         val inset = size * style.strokeWidthFactor
         val spans = ArrayList<TextSpan>(lines.size)
         for ((index, line) in lines.withIndex()) {
             val glyphTop = blockTop + index * exact.pitch
-            val glyphBottom = glyphTop + exact.capHeight + size * DESCENDER_SHARE
+            val glyphBottom = glyphTop + exact.capHeight + exact.descent
             val span = container.spanBetween(glyphTop, glyphBottom)
             val usable = TextSpan(span.left + inset, span.right - inset)
             if (usable.width < 1f || line.width > usable.width + 0.01f) return null
@@ -630,6 +653,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             capHeight = exact.capHeight,
             anchor = exact.anchor,
             spans = spans,
+            descent = exact.descent,
         )
     }
 
