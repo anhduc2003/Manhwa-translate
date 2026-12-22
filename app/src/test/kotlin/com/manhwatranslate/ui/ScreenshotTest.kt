@@ -2,13 +2,17 @@ package com.manhwatranslate.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.manhwatranslate.ui.theme.ManhwaTranslateTheme
 import org.junit.Rule
@@ -203,6 +207,110 @@ class ScreenshotTest {
                 onCancelProcessing = {},
                 initialTab = 2,
             )
+        }
+    }
+
+    @Test
+    fun webReaderChrome() {
+        screenshot("web-reader-chrome") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314))) {
+                Column(Modifier.fillMaxSize()) {
+                    WebReaderTopBar(
+                        host = "manhuagui.com",
+                        subtitle = "Đang dịch · 5/12 ảnh",
+                        translating = true,
+                        autoTranslate = true,
+                        onBack = {},
+                        onRefresh = {},
+                        onOpenPanel = {},
+                    )
+                    AddressBar(
+                        value = "https://manhuagui.com/comic/123/456.html",
+                        onValueChange = {},
+                        onOpen = {},
+                        onPaste = {},
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TranslateDock(
+                        state = WebReaderUiState(
+                            url = "https://manhuagui.com/comic/123/456.html",
+                            translating = true,
+                            translatedCount = 5,
+                            totalImages = 12,
+                            activity = "Đang dịch trang 5/12",
+                        ),
+                        pageLoaded = true,
+                        onTranslate = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun webReaderQuickPanel() {
+        screenshot("web-reader-quick-panel") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314))) {
+                ReaderQuickPanel(
+                    state = WebReaderUiState(
+                        url = "https://manhuagui.com/comic/123/456.html",
+                        details = listOf("12 ảnh"),
+                        exportReady = true,
+                    ),
+                    onClose = {},
+                    onToggleAds = {},
+                    onToggleAuto = {},
+                    onToggleReader = {},
+                    onToggleDesktop = {},
+                    onToggleKeepAwake = {},
+                    onTogglePrefetch = {},
+                    onInspectAllTools = {},
+                    onAllSettings = {},
+                    onOpenDetails = {},
+                    onOpenExport = {},
+                    onOpenDiagnostics = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun webReaderSettings() {
+        screenshot("web-reader-settings") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314))) {
+                WebSettingsSheet(
+                    state = WebReaderUiState(url = "https://manhuagui.com/comic/123/456.html"),
+                    onClose = {},
+                    onBack = {},
+                    onToggleAds = {},
+                    onToggleSource = {},
+                    onToggleAuto = {},
+                    onToggleSkill = {},
+                    onEnableAllSkills = {},
+                    onInspectAllTools = {},
+                    onToggleReader = {},
+                    onToggleDesktop = {},
+                    onToggleKeepAwake = {},
+                    onTogglePrefetch = {},
+                    onClearTranslations = {},
+                    onClearCookies = {},
+                    onOpenExternal = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun webReaderCatalog() {
+        screenshot("web-reader-catalog") {
+            Box(Modifier.fillMaxSize().background(Color(0xFF050314)).padding(16.dp)) {
+                WebAutoSkillsCatalogContent(
+                    state = WebReaderUiState(url = "https://manhuagui.com/comic/123/456.html"),
+                    onToggleSkill = {},
+                    onEnableAll = {},
+                    onDismiss = {},
+                )
+            }
         }
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -260,7 +261,8 @@ private fun AppRoot(
         AnimatedVisibility(
             visible = showSplash,
             enter = fadeIn(tween(Motion.Panel, easing = Motion.Standard)),
-            exit = slideOutVertically(tween(Motion.Screen, easing = Motion.Emphasized)) { -it / 16 } +
+            exit = slideOutVertically(tween(Motion.Screen, easing = Motion.Emphasized)) { -it / 10 } +
+                scaleOut(tween(Motion.Screen, easing = Motion.Emphasized), targetScale = 1.06f) +
                 fadeOut(tween(Motion.Screen, easing = Motion.Standard)),
         ) {
             SplashScreen()
