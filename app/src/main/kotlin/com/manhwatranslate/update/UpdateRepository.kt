@@ -76,9 +76,9 @@ class UpdateRepository(
             val prefs = runCatching { store.data.first() }.getOrNull() ?: return@launch
             _state.update {
                 it.copy(
-                    skippedVersion = prefs[SKIPPED_VERSION],
-                    // A check that ran before the stored timestamp finished loading is newer than
-                    // the stored one; keep it instead of overwriting it with the old value.
+                    // A skip or a check that ran before the stored values finished loading is
+                    // newer than the stored ones; keep them instead of overwriting them.
+                    skippedVersion = it.skippedVersion ?: prefs[SKIPPED_VERSION],
                     lastCheckedAt = maxOf(it.lastCheckedAt, prefs[LAST_CHECKED_AT] ?: 0L),
                 )
             }
