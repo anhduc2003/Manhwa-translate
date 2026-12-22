@@ -141,6 +141,7 @@ class WebReaderViewModel(
         settingsProvider = { settings },
         policyProvider = { processingPolicy(_state.value) },
         onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
+        onRecovered = { recordRecovery() },
         onActivity = { text -> _state.update { it.copy(activity = text) } },
         onTranslated = { index, token, session, bytes ->
             val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
@@ -764,6 +765,20 @@ class WebReaderViewModel(
                     webAutoSkills = WebAutoSkill.entries.map { skill -> skill.name }.toSet(),
                 )
             }
+        }
+    }
+
+    /**
+     * Lifts the rate-limit shield once a page has gone through cleanly.
+     *
+     * The shield is what slows downloads and lowers the JPEG quality after a 429; keeping it on
+     * for the rest of the chapter made every later page pay for one server hiccup. Memory pressure
+     * stays on: the reduced budget is what made the page fit, so it is not lifted by a success.
+     */
+    private fun recordRecovery() {
+        if (!_state.value.rateLimitShieldActive) return
+        _state.update { current ->
+            rebuildPolicy(current.copy(rateLimitShieldActive = false))
         }
     }
 

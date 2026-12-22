@@ -112,6 +112,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -129,7 +130,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.ui.components.AppTopBar
@@ -193,6 +197,7 @@ fun WebReaderScreen(
     val documentGeneration = remember { mutableIntStateOf(0) }
     // A manual clear stops the automatic pass for this page; the next load or press starts it again.
     var autoPaused by remember { mutableStateOf(false) }
+    var lastScanAt by remember { mutableLongStateOf(0L) }
     var settingsOpen by remember { mutableStateOf(false) }
     // The sheet answers the everyday toggles; the long list lives one tap away.
     var showAllSettings by remember { mutableStateOf(false) }
@@ -308,6 +313,12 @@ fun WebReaderScreen(
     fun scanVisible(target: WebView? = webView) {
         val view = target ?: return
         if (view !== webView || !pageLoaded || !viewModel.state.value.autoTranslate) return
+        // The page's own scroll watcher and the WebView's scroll listener both ask for a scan a
+        // few milliseconds apart; the second one finds nothing new and only costs two more
+        // round trips into the page on every scroll.
+        val now = System.currentTimeMillis()
+        if (now - lastScanAt < SCAN_THROTTLE_MS) return
+        lastScanAt = now
         view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
             val focused = unwrapJavascriptJson(raw)
             if (focused.startsWith("http")) viewModel.focusImage(focused)
@@ -371,7 +382,8 @@ fun WebReaderScreen(
     LaunchedEffect(pageLoadTick) {
         if (pageLoadTick > 0) autoPaused = false
     }
-    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills, lifecycleOwner) {
         if (pageLoadTick == 0 || autoPaused || !state.autoTranslate) return@LaunchedEffect
         if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
@@ -380,22 +392,27 @@ fun WebReaderScreen(
         delay(currentPolicy.autoStartPauseMs)
         injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         var quietRounds = 0
-        while (isActive) {
-            if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
-            visibleImage(view)?.let { src -> viewModel.focusImage(src) }
-            val found = scanImages(view)
-            if (found.isEmpty()) {
-                quietRounds++
-            } else {
-                quietRounds = 0
-                viewModel.translatePageImages(found, view.url.orEmpty())
+        // The scan only runs while the reader is actually looking at the page. A WebView in the
+        // background keeps its DOM, so the loop used to keep calling into it every couple of
+        // seconds for as long as the app stayed alive, burning battery on a page nobody sees.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
+                visibleImage(view)?.let { src -> viewModel.focusImage(src) }
+                val found = scanImages(view)
+                if (found.isEmpty()) {
+                    quietRounds++
+                } else {
+                    quietRounds = 0
+                    viewModel.translatePageImages(found, view.url.orEmpty())
+                }
+                // A settled page is checked less often, but never stops: the next strip the reader
+                // scrolls to still needs translating.
+                delay(
+                    if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
+                    else currentPolicy.rescanIntervalMs,
+                )
             }
-            // A settled page is checked less often, but never stops: the next strip the reader
-            // scrolls to still needs translating.
-            delay(
-                if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
-                else currentPolicy.rescanIntervalMs,
-            )
         }
     }
 
@@ -1018,6 +1035,9 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
  * how often it looks for strips that appeared afterwards.
  */
 private const val QUIET_SCANS_BEFORE_SLOWING = 10
+
+/** Shortest gap between two scroll-triggered scans, in milliseconds. */
+private const val SCAN_THROTTLE_MS = 120L
 
 /** Asks the page for the strips it has not handed over yet. */
 private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->

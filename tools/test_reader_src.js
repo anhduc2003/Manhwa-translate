@@ -56,6 +56,7 @@ function image(options) {
     getBoundingClientRect: () => rect,
     querySelectorAll: () => [],
   };
+  const listeners = {};
   return {
     src: options.src || '',
     currentSrc: options.currentSrc === undefined ? options.src || '' : options.currentSrc,
@@ -65,7 +66,21 @@ function image(options) {
     alt: options.alt || '',
     className: options.className || '',
     parentElement: parent,
+    style: {},
+    isConnected: true,
     getAttribute: (name) => (attrs[name] === undefined ? null : attrs[name]),
+    setAttribute: (name, value) => {
+      attrs[name] = String(value);
+    },
+    removeAttribute: (name) => {
+      delete attrs[name];
+    },
+    addEventListener: (name, fn) => {
+      listeners[name] = fn;
+    },
+    fire: (name) => {
+      if (listeners[name]) listeners[name]();
+    },
     getBoundingClientRect: () => rect,
   };
 }
@@ -311,6 +326,97 @@ picked = window.__mtPickSource(
   }),
 );
 check('an SVG picture source is skipped for the WebP one', picked.url, 'https://cdn.test/webp-1600.webp');
+
+// The thresholds the app sends with the policy are the ones the page uses.
+const midStrip = image({
+  src: 'https://cdn.test/mid-400x200.jpg',
+  naturalWidth: 720,
+  naturalHeight: 360,
+  rect: { width: 400, height: 200, top: 0, bottom: 200 },
+});
+check(
+  'a 400x200 strip passes the default area threshold',
+  window.__mtWorthTranslating(midStrip, window.__mtPickSource(midStrip)),
+  true,
+);
+window.__mtAutoConfig = { lazyRescue: true, minArea: 100000 };
+check(
+  'a higher area threshold from the policy skips it',
+  window.__mtWorthTranslating(midStrip, window.__mtPickSource(midStrip)),
+  false,
+);
+window.__mtAutoConfig = { lazyRescue: true };
+
+// The pick is cached on the node: the scan runs every second and on every scroll, and parsing
+// srcset and resolving every URL for every image on the page was the bulk of that work.
+const cacheImg = image({
+  src: 'https://cdn.test/thumb-200.jpg',
+  attrs: { 'data-src': 'https://cdn.test/full-1600.jpg' },
+  naturalWidth: 200,
+  naturalHeight: 600,
+});
+const firstPick = window.__mtPickSource(cacheImg);
+const secondPick = window.__mtPickSource(cacheImg);
+check('the source pick is cached on the node', secondPick === firstPick, true);
+cacheImg.setAttribute('data-src', 'https://cdn.test/full-2400.jpg');
+check(
+  'a changed lazy attribute invalidates the pick',
+  window.__mtPickSource(cacheImg).url,
+  'https://cdn.test/full-2400.jpg',
+);
+
+// A translated page whose bytes are gone must not be swapped back in on every mutation: the
+// mapping is filed under the exact URL and under the path without its query, and both have to go.
+const brokenImg = image({
+  src: 'https://cdn.test/page-9.jpg?token=abc',
+  naturalWidth: 720,
+  naturalHeight: 1600,
+});
+window.__mtImages = [brokenImg];
+window.__mtMeta = ['https://cdn.test/page-9.jpg?token=abc'];
+window.__mtDoneSrc = {
+  'https://cdn.test/page-9.jpg?token=abc': 'https://manhwa-translate.local/page/broken',
+  'https://cdn.test/page-9.jpg': 'https://manhwa-translate.local/page/broken',
+};
+check('the translated page is swapped in', window.__mtApply(0, 'https://manhwa-translate.local/page/broken'), true);
+check('the translated src is set', brokenImg.src, 'https://manhwa-translate.local/page/broken');
+brokenImg.fire('error');
+check('a broken translated page is put back to the original', brokenImg.src, 'https://cdn.test/page-9.jpg?token=abc');
+check('the exact mapping is forgotten', window.__mtDoneSrc['https://cdn.test/page-9.jpg?token=abc'], undefined);
+check('the path mapping is forgotten too', window.__mtDoneSrc['https://cdn.test/page-9.jpg'], undefined);
+check('the broken page is not handed back', window.__mtDoneFor('https://cdn.test/page-9.jpg?token=abc'), null);
+
+window.__mtDoneSrc['https://cdn.test/page-9.jpg'] = 'https://manhwa-translate.local/page/broken';
+brokenImg.__mtFails = 2;
+global.document.querySelectorAll = () => [brokenImg];
+window.__mtReapply();
+check('a page that failed twice is not swapped back in', brokenImg.src, 'https://cdn.test/page-9.jpg?token=abc');
+
+// The focus is the strip the reader is looking at: a logo or a strip the scan has given up on
+// must not take the focus away from the real strip beside it.
+const focusLogo = image({
+  src: 'https://site.test/logo.png',
+  alt: 'logo',
+  naturalWidth: 256,
+  naturalHeight: 256,
+  rect: { width: 0, height: 0, top: 0, bottom: 0 },
+});
+const focusDead = image({
+  src: 'https://cdn.test/dead.jpg',
+  naturalWidth: 720,
+  naturalHeight: 1600,
+  rect: { width: 400, height: 900, top: 0, bottom: 900 },
+});
+focusDead.__mtFails = 2;
+const focusReal = image({
+  src: 'https://cdn.test/real.jpg',
+  naturalWidth: 720,
+  naturalHeight: 1600,
+  rect: { width: 400, height: 900, top: 100, bottom: 1000 },
+});
+global.document.querySelectorAll = () => [focusLogo, focusDead, focusReal];
+check('the focus skips a logo and a strip that failed twice', window.__mtFocusImage(), 'https://cdn.test/real.jpg');
+global.document.querySelectorAll = () => [];
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

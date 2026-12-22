@@ -97,6 +97,12 @@ class WebImageBridge(
     private val settingsProvider: () -> AppSettings,
     private val policyProvider: () -> WebAutoExecutionPolicy = { WebAutoTools.buildPolicy() },
     private val onFeedback: (oom: Boolean, rateLimited: Boolean) -> Unit = { _, _ -> },
+    /**
+     * A page finished cleanly. The rate-limit shield raised by an earlier 429 is lifted on this
+     * signal instead of staying on for the rest of the chapter, which kept every later page at
+     * three downloads and a lower JPEG quality long after the server had recovered.
+     */
+    private val onRecovered: () -> Unit = {},
     private val onActivity: (String) -> Unit = {},
     private val onTranslated: (index: Int, token: String, session: Long, bytes: ByteArray) -> Unit,
     private val onFailed: (index: Int, reason: String) -> Unit,
@@ -513,7 +519,10 @@ class WebImageBridge(
                                 },
                             )
                             if (sliced) {
-                                if (session.isCurrent(generation)) settle(image, WebTaskState.DONE)
+                                if (session.isCurrent(generation)) {
+                                    settle(image, WebTaskState.DONE)
+                                    onRecovered()
+                                }
                                 return@launch
                             }
                             // The native-width slices could not be built on this image; fall
@@ -582,7 +591,10 @@ class WebImageBridge(
                             onActivity("Đang áp dụng ảnh ${image.index + 1}")
                             publish(image, result.image, policy.jpegQuality, generation)
                         }
-                        if (session.isCurrent(generation)) settle(image, WebTaskState.DONE)
+                        if (session.isCurrent(generation)) {
+                            settle(image, WebTaskState.DONE)
+                            onRecovered()
+                        }
                     } finally {
                         if (isScriptLeader) {
                             scriptBootstrapDone = true
@@ -627,22 +639,16 @@ class WebImageBridge(
                 // uncaught one on this worker would close the app mid-chapter.
                 if (!session.isCurrent(generation)) return@launch
                 val reason = error.message ?: error.javaClass.simpleName
-                if (reason.contains("429") || reason.contains("403")) {
+                val throttled = reason.contains("429") || reason.contains("403")
+                val delayMs = if (throttled) 5_000L else WebRetryPolicy.delayMs(retryAttempt)
+                if (throttled) {
                     onFeedback(false, true)
-                    rateLimitUntil.set(
-                        maxOf(
-                            rateLimitUntil.get(),
-                            System.currentTimeMillis() + WebRetryPolicy.delayMs(retryAttempt),
-                        ),
-                    )
+                    // Every queued page waits out the same window as this page's own retry: a
+                    // shorter pause let the next page walk straight into the same rate limit.
+                    rateLimitUntil.set(maxOf(rateLimitUntil.get(), System.currentTimeMillis() + delayMs))
                 }
                 android.util.Log.d("WebImageBridge", "lỗi ảnh ${image.index}: ${image.src} — $reason")
                 if (WebRetryPolicy.isRetryable(error, retryAttempt)) {
-                    val delayMs = if (reason.contains("429") || reason.contains("403")) {
-                        5_000L
-                    } else {
-                        WebRetryPolicy.delayMs(retryAttempt)
-                    }
                     retryTask(image, "thử lại: $reason")
                     diagnostics.event("retry", "ảnh ${image.index + 1} sau ${delayMs}ms: $reason")
                     delayedRetryMs = delayMs
