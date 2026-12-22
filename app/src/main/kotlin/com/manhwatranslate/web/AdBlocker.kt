@@ -362,22 +362,39 @@ class AdBlocker(private val assetReader: (String) -> String?) {
           }
 
           /**
-           * The URL the pipeline should download. A lazy chapter usually has a small thumbnail in
-           * src/currentSrc and the real strip in data-src, srcset or a <picture> source; keeping
-           * the first URL found was why translated pages came back soft and then got stretched
-           * over the reading column.
+           * The URLs an image can be downloaded from, parsed once per image.
+           *
+           * The scan runs every second and on every scroll, and parsing srcset and resolving
+           * every URL for every image on the page was the bulk of that work. The candidates only
+           * change when the image's attributes or the viewport do, so they are cached on the node
+           * and the layout-dependent choice is made fresh on each call.
            */
-          function mtPickSource(img) {
-            var cfg = window.__mtAutoConfig || {};
-            var lazyRescue = cfg.lazyRescue !== false;
-            var rect = img.getBoundingClientRect();
-            var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
-            var cssWidth = rect.width > 0 ? rect.width : (parentRect.width || 0);
-            var dpr = window.devicePixelRatio || 1;
-            // The physical pixels the column shows are the sharpness floor: below that the
-            // browser upscales and the page goes soft, above it the extra bytes buy nothing at
-            // the normal reading zoom.
-            var needed = cssWidth > 0 ? Math.round(cssWidth * dpr) : 0;
+          function mtPickCandidates(img, lazyRescue) {
+            var picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+            var sources = picture ? picture.querySelectorAll('source') : [];
+            var setAttrs = ['data-srcset', 'srcset'];
+            var lazyAttrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
+            var parts = [
+              lazyRescue ? '1' : '0',
+              img.currentSrc || '',
+              img.src || '',
+              img.naturalWidth || 0,
+              window.innerWidth || 0
+            ];
+            for (var a = 0; a < setAttrs.length; a++) parts.push(img.getAttribute(setAttrs[a]) || '');
+            for (var k = 0; k < lazyAttrs.length; k++) parts.push(img.getAttribute(lazyAttrs[k]) || '');
+            for (var s = 0; s < sources.length; s++) {
+              parts.push(
+                sources[s].getAttribute('media') || '',
+                sources[s].getAttribute('type') || '',
+                sources[s].getAttribute('data-srcset') || '',
+                sources[s].getAttribute('srcset') || ''
+              );
+            }
+            var key = parts.join('\u0001');
+            var cached = img.__mtPickCache;
+            if (cached && cached.key === key) return cached;
+
             var lazy = [];
             var known = [];
             var seen = {};
@@ -409,22 +426,13 @@ class AdBlocker(private val assetReader: (String) -> String?) {
 
             var current = mtResolveUrl(img.currentSrc || img.src || '');
             var currentWidth = img.naturalWidth || 0;
-            // The browser already evaluated the <picture> media/type rules and any srcset when
-            // it chose currentSrc. If that image is at least as wide as the column, it is the
-            // right artwork and re-picking another source can only replace it with a different
-            // crop (the desktop variant of a <picture>, for example).
-            if (current && currentWidth > 0 && needed > 0 && currentWidth >= needed) {
-              return { url: current, width: currentWidth };
-            }
 
             if (lazyRescue) {
-              var picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
               var pictureMatched = false;
               if (picture) {
-                var sources = picture.querySelectorAll('source');
-                for (var s = 0; s < sources.length && !pictureMatched; s++) {
-                  if (!mtSourceApplies(sources[s])) continue;
-                  var sourceSet = sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset') || '';
+                for (var s2 = 0; s2 < sources.length && !pictureMatched; s2++) {
+                  if (!mtSourceApplies(sources[s2])) continue;
+                  var sourceSet = sources[s2].getAttribute('data-srcset') || sources[s2].getAttribute('srcset') || '';
                   if (!sourceSet) continue;
                   var parsed = mtParseSrcset(sourceSet);
                   var before = known.length;
@@ -436,20 +444,54 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               }
               // The img's own srcset only applies when no picture source is selected.
               if (!pictureMatched) {
-                var setAttrs = ['data-srcset', 'srcset'];
-                for (var a = 0; a < setAttrs.length; a++) {
-                  var entries = mtParseSrcset(img.getAttribute(setAttrs[a]) || '');
+                for (var a2 = 0; a2 < setAttrs.length; a2++) {
+                  var entries = mtParseSrcset(img.getAttribute(setAttrs[a2]) || '');
                   for (var e = 0; e < entries.length; e++) {
                     addKnown(entries[e].url, mtDescriptorWidth(entries[e].descriptor, img));
                   }
                 }
               }
-              var lazyAttrs = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-cfsrc'];
-              for (var k = 0; k < lazyAttrs.length; k++) addLazy(img.getAttribute(lazyAttrs[k]));
+              for (var k2 = 0; k2 < lazyAttrs.length; k2++) addLazy(img.getAttribute(lazyAttrs[k2]));
             }
 
             if (current) addKnown(current, currentWidth);
             if (!current) addKnown(img.src, 0);
+
+            var cache = { key: key, known: known, lazy: lazy };
+            img.__mtPickCache = cache;
+            return cache;
+          }
+
+          /**
+           * The URL the pipeline should download. A lazy chapter usually has a small thumbnail in
+           * src/currentSrc and the real strip in data-src, srcset or a <picture> source; keeping
+           * the first URL found was why translated pages came back soft and then got stretched
+           * over the reading column.
+           */
+          function mtPickSource(img) {
+            var cfg = window.__mtAutoConfig || {};
+            var lazyRescue = cfg.lazyRescue !== false;
+            var rect = img.getBoundingClientRect();
+            var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
+            var cssWidth = rect.width > 0 ? rect.width : (parentRect.width || 0);
+            var dpr = window.devicePixelRatio || 1;
+            // The physical pixels the column shows are the sharpness floor: below that the
+            // browser upscales and the page goes soft, above it the extra bytes buy nothing at
+            // the normal reading zoom.
+            var needed = cssWidth > 0 ? Math.round(cssWidth * dpr) : 0;
+            var current = mtResolveUrl(img.currentSrc || img.src || '');
+            var currentWidth = img.naturalWidth || 0;
+            // The browser already evaluated the <picture> media/type rules and any srcset when
+            // it chose currentSrc. If that image is at least as wide as the column, it is the
+            // right artwork and re-picking another source can only replace it with a different
+            // crop (the desktop variant of a <picture>, for example).
+            if (current && currentWidth > 0 && needed > 0 && currentWidth >= needed) {
+              return { url: current, width: currentWidth };
+            }
+
+            var candidates = mtPickCandidates(img, lazyRescue);
+            var known = candidates.known;
+            var lazy = candidates.lazy;
 
             var covered = known.filter(function (c) { return needed > 0 && c.width >= needed; })
               .sort(function (a, b) { return a.width - b.width; })[0];
@@ -479,6 +521,11 @@ class AdBlocker(private val assetReader: (String) -> String?) {
            */
           function mtWorthTranslating(img, pick) {
             if (!pick || /\.(gif|svg)(\?|$)/i.test(pick.url)) return false;
+            var cfg = window.__mtAutoConfig || {};
+            // The policy the app sends carries the thresholds; the fallbacks keep the script
+            // working on a page where the config was not injected.
+            var minCol = cfg.minColWidth > 0 ? cfg.minColWidth : 220;
+            var minArea = cfg.minArea > 0 ? cfg.minArea : 55000;
             var rect = img.getBoundingClientRect();
             var parentRect = img.parentElement ? img.parentElement.getBoundingClientRect() : rect;
             var colWidth = Math.max(rect.width || 0, parentRect.width || 0);
@@ -498,18 +545,18 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               var rescued = chosenWidth >= 480 || pick.lazy === true;
               if ((nw < 240 || nh < 180) && !rescued) return false;
               if (nw >= nh * 2.6 && nh <= 280) return false;
-              if (rect.width > 0 && rect.height > 0 && rect.width * rect.height < 55000) return false;
+              if (rect.width > 0 && rect.height > 0 && rect.width * rect.height < minArea) return false;
               return true;
             }
             if (img.complete && nw === 0) {
-              return colWidth >= 220 && !isUiAsset;
+              return colWidth >= minCol && !isUiAsset;
             }
             // Lazy images inside object-contain / w-full wrappers can report rect.width === 0 before
             // entering the viewport while their wrapper already spans the reading column.
-            if (rect.width >= 220) return true;
+            if (rect.width >= minCol) return true;
             var looksLikeChapter = img.getAttribute('loading') === 'lazy' ||
               /(object-contain|w-full|chapter|page|comic|manga|manhwa)/i.test(hintText);
-            return looksLikeChapter && colWidth >= 220 && !isUiAsset;
+            return looksLikeChapter && colWidth >= minCol && !isUiAsset;
           }
 
           function mtRememberAttribute(img, name) {
@@ -605,8 +652,14 @@ class AdBlocker(private val assetReader: (String) -> String?) {
               if (img.__mtOriginal) {
                 img.src = img.__mtOriginal;
                 // The bytes are gone or the local request failed. Forget the mapping so the
-                // reapply observer cannot swap the same broken URL in a loop.
-                if (window.__mtDoneSrc) delete window.__mtDoneSrc[img.__mtOriginal];
+                // reapply observer cannot swap the same broken URL in a loop. The mapping is
+                // filed under the exact URL and under the path without its query, so both have
+                // to go: forgetting only the exact one left the path key to hand the broken URL
+                // back on the next mutation.
+                if (window.__mtDoneSrc) {
+                  delete window.__mtDoneSrc[img.__mtOriginal];
+                  delete window.__mtDoneSrc[String(img.__mtOriginal).split('#')[0].split('?')[0]];
+                }
               }
               img.__mtTranslated = false;
               img.__mtQueued = false;
@@ -699,9 +752,13 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (img.__mtTranslated) continue;
+              // A strip the scan has already given up on is not what the reader is waiting for:
+              // focusing it would push the strip beside it behind the rest of the chapter.
+              if ((img.__mtFails || 0) >= MT_MAX_ATTEMPTS) continue;
               var pick = mtPickSource(img);
               if (!pick) continue;
               if (window.__mtDoneFor && window.__mtDoneFor(pick.url)) continue;
+              if (!mtWorthTranslating(img, pick)) continue;
               var box = img.getBoundingClientRect();
               if (box.bottom <= 0 || box.top >= vh) continue;
               var score = Math.abs((box.top + box.bottom) / 2 - vh / 2);
@@ -721,6 +778,9 @@ class AdBlocker(private val assetReader: (String) -> String?) {
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
               if (!img.isConnected) continue;
+              // A page whose bytes are gone has already been put back to the site's own image;
+              // swapping it back on every mutation would loop until the scan gives up on it.
+              if ((img.__mtFails || 0) >= MT_MAX_ATTEMPTS) continue;
               var original = img.__mtOriginal || mtBestSrc(img);
               if (!original) continue;
               var translated = window.__mtDoneFor ? window.__mtDoneFor(original) : window.__mtDoneSrc[original];
