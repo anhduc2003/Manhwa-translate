@@ -227,14 +227,19 @@ class TranslationEngine(
         settings: AppSettings,
         pageLetteringPx: Float?,
         pageStrokeRatio: Float?,
-    ): RenderItem? = createPipeline(settings).planItem(
-        cleaned = cleaned,
-        region = region,
-        translation = translation,
-        options = settings.toPipelineOptions(),
-        pageLetteringPx = pageLetteringPx,
-        pageStrokeRatio = pageStrokeRatio,
-    )
+        forceRegionBoxContainer: Boolean = false,
+    ): RenderItem? {
+        val base = settings.toPipelineOptions()
+        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
+        return createPipeline(settings).planItem(
+            cleaned = cleaned,
+            region = region,
+            translation = translation,
+            options = options,
+            pageLetteringPx = pageLetteringPx,
+            pageStrokeRatio = pageStrokeRatio,
+        )
+    }
 
     /** Draws one planned block onto a page bitmap the caller already holds. */
     fun drawOnto(bitmap: android.graphics.Bitmap, page: ArgbImage, item: RenderItem) {
@@ -247,8 +252,26 @@ class TranslationEngine(
      * The editor needs the height a block takes at the width the reader just dragged, so the frame
      * can grow to hold it instead of letting the text spill out of the frame.
      */
-    fun layoutFor(region: TextRegion, text: String, settings: AppSettings): TextLayout =
-        createPipeline(settings).layoutFor(region, text, settings.toPipelineOptions())
+    fun layoutFor(
+        region: TextRegion,
+        text: String,
+        settings: AppSettings,
+        cleaned: ArgbImage? = null,
+        pageLetteringPx: Float? = null,
+        pageStrokeRatio: Float? = null,
+        forceRegionBoxContainer: Boolean = false,
+    ): TextLayout {
+        val base = settings.toPipelineOptions()
+        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
+        return createPipeline(settings).layoutFor(
+            region = region,
+            text = text,
+            options = options,
+            cleaned = cleaned,
+            pageLetteringPx = pageLetteringPx,
+            pageStrokeRatio = pageStrokeRatio,
+        )
+    }
 
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))

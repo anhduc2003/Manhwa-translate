@@ -59,6 +59,8 @@ data class TextLayout(
     val capHeightPx: Float = 0f,
     /** How far the face reaches below the last baseline; reserved inside the box. */
     val descentPx: Float = 0f,
+    /** Half the outline width drawn around the letters, reserved on every side of the ink. */
+    val strokeReservePx: Float = 0f,
     /** Vertical centre of the cap band, after the box pulled it back inside. */
     val anchorY: Float? = null,
     /** Row span each line was fitted into, in draw order. Empty when the box was a plain rectangle. */
@@ -88,8 +90,12 @@ data class TextLayout(
         get() = if (lines.isEmpty()) {
             0f
         } else {
-            (blockHeightPx - lineHeightPx + capHeightPx + descentPx).coerceAtLeast(1f)
+            (blockHeightPx - lineHeightPx + capHeightPx + descentPx + 2f * strokeReservePx).coerceAtLeast(1f)
         }
+
+    /** Height the frame has to give the block so neither the line boxes nor the ink leave it. */
+    val requiredHeightPx: Float
+        get() = maxOf(blockHeightPx, inkHeightPx)
 
     /** Shared horizontal body axis across [lineSpans] so one asymmetric row does not shift short lines off-center. */
     private val centeredAxisX: Float? = run {
@@ -149,7 +155,7 @@ data class TextLayout(
         if (fits || !fitScaleAllowed) return 1f
         val widthScale = if (maxLineWidthPx > 0f) availableWidth / maxLineWidthPx else 1f
         val availableHeight = (box.height - 2 * padding).coerceAtLeast(1f)
-        val drawnHeight = maxOf(blockHeightPx, inkHeightPx)
+        val drawnHeight = requiredHeightPx
         val heightScale = if (drawnHeight > 0f) availableHeight / drawnHeight else 1f
         return minOf(1f, widthScale, heightScale).coerceIn(0.05f, 1f)
     }
@@ -224,6 +230,17 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
 
         if (style.preserveLineBreaks) {
             return layoutPreservingLineBreaks(normalized, container, style, hardFloor, topSize)
+        }
+
+        // A hand-drawn frame keeps the size the reader set and takes as many lines as its width
+        // needs. The line-count search is not used here: if it ran out of its line budget it
+        // started shrinking the text to make the block fit, which made narrowing a frame zoom the
+        // words down instead of re-wrapping them. Wrapping at the fixed size can always continue
+        // onto another line; the frame is what grows to hold the block.
+        val fixedSize = style.minTextSizeRatio >= 1f &&
+            style.maxTextSizePx <= style.minTextSizePx + 0.01f
+        if (fixedSize) {
+            return layoutFixedSize(normalized, container, style, topSize)
         }
 
         val ideal = (if (style.preferredSizePx > 0f) style.preferredSizePx else topSize).coerceAtMost(topSize)
@@ -392,7 +409,157 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             },
             spans = List(manualLines.size) { TextSpan(box.left.toFloat(), box.right.toFloat()) },
         )
+        // A manual line longer than the frame is wrapped rather than drawn past its edge. The
+        // reader's own line breaks stay where they are; only a line that cannot fit is broken.
+        val placed = placement(hardFloor, fallback.lines.size, container, style, font, ignoreHeight = true)
+        if (placed != null) {
+            val spans = spansFor(fallback.lines.size, placed, container, style, hardFloor)
+            val maxWidth = spans.minOfOrNull { it.width } ?: box.width.toFloat()
+            val wrapped = wrapOverlongLines(fallback.lines.map { it.text }, hardFloor, font, maxWidth)
+            if (wrapped != fallback.lines.map { it.text }) {
+                val wrappedPlacement = placement(hardFloor, wrapped.size, container, style, font, ignoreHeight = true)
+                if (wrappedPlacement != null) {
+                    val wrappedSpans = spansFor(wrapped.size, wrappedPlacement, container, style, hardFloor)
+                    val lines = wrapped.mapIndexed { index, line ->
+                        SolutionLine(index, index + 1, line, measurer.measureWidth(line, hardFloor, font))
+                    }
+                    return build(
+                        Solution(
+                            size = hardFloor,
+                            lines = lines,
+                            pitch = wrappedPlacement.pitch,
+                            capHeight = wrappedPlacement.capHeight,
+                            anchor = wrappedPlacement.anchor,
+                            spans = wrappedSpans.toList(),
+                            descent = wrappedPlacement.descent,
+                        ),
+                        container,
+                        style,
+                        fits = false,
+                    )
+                }
+            }
+        }
         return build(fallback, container, style, fits = false)
+    }
+
+    /**
+     * Wraps [text] at one fixed size, never shrinking it and never letting a line leave the
+     * container's width. The block may be taller than the box; [TextLayout.fits] reports that so
+     * the editor can grow the frame to hold it.
+     */
+    private fun layoutFixedSize(
+        text: String,
+        container: TextContainer,
+        style: LayoutStyle,
+        size: Float,
+    ): TextLayout {
+        val font = style.font
+        val box = container.bounds
+        val natural = attemptAt(
+            text = text,
+            size = size,
+            allowHyphen = false,
+            lineLimit = Int.MAX_VALUE,
+            container = container,
+            style = style,
+            ignoreHeight = true,
+        ) ?: attemptAt(
+            text = text,
+            size = size,
+            allowHyphen = true,
+            lineLimit = Int.MAX_VALUE,
+            container = container,
+            style = style,
+            ignoreHeight = true,
+        )
+        if (natural != null) {
+            val count = natural.lines.size.coerceAtLeast(1)
+            val placedFits = placement(size, count, container, style, font, ignoreHeight = false)
+            val placed = placedFits ?: placement(size, count, container, style, font, ignoreHeight = true)
+                ?: return build(natural, container, style, fits = false)
+            val spans = spansFor(count, placed, container, style, size)
+            return build(
+                Solution(
+                    size = size,
+                    lines = natural.lines,
+                    pitch = placed.pitch,
+                    capHeight = placed.capHeight,
+                    anchor = placed.anchor,
+                    spans = spans.toList(),
+                    descent = placed.descent,
+                ),
+                container,
+                style,
+                fits = placedFits != null,
+            )
+        }
+        // A single syllable wider than the frame has no break opportunity the breaker can use.
+        // Break it by characters so it still stays inside the frame instead of spilling out.
+        val single = placement(size, 1, container, style, font, ignoreHeight = true)
+            ?: return build(
+                Solution(
+                    size = size,
+                    lines = listOf(SolutionLine(0, 1, text.replace('\n', ' '), measurer.measureWidth(text, size, font))),
+                    spans = listOf(TextSpan(box.left.toFloat(), box.right.toFloat())),
+                ),
+                container,
+                style,
+                fits = false,
+            )
+        val singleSpan = spansFor(1, single, container, style, size).first()
+        val wrapped = wrapOverlongLines(text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }, size, font, singleSpan.width)
+            .ifEmpty { listOf(text.trim()) }
+        val placed = placement(size, wrapped.size, container, style, font, ignoreHeight = true) ?: single
+        val spans = spansFor(wrapped.size, placed, container, style, size)
+        val lines = wrapped.mapIndexed { index, line ->
+            SolutionLine(index, index + 1, line, measurer.measureWidth(line, size, font))
+        }
+        return build(
+            Solution(
+                size = size,
+                lines = lines,
+                pitch = placed.pitch,
+                capHeight = placed.capHeight,
+                anchor = placed.anchor,
+                spans = spans.toList(),
+                descent = placed.descent,
+            ),
+            container,
+            style,
+            fits = false,
+        )
+    }
+
+    /** Greedy character/word wrap used only when no break opportunity fits the container width. */
+    private fun wrapOverlongLines(
+        lines: List<String>,
+        size: Float,
+        font: FontSpec,
+        maxWidth: Float,
+    ): List<String> {
+        val out = ArrayList<String>(lines.size)
+        val limit = maxWidth.coerceAtLeast(1f)
+        for (line in lines) {
+            if (line.isEmpty()) continue
+            if (measurer.measureWidth(line, size, font) <= limit + 0.01f) {
+                out += line
+                continue
+            }
+            var remaining = line
+            var guard = 0
+            while (remaining.isNotEmpty() && guard++ < 400) {
+                var take = measurer.breakIndex(remaining, size, font, limit).coerceIn(1, remaining.length)
+                if (take < remaining.length) {
+                    val space = remaining.lastIndexOf(' ', take)
+                    if (space > 0) take = space
+                }
+                val piece = remaining.substring(0, take).trimEnd()
+                if (piece.isNotEmpty()) out += piece
+                remaining = remaining.substring(take).trimStart()
+            }
+        }
+        return out
     }
 
     /** Largest size that arrives at exactly [lines] lines inside the container. */
@@ -510,6 +677,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
             alignment = style.alignment,
             capHeightPx = capHeight,
             descentPx = descent,
+            strokeReservePx = solution.size * style.strokeWidthFactor.coerceAtLeast(0f),
             anchorY = solution.anchor,
             lineSpans = solution.spans,
             container = container,
@@ -530,6 +698,7 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         val box = container.bounds
         val capHeight = measurer.capHeight(size, font)
         val descent = measurer.descent(size, font)
+        val stroke = size * style.strokeWidthFactor.coerceAtLeast(0f)
         val natural = measurer.lineHeight(size, font)
         val sourceScaled = if (style.sourceLinePitchPx > 0f && style.sourceTextSizePx > 0f) {
             style.sourceLinePitchPx * size / style.sourceTextSizePx
@@ -538,13 +707,12 @@ class TextLayoutEngine(private val measurer: TextMeasurer) {
         }
         val pitch = sourceScaled.coerceIn(natural * 0.95f, natural * 1.85f)
         val band = (count - 1) * pitch + capHeight
-        // The ink runs from the first cap top to the last descender, which on a face with deep
-        // descenders is taller than the line boxes; the box has to hold the ink, not the boxes,
-        // or the last line's descenders are drawn over the box's bottom edge.
-        if (!ignoreHeight && maxOf(pitch * count, band + descent) > box.height + 0.5f) return null
+        // The ink runs from the first cap top to the last descender, plus the outline drawn
+        // around it. A box that only holds the line boxes cuts the descenders or the ring off.
+        if (!ignoreHeight && maxOf(pitch * count, band + descent + 2f * stroke) > box.height + 0.5f) return null
         val wanted = style.capBandCenterYPx ?: box.centerY.toFloat()
-        val minCenter = box.top + band / 2f
-        val maxCenter = box.bottom - band / 2f - descent
+        val minCenter = box.top + band / 2f + stroke
+        val maxCenter = box.bottom - band / 2f - descent - stroke
         val anchor = if (minCenter > maxCenter) {
             (box.top + box.bottom - descent) / 2f
         } else {

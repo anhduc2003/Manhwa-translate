@@ -166,6 +166,12 @@ data class PipelineOptions(
     val ocrTileAspect: Float = 0f,
     /** Maximum OCR tiles processed concurrently. Lower values reduce peak RAM on mid-range phones. */
     val maxConcurrentOcrTiles: Int = 2,
+    /**
+     * Keeps every block inside its own region box, which is the frame the canvas editor draws.
+     * The page's measured bubble or caption plate can be wider than the OCR box; in the editor
+     * that reads as translated text spilling out of the frame the reader is looking at.
+     */
+    val forceRegionBoxContainer: Boolean = false,
 ) {
     /** [maxConcurrentOcrTiles] as every OCR fan-out applies it: clamped to a workable 1..4. */
     val ocrTileConcurrency: Int get() = maxConcurrentOcrTiles.coerceIn(1, 4)
@@ -283,6 +289,9 @@ private const val PAGE_LIGHTER_STEP = 0.75f
 
 /** Lines a hand-drawn frame may take. A narrow frame on a long line needs more than a bubble. */
 private const val MANUAL_FRAME_MAX_LINES = 20
+
+/** Size a hand-drawn frame uses when neither the reader nor the page measured one. */
+private const val DEFAULT_MANUAL_FRAME_SIZE = 22f
 
 /** Colour distance at which a pixel counts as the fill of the lettering. */
 private const val FILL_COLOUR_TOLERANCE = 26
@@ -1041,8 +1050,14 @@ class TranslationPipeline(
         // run along. Measuring coverage against that box let a page-wide panel pass as the bubble
         // (it holds all of the box) and rejected a real bubble drawn tight around a short line.
         val inkBox = letteringBox(region, baseBox)
+        // A frame the reader drew by hand is the space the text is set in. The bubble the page
+        // shows is not: it is wider than the frame the reader just narrowed, so the block kept the
+        // old width, did not re-wrap, and spilled over the frame. The editor also asks for the
+        // region box even before a resize so the purple OCR frame and the text always agree.
+        val manualFrame = override?.frameIsContainer == true
+        val boxIsContainer = manualFrame || options.forceRegionBoxContainer
         val expanded = expandedBox(baseBox, options.boxExpansion)
-        val measured = if (cleaned != null) {
+        val measured = if (cleaned != null && !boxIsContainer) {
             BubbleLayoutAnalyzer.interior(cleaned, baseBox, expanded, region.rotationDegrees)
         } else {
             null
@@ -1064,17 +1079,15 @@ class TranslationPipeline(
         // bubble, and drawing inside it puts the text somewhere else on the page. A plate that
         // swells past a couple of times the lettering is such a band, not a pad around it — the
         // page-wide strip read on a flat background is the plate, not the caption's own box.
-        val plateBox = region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
+        val plateBox = if (boxIsContainer) null else {
+            region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
+        }
         val plate = plateBox?.takeIf { it.surroundsWithin(inkBox, MAX_PLATE_DIMENSION_GROWTH) }
         // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
         // the interior is where the walls are, and a caption plate measured across the whole page
         // would otherwise set a two-line message on the far side of the artwork.
-        // A frame the reader drew by hand is the space the text is set in. The bubble the page
-        // shows is not: it is wider than the frame the reader just narrowed, so the block kept the
-        // old width, did not re-wrap, and spilled over the frame.
-        val manualFrame = override?.frameIsContainer == true
         val container = when {
-            manualFrame -> containerForBox(baseBox)
+            boxIsContainer -> containerForBox(baseBox, widthBoundPadding = manualFrame)
             detected != null -> detected
             plate != null -> {
                 val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
@@ -1135,8 +1148,14 @@ class TranslationPipeline(
         val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
         // A hand-drawn frame keeps the size the block is set at and takes as many lines as the
         // frame's width needs. Letting the engine shrink the text to hold the source's line count
-        // is what squeezed a block the reader had just narrowed instead of re-wrapping it.
-        val frameSize = if (manualFrame) explicitSize ?: ownSize else null
+        // is what squeezed a block the reader had just narrowed instead of re-wrapping it. A
+        // frame with neither a pinned size nor a measured source size still needs a stable size,
+        // otherwise dragging its height changes the font size along with it.
+        val fallbackFrameSize = DEFAULT_MANUAL_FRAME_SIZE.coerceIn(
+            style.minTextSizePx,
+            maxOf(style.minTextSizePx, style.maxTextSizePx),
+        )
+        val frameSize = if (manualFrame) explicitSize ?: ownSize ?: fallbackFrameSize else null
         val minSize = frameSize ?: explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
             style.textSizeScale.coerceAtLeast(0.2f))
         val maxSize = frameSize ?: explicitSize ?: (
@@ -1169,8 +1188,10 @@ class TranslationPipeline(
             alignment = override?.alignment ?: if (manualFrame) TextAlignment.CENTER else typography.alignment,
             sourceLinePitchPx = if (manualFrame || override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
-            capBandCenterYPx = capBandCenterY(region),
+            preferredSizePx = explicitSize ?: measuredSize ?: (frameSize ?: 0f),
+            // The reader's frame is a text box: its block centres in the box it drew, not on the
+            // source lettering's own band, which would drift or stay pinned while the frame grows.
+            capBandCenterYPx = if (manualFrame) null else capBandCenterY(region),
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
@@ -1279,11 +1300,21 @@ class TranslationPipeline(
      * before it is used as a container. The inset is small on purpose: it must not squeeze a tight
      * bubble whose original lettering already filled it.
      */
-    private fun containerForBox(box: com.manhwatranslate.core.geometry.RectI): TextContainer {
-        val pad = maxOf(
-            MIN_CONTAINER_PADDING,
-            minOf(box.width.coerceAtLeast(0), box.height.coerceAtLeast(0)) * CONTAINER_PADDING_SHARE,
-        )
+    private fun containerForBox(
+        box: com.manhwatranslate.core.geometry.RectI,
+        widthBoundPadding: Boolean = false,
+    ): TextContainer {
+        // A hand-drawn frame's padding follows its width only. Reading the height into it made
+        // dragging the frame taller narrow the text column, re-wrap the block and jump the frame
+        // height back and forth while the finger was still moving.
+        val pad = if (widthBoundPadding) {
+            maxOf(MIN_CONTAINER_PADDING, box.width.coerceAtLeast(0) * CONTAINER_PADDING_SHARE)
+        } else {
+            maxOf(
+                MIN_CONTAINER_PADDING,
+                minOf(box.width.coerceAtLeast(0), box.height.coerceAtLeast(0)) * CONTAINER_PADDING_SHARE,
+            )
+        }
         return TextContainer.rectangle(box, paddingPx = pad)
     }
 
