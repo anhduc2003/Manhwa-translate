@@ -28,10 +28,10 @@ import androidx.compose.animation.togetherWith
  */
 object Motion {
     /** Thời lượng chuyển màn hình chính (đi tới). */
-    const val Screen = 280
+    const val Screen = 320
 
     /** Thời lượng chuyển màn hình khi quay lại; pop ngắn hơn vì người dùng đã biết đích. */
-    const val ScreenPop = 220
+    const val ScreenPop = 260
 
     /** Thời lượng chuyển bảng, tab, danh mục, hộp thoại. */
     const val Panel = 220
@@ -64,34 +64,42 @@ object Motion {
 
     fun fade(durationMillis: Int = Fast) = tween<Float>(durationMillis, easing = Standard)
 
+    /**
+     * Shared-axis X with a touch of depth: the incoming screen travels a third of the width while
+     * the outgoing one drifts a short way the other side and shrinks slightly, so the two read as
+     * one surface sliding over another instead of two cards swapping places. The fade is delayed a
+     * few frames so the incoming screen is already moving when it appears.
+     */
     fun screenEnter(): EnterTransition =
-        slideInHorizontally(tween(Screen, easing = Emphasized)) { it / 4 } +
-            fadeIn(tween(Panel, easing = Standard))
+        slideInHorizontally(tween(Screen, easing = Emphasized)) { it / 3 } +
+            fadeIn(tween(Screen, easing = Standard, delayMillis = 48)) +
+            scaleIn(tween(Screen, easing = Emphasized), initialScale = 0.94f)
 
     fun screenExit(): ExitTransition =
-        slideOutHorizontally(tween(Screen, easing = Decelerate)) { -it / 6 } +
-            fadeOut(tween(Fast, easing = Standard))
+        slideOutHorizontally(tween(Screen, easing = Emphasized)) { -it / 8 } +
+            fadeOut(tween(Screen / 2, easing = Standard)) +
+            scaleOut(tween(Screen, easing = Emphasized), targetScale = 0.96f)
 
     fun screenPopEnter(): EnterTransition =
-        slideInHorizontally(tween(ScreenPop, easing = Emphasized)) { -it / 6 } +
-            fadeIn(tween(Panel, easing = Standard))
+        slideInHorizontally(tween(ScreenPop, easing = Emphasized)) { -it / 8 } +
+            fadeIn(tween(ScreenPop, easing = Standard, delayMillis = 32)) +
+            scaleIn(tween(ScreenPop, easing = Emphasized), initialScale = 0.96f)
 
     fun screenPopExit(): ExitTransition =
-        slideOutHorizontally(tween(ScreenPop, easing = Decelerate)) { it / 4 } +
-            fadeOut(tween(Fast, easing = Standard))
+        slideOutHorizontally(tween(ScreenPop, easing = Emphasized)) { it / 3 } +
+            fadeOut(tween(ScreenPop / 2, easing = Standard)) +
+            scaleOut(tween(ScreenPop, easing = Emphasized), targetScale = 0.94f)
 
-    fun horizontalTabSlide(forward: Boolean): ContentTransform =
-        if (forward) {
-            (slideInHorizontally(tween(Panel, easing = Emphasized)) { it / 4 } +
-                fadeIn(tween(Panel, easing = Standard))) togetherWith
-                (slideOutHorizontally(tween(Panel, easing = Decelerate)) { -it / 6 } +
-                    fadeOut(tween(Fast, easing = Standard)))
-        } else {
-            (slideInHorizontally(tween(Panel, easing = Emphasized)) { -it / 4 } +
-                fadeIn(tween(Panel, easing = Standard))) togetherWith
-                (slideOutHorizontally(tween(Panel, easing = Decelerate)) { it / 6 } +
-                    fadeOut(tween(Fast, easing = Standard)))
-        }
+    fun horizontalTabSlide(forward: Boolean): ContentTransform {
+        val direction = if (forward) 1 else -1
+        val enter = slideInHorizontally(tween(Panel, easing = Emphasized)) { direction * it / 4 } +
+            fadeIn(tween(Panel, easing = Standard)) +
+            scaleIn(tween(Panel, easing = Emphasized), initialScale = 0.97f)
+        val exit = slideOutHorizontally(tween(Panel, easing = Emphasized)) { -direction * it / 10 } +
+            fadeOut(tween(Fast, easing = Standard)) +
+            scaleOut(tween(Panel, easing = Emphasized), targetScale = 0.97f)
+        return enter togetherWith exit
+    }
 
     fun panelVerticalEnter(): EnterTransition =
         slideInVertically(tween(Panel, easing = Emphasized)) { it / 5 } +

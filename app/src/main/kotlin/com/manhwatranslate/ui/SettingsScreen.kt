@@ -43,16 +43,20 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,9 +95,12 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,6 +135,7 @@ import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
+import com.manhwatranslate.ui.components.AppBackdrop
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.components.ResponsiveContentFrame
 import com.manhwatranslate.ui.theme.LocalAccents
@@ -282,28 +290,7 @@ internal fun SettingsContent(
     val palette = rememberSettingsPalette()
     var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background),
-    ) {
-        // Ánh sáng tím dịu rất nhẹ phía đỉnh màn hình
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            palette.accentPurple.copy(alpha = 0.14f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(420f, 0f),
-                        radius = 650f,
-                    ),
-                ),
-        )
-
+    AppBackdrop {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = Color.Transparent,
@@ -325,20 +312,7 @@ internal fun SettingsContent(
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                // 0. Chế độ truyện: đổi cách đọc và cách xử lý trang
-                item {
-                    ComicModeCard(
-                        palette = palette,
-                        selected = settings.comicModePreference,
-                        colorizeManga = settings.colorizeManga,
-                        onColorizeManga = { value -> onUpdate { it.copy(colorizeManga = value) } },
-                        translateSfx = settings.translateSfx,
-                        onTranslateSfx = { value -> onUpdate { it.copy(translateSfx = value) } },
-                        onSelect = { preference -> onUpdate { it.withComicModePreference(preference) } },
-                    )
-                }
-
-                // 1. Cặp ngôn ngữ Bento đối xứng
+                // 0. Cặp ngôn ngữ Bento đối xứng
                 item {
                     BentoLanguageSelector(
                         palette = palette,
@@ -353,7 +327,7 @@ internal fun SettingsContent(
                     )
                 }
 
-                // 2. Thẻ trọng tâm duy nhất: Cấu hình động cho Bộ dịch đang dùng
+                // 1. Thẻ trọng tâm duy nhất: Cấu hình động cho Bộ dịch đang dùng
                 item {
                     ActiveProviderHeroCard(
                         palette = palette,
@@ -375,7 +349,7 @@ internal fun SettingsContent(
                     )
                 }
 
-                // 3. Động cơ & nhận diện
+                // 2. Động cơ & nhận diện
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsSectionLabel("Động cơ & nhận diện", palette)
@@ -413,6 +387,19 @@ internal fun SettingsContent(
                             )
                         }
                     }
+                }
+
+                // 3. Chế độ truyện: cách đọc và dựng lại trang, đặt cạnh nhóm trình bày
+                item {
+                    ComicModeCard(
+                        palette = palette,
+                        selected = settings.comicModePreference,
+                        colorizeManga = settings.colorizeManga,
+                        onColorizeManga = { value -> onUpdate { it.copy(colorizeManga = value) } },
+                        translateSfx = settings.translateSfx,
+                        onTranslateSfx = { value -> onUpdate { it.copy(translateSfx = value) } },
+                        onSelect = { preference -> onUpdate { it.withComicModePreference(preference) } },
+                    )
                 }
 
                 // 4. Trình bày & nâng cao
@@ -666,12 +653,21 @@ private fun SettingsTopBar(
             )
         }
         Spacer(Modifier.width(14.dp))
-        Text(
-            text = "Cài đặt",
-            color = palette.textPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Cài đặt",
+                color = palette.textPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Bộ dịch, giao diện và hiệu năng",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -685,95 +681,226 @@ private fun ComicModeCard(
     onTranslateSfx: (Boolean) -> Unit,
     onSelect: (ComicModePreference) -> Unit,
 ) {
+    val hintColor = if (selected == ComicModePreference.MANGA) palette.accentPink else palette.accentPurple
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSectionLabel("Chế độ truyện", palette)
         MinimalSettingsCard(palette) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Chọn cách ứng dụng đọc và dựng lại trang",
-                    color = palette.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ComicModePreference.entries.forEachIndexed { index, preference ->
-                        SegmentedButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ComicModePreference.entries.forEach { preference ->
+                        ComicModeTile(
+                            palette = palette,
+                            preference = preference,
                             selected = selected == preference,
                             onClick = { onSelect(preference) },
-                            shape = SegmentedButtonDefaults.itemShape(index, ComicModePreference.entries.size),
-                        ) {
-                            Text(preference.shortLabel, maxLines = 1)
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
                 Text(
                     text = selected.description,
                     color = palette.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                 )
-                Text(
-                    text = when (selected) {
-                        ComicModePreference.AUTO ->
-                            "Đọc màu và bố cục trang để chọn · có thể đổi cho từng chương"
-                        ComicModePreference.MANGA ->
-                            "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái · giữ đen trắng"
-                        ComicModePreference.MANHWA ->
-                            "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống · giữ màu gốc"
-                    },
-                    color = if (selected == ComicModePreference.MANGA) {
-                        palette.accentPink
-                    } else {
-                        palette.accentPurple
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = hintColor,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when (selected) {
+                            ComicModePreference.AUTO ->
+                                "Đọc màu và bố cục trang để chọn · có thể đổi cho từng chương"
+                            ComicModePreference.MANGA ->
+                                "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái · giữ đen trắng"
+                            ComicModePreference.MANHWA ->
+                                "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống · giữ màu gốc"
+                        },
+                        color = hintColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 16.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(palette.divider),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Tô màu trang manga",
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "Tắt mặc định để giữ nét mực đen trắng của bản gốc.",
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Switch(checked = colorizeManga, onCheckedChange = onColorizeManga)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Dịch hiệu ứng âm thanh (SFX)",
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "Tắt để giữ chữ tượng thanh nằm trong tranh.",
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Switch(checked = translateSfx, onCheckedChange = onTranslateSfx)
-                }
+                ComicModeToggleRow(
+                    palette = palette,
+                    icon = Icons.Outlined.Palette,
+                    title = "Tô màu trang manga",
+                    subtitle = "Tắt mặc định để giữ nét mực đen trắng của bản gốc.",
+                    checked = colorizeManga,
+                    onCheckedChange = onColorizeManga,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(palette.divider),
+                )
+                ComicModeToggleRow(
+                    palette = palette,
+                    icon = Icons.Outlined.GraphicEq,
+                    title = "Dịch hiệu ứng âm thanh (SFX)",
+                    subtitle = "Tắt để giữ chữ tượng thanh nằm trong tranh.",
+                    checked = translateSfx,
+                    onCheckedChange = onTranslateSfx,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun ComicModeTile(
+    palette: SettingsPalette,
+    preference: ComicModePreference,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) {
+                    Brush.linearGradient(
+                        listOf(
+                            palette.accentPurple.copy(alpha = 0.30f),
+                            palette.accentPink.copy(alpha = 0.22f),
+                        ),
+                    )
+                } else {
+                    SolidColor(palette.iconTileBg.copy(alpha = 0.55f))
+                },
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                brush = if (selected) {
+                    Brush.linearGradient(listOf(palette.accentPurple, palette.accentPink))
+                } else {
+                    SolidColor(palette.cardBorder)
+                },
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(
+                    if (selected) {
+                        Brush.linearGradient(listOf(palette.accentPurple, palette.accentPink))
+                    } else {
+                        SolidColor(palette.cardBg)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = when (preference) {
+                    ComicModePreference.AUTO -> Icons.Outlined.AutoAwesome
+                    ComicModePreference.MANHWA -> Icons.Outlined.ViewAgenda
+                    ComicModePreference.MANGA -> Icons.Outlined.MenuBook
+                },
+                contentDescription = null,
+                tint = if (selected) Color.White else palette.textSecondary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = preference.shortLabel,
+            color = if (selected) palette.textPrimary else palette.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ComicModeToggleRow(
+    palette: SettingsPalette,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.iconTileBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.iconTint,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = subtitle,
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFFFDF2F8),
+                checkedTrackColor = palette.accentPurple,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.iconTileBg,
+                uncheckedBorderColor = palette.cardBorder,
+            ),
+        )
     }
 }
 
@@ -862,12 +989,27 @@ private fun BentoLangTile(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = palette.textSecondary,
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            palette.accentPurple.copy(alpha = 0.24f),
+                            palette.accentPink.copy(alpha = 0.18f),
+                        ),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.accentPurple,
+                modifier = Modifier.size(19.dp),
+            )
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -907,9 +1049,16 @@ private fun ActiveProviderHeroCard(
     onChangeProvider: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
+    val accents = LocalAccents.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 14.dp,
+                shape = shape,
+                ambientColor = palette.accentPurple.copy(alpha = 0.45f),
+                spotColor = palette.accentPink.copy(alpha = 0.35f),
+            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -918,6 +1067,15 @@ private fun ActiveProviderHeroCard(
                     end = Offset(Float.POSITIVE_INFINITY, 360f),
                 ),
             )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
+                        startY = 0f,
+                        endY = 64.dp.toPx(),
+                    ),
+                )
+            }
             .border(1.dp, palette.heroBorder, shape),
     ) {
         Column(
@@ -1053,8 +1211,15 @@ private fun HeroCardHeader(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.26f),
+                            Color.White.copy(alpha = 0.10f),
+                        ),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1155,13 +1320,26 @@ private fun HeroGlassButton(
 
 @Composable
 private fun SettingsSectionLabel(text: String, palette: SettingsPalette) {
-    Text(
-        text = text,
-        color = palette.textSecondary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
+    Row(
         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(width = 4.dp, height = 15.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(listOf(palette.accentPurple, palette.accentPink)),
+                ),
+        )
+        Text(
+            text = text,
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
 }
 
 @Composable
@@ -1170,9 +1348,16 @@ private fun MinimalSettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
+    val accents = LocalAccents.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = palette.accentPurple.copy(alpha = 0.22f),
+                spotColor = palette.accentPink.copy(alpha = 0.16f),
+            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -1183,6 +1368,15 @@ private fun MinimalSettingsCard(
                     ),
                 ),
             )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(accents.cardTopHighlight, Color.Transparent),
+                        startY = 0f,
+                        endY = 26.dp.toPx(),
+                    ),
+                )
+            }
             .border(
                 1.dp,
                 Brush.linearGradient(
