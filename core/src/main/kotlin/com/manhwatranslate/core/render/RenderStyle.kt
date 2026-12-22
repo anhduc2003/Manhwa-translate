@@ -71,6 +71,8 @@ data class RenderItem(
     val shadowOffsetX: Float? = null,
     val shadowOffsetY: Float? = null,
     val shadowSpreadPx: Float? = null,
+    /** Region this block was planned for, so the editor can redraw one block in place. */
+    val regionId: Int? = null,
 )
 
 /**

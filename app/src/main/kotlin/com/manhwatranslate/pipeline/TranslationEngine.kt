@@ -66,6 +66,31 @@ class TranslationEngine(
     private val memory: TranslationMemory? = null,
 ) {
 
+    private class CachedRender(
+        val settings: AppSettings,
+        val pipeline: TranslationPipeline,
+        val options: PipelineOptions,
+    )
+
+    @Volatile
+    private var cachedRender: CachedRender? = null
+
+    /**
+     * Pipeline and options used for layout and drawing only. Building a pipeline resolves the OCR
+     * recognizer and translation provider, which a preview or a single-block re-plan never calls;
+     * keeping the last one makes dragging a frame cheap instead of constructing those collaborators
+     * and rebuilding the options on every pointer move.
+     */
+    private fun cachedRenderFor(settings: AppSettings): CachedRender {
+        val cached = cachedRender
+        if (cached != null && cached.settings === settings) return cached
+        return CachedRender(settings, createPipeline(settings), settings.toPipelineOptions()).also {
+            cachedRender = it
+        }
+    }
+
+    private fun renderPipeline(settings: AppSettings): TranslationPipeline = cachedRenderFor(settings).pipeline
+
     private fun createPipeline(settings: AppSettings): TranslationPipeline {
         val provider = providerResolver(settings)
         return TranslationPipeline(
@@ -206,7 +231,7 @@ class TranslationEngine(
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
         comicPlan: ComicPagePlan? = null,
-    ): TranslationPipeline.PageRender = createPipeline(settings).render(
+    ): TranslationPipeline.PageRender = renderPipeline(settings).render(
         cleaned,
         regions,
         translations,
@@ -229,9 +254,13 @@ class TranslationEngine(
         pageStrokeRatio: Float?,
         forceRegionBoxContainer: Boolean = false,
     ): RenderItem? {
-        val base = settings.toPipelineOptions()
-        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
-        return createPipeline(settings).planItem(
+        val cached = cachedRenderFor(settings)
+        val options = if (forceRegionBoxContainer) {
+            cached.options.copy(forceRegionBoxContainer = true)
+        } else {
+            cached.options
+        }
+        return cached.pipeline.planItem(
             cleaned = cleaned,
             region = region,
             translation = translation,
@@ -241,9 +270,54 @@ class TranslationEngine(
         )
     }
 
-    /** Draws one planned block onto a page bitmap the caller already holds. */
-    fun drawOnto(bitmap: android.graphics.Bitmap, page: ArgbImage, item: RenderItem) {
-        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawOnto(bitmap, page, item)
+    /** Draws one planned block onto a bitmap the caller already holds. */
+    fun drawOnto(
+        bitmap: android.graphics.Bitmap,
+        page: ArgbImage,
+        item: RenderItem,
+        originX: Int = 0,
+        originY: Int = 0,
+        clipLeft: Int = 0,
+        clipTop: Int = 0,
+        clipWidth: Int = bitmap.width,
+        clipHeight: Int = bitmap.height,
+    ) {
+        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawOnto(
+            bitmap,
+            page,
+            item,
+            originX,
+            originY,
+            clipLeft,
+            clipTop,
+            clipWidth,
+            clipHeight,
+        )
+    }
+
+    /** Draws several planned blocks in order onto one bitmap. */
+    fun drawItemsOnto(
+        bitmap: android.graphics.Bitmap,
+        page: ArgbImage,
+        items: List<RenderItem>,
+        originX: Int = 0,
+        originY: Int = 0,
+        clipLeft: Int = 0,
+        clipTop: Int = 0,
+        clipWidth: Int = bitmap.width,
+        clipHeight: Int = bitmap.height,
+    ) {
+        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawItemsOnto(
+            bitmap,
+            page,
+            items,
+            originX,
+            originY,
+            clipLeft,
+            clipTop,
+            clipWidth,
+            clipHeight,
+        )
     }
 
     /**
@@ -261,9 +335,13 @@ class TranslationEngine(
         pageStrokeRatio: Float? = null,
         forceRegionBoxContainer: Boolean = false,
     ): TextLayout {
-        val base = settings.toPipelineOptions()
-        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
-        return createPipeline(settings).layoutFor(
+        val cached = cachedRenderFor(settings)
+        val options = if (forceRegionBoxContainer) {
+            cached.options.copy(forceRegionBoxContainer = true)
+        } else {
+            cached.options
+        }
+        return cached.pipeline.layoutFor(
             region = region,
             text = text,
             options = options,

@@ -229,6 +229,33 @@ class ManualFrameStabilityTest {
     }
 
     @Test
+    fun `reboxing a fitted frame matches laying it out again`() {
+        val raw = region(RectI(100, 100, 300, 140))
+        val rawLayout = pipeline.layoutFor(raw, text, options)
+        val fitted = TextEditOperations.fitFrameToLayout(raw, rawLayout, pageHeight = 2000)
+        assertTrue(fitted != raw, "the test needs a frame that grew")
+        val reboxed = rawLayout.reboxed(fitted.uprightBox())
+        val direct = pipeline.layoutFor(fitted, text, options)
+        assertEquals(direct.lines, reboxed.lines)
+        assertEquals(direct.textSizePx, reboxed.textSizePx, 0.001f)
+        assertEquals(direct.box, reboxed.box)
+        assertEquals(direct.anchorY!!, reboxed.anchorY!!, 0.01f)
+        assertEquals(direct.fits, reboxed.fits)
+        for (index in direct.lines.indices) {
+            val width = measurer.measureWidth(direct.lines[index], direct.textSizePx, direct.font)
+            assertEquals(direct.leftFor(width, index), reboxed.leftFor(width, index), 0.01f)
+            assertEquals(direct.baselineFor(index), reboxed.baselineFor(index), 0.01f)
+        }
+
+        val cramped = TextEditOperations.fitFrameToLayout(raw, rawLayout, pageHeight = 150)
+        val crampedReboxed = rawLayout.reboxed(cramped.uprightBox())
+        val crampedDirect = pipeline.layoutFor(cramped, text, options)
+        assertEquals(crampedDirect.fits, crampedReboxed.fits)
+        assertEquals(crampedDirect.anchorY!!, crampedReboxed.anchorY!!, 0.01f)
+        assertEquals(crampedDirect.baselineFor(0), crampedReboxed.baselineFor(0), 0.01f)
+    }
+
+    @Test
     fun `a layout planned from the page is the one frame growth measures`() {
         val page = ArgbImage.filled(720, 500, 0xFFF4F4F4.toInt())
         val manual = region(RectI(100, 100, 320, 200))

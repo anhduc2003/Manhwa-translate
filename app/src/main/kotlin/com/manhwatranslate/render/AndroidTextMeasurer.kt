@@ -18,9 +18,17 @@ class AndroidTextMeasurer(
     private val assets: AssetManager? = null,
 ) : TextMeasurer {
 
+    private class CachedPaint(val paint: Paint) {
+        var metrics: Paint.FontMetrics? = null
+        var capHeight: Float = Float.NaN
+    }
+
     private val styleEpoch = AtomicInteger(0)
-    private val threadPaints = object : ThreadLocal<Pair<Int, HashMap<Long, Paint>>>() {
-        override fun initialValue(): Pair<Int, HashMap<Long, Paint>> = styleEpoch.get() to HashMap()
+    private val threadPaints = object : ThreadLocal<Pair<Int, HashMap<Long, CachedPaint>>>() {
+        override fun initialValue(): Pair<Int, HashMap<Long, CachedPaint>> = styleEpoch.get() to HashMap()
+    }
+    private val threadBounds = object : ThreadLocal<android.graphics.Rect>() {
+        override fun initialValue(): android.graphics.Rect = android.graphics.Rect()
     }
     private val typefaces = ConcurrentHashMap<String, Typeface>()
     private val assetTypefaces = ConcurrentHashMap<String, Typeface>()
@@ -47,11 +55,11 @@ class AndroidTextMeasurer(
         styleEpoch.incrementAndGet()
     }
 
-    private fun threadPaintMap(): HashMap<Long, Paint> {
+    private fun threadPaintMap(): HashMap<Long, CachedPaint> {
         val currentEpoch = styleEpoch.get()
         val existing = threadPaints.get()
         if (existing != null && existing.first == currentEpoch) return existing.second
-        val fresh = HashMap<Long, Paint>()
+        val fresh = HashMap<Long, CachedPaint>()
         threadPaints.set(currentEpoch to fresh)
         return fresh
     }
@@ -137,32 +145,42 @@ class AndroidTextMeasurer(
         textSkewX = if (needsFakeItalic(font)) -0.2f else 0f
     }
 
-    private fun paint(sizePx: Float, font: FontSpec): Paint {
+    private fun cachedPaint(sizePx: Float, font: FontSpec): CachedPaint {
         var hash = sizePx.toBits().toLong()
         hash = hash * 31L + font.tracking.toRawBits().toLong()
         hash = hash * 31L + font.family.ordinal.toLong()
         hash = hash * 31L + font.weight.ordinal.toLong()
         hash = hash * 31L + (if (font.italic) 1L else 0L)
         hash = hash * 31L + (font.customFacePath?.hashCode()?.toLong() ?: 0L)
-        return threadPaintMap().getOrPut(hash) { newPaint(sizePx, font) }
+        return threadPaintMap().getOrPut(hash) { CachedPaint(newPaint(sizePx, font)) }
+    }
+
+    private fun paint(sizePx: Float, font: FontSpec): Paint = cachedPaint(sizePx, font).paint
+
+    private fun metrics(sizePx: Float, font: FontSpec): Paint.FontMetrics {
+        val entry = cachedPaint(sizePx, font)
+        return entry.metrics ?: entry.paint.fontMetrics.also { entry.metrics = it }
     }
 
     override fun measureWidth(text: String, sizePx: Float, font: FontSpec): Float =
         paint(sizePx, font).measureText(text)
 
     override fun lineHeight(sizePx: Float, font: FontSpec): Float {
-        val metrics = paint(sizePx, font).fontMetrics
+        val metrics = metrics(sizePx, font)
         return metrics.descent - metrics.ascent + metrics.leading
     }
 
     override fun capHeight(sizePx: Float, font: FontSpec): Float {
-        val bounds = android.graphics.Rect()
-        paint(sizePx, font).getTextBounds("H", 0, 1, bounds)
-        return bounds.height().toFloat()
+        val entry = cachedPaint(sizePx, font)
+        if (!entry.capHeight.isNaN()) return entry.capHeight
+        val bounds = threadBounds.get() ?: android.graphics.Rect()
+        bounds.setEmpty()
+        entry.paint.getTextBounds("H", 0, 1, bounds)
+        return bounds.height().toFloat().also { entry.capHeight = it }
     }
 
     override fun descent(sizePx: Float, font: FontSpec): Float =
-        paint(sizePx, font).fontMetrics.descent
+        metrics(sizePx, font).descent
 
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (text.isEmpty() || maxWidth <= 0f) return 1

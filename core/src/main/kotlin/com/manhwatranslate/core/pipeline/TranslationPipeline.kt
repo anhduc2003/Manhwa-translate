@@ -2842,6 +2842,7 @@ class TranslationPipeline(
                 shadowOffsetX = override?.shadowOffsetX,
                 shadowOffsetY = override?.shadowOffsetY,
                 shadowSpreadPx = override?.shadowSpreadPx,
+                regionId = region.id,
             )
         }
     }

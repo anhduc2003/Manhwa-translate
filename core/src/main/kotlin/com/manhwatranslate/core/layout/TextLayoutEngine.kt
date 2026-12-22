@@ -97,6 +97,30 @@ data class TextLayout(
     val requiredHeightPx: Float
         get() = maxOf(blockHeightPx, inkHeightPx)
 
+    /**
+     * The same wrapped block moved into a frame of a new height, keeping its width and lines.
+     *
+     * A hand-drawn frame is wrapped at a fixed size; dragging its height only changes the frame
+     * it is centred in, so the full line-breaking search does not need to run again.
+     */
+    fun reboxed(newBox: RectI): TextLayout {
+        if (lines.isEmpty() || newBox == box) return this
+        val fitsNow = newBox.height + 0.5f >= requiredHeightPx
+        val anchor = if (fitsNow) {
+            newBox.centerY.toFloat()
+        } else {
+            val band = (lines.size - 1) * lineHeightPx + capHeightPx
+            val minCenter = newBox.top + band / 2f + strokeReservePx
+            val maxCenter = newBox.bottom - band / 2f - descentPx - strokeReservePx
+            if (minCenter > maxCenter) {
+                (newBox.top + newBox.bottom - descentPx) / 2f
+            } else {
+                newBox.centerY.toFloat()
+            }
+        }
+        return copy(box = newBox, anchorY = anchor, fits = fitsNow)
+    }
+
     /** Shared horizontal body axis across [lineSpans] so one asymmetric row does not shift short lines off-center. */
     private val centeredAxisX: Float? = run {
         if (alignment != TextAlignment.CENTER || lineSpans.isEmpty()) return@run null

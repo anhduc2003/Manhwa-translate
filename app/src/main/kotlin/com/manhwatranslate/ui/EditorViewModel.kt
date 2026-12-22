@@ -56,7 +56,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+import kotlin.math.hypot
 
 enum class EyedropperTarget(val label: String) {
     TEXT_COLOR("Màu chữ"),
@@ -88,6 +92,16 @@ data class AiChatMessageUi(
     val pendingPlan: AiAssistantPlan? = null,
     val canUndoBatch: Boolean = false,
     val isError: Boolean = false,
+)
+
+/** A small bitmap drawn over the committed page while a frame is being dragged. */
+data class CanvasPreviewOverlay(
+    val image: ImageBitmap,
+    val left: Int,
+    val top: Int,
+    val width: Int,
+    val height: Int,
+    val nonce: Long,
 )
 
 data class EditorUiState(
@@ -181,6 +195,9 @@ class EditorViewModel(
     private val _state = MutableStateFlow(EditorUiState())
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
+    private val _previewOverlay = MutableStateFlow<CanvasPreviewOverlay?>(null)
+    val previewOverlay: StateFlow<CanvasPreviewOverlay?> = _previewOverlay.asStateFlow()
+
     private val _events = MutableSharedFlow<EditorEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<EditorEvent> = _events.asSharedFlow()
 
@@ -197,6 +214,15 @@ class EditorViewModel(
     private var aiMsgSeq = 0L
     private var aiChatJob: Job? = null
     private var renderJob: Job? = null
+    private var renderVersion = 0L
+    private var persistVersion = 0L
+    private val persistMutex = Mutex()
+    private var renderedPage: SavedPage? = null
+    private var renderedSettings: AppSettings? = null
+    private val previewBuffers = arrayOfNulls<Bitmap>(2)
+    private var previewBufferIndex = 0
+    private var previewNonce = 0L
+    private var displayVersion = 0L
 
     init {
         load()
@@ -231,6 +257,21 @@ class EditorViewModel(
     }
 
     private fun load() {
+        renderJob?.cancel()
+        renderVersion++
+        displayVersion++
+        clearPreviewOverlay()
+        previewBuffers[0] = null
+        previewBuffers[1] = null
+        previewBufferIndex = 0
+        renderedPage = null
+        renderedSettings = null
+        lastRender = null
+        composed = null
+        displayBitmap = null
+        cleaned = null
+        source = null
+        initialCleanedBackup = null
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true)
             settings = container.settingsRepository.current()
@@ -265,19 +306,26 @@ class EditorViewModel(
                 // fallback on a mid-range heap.
                 initialCleanedBackup = if (sourceUsable) null else cleanedImage.copy()
                 history.clear()
-                val initial = withContext(Dispatchers.Default) { composeResult(page, cleanedImage) }
-                lastRender = initial
+                val loadSettings = settings
                 // Frames saved by an older build may be shorter than the block now needs; grow
                 // them before the first paint so the page never opens with text outside its frame.
-                val displayPage = fitManualFrameRegions(page, previous = null)
-                val result = if (displayPage != page) {
-                    withContext(Dispatchers.Default) { composeResult(displayPage, cleanedImage) }
-                } else {
-                    initial
-                }
+                // The page metrics are computed from the regions directly, so the page is composed
+                // once instead of once before and once after fitting the frames.
+                val loadLettering = pageLetteringPxOf(page.regions)
+                val loadStroke = pageStrokeRatioOf(page.regions)
+                val displayPage = fitManualFrameRegions(
+                    page = page,
+                    previous = null,
+                    plannedItems = null,
+                    pageLetteringPx = loadLettering,
+                    pageStrokeRatio = loadStroke,
+                )
+                val result = withContext(Dispatchers.Default) { composeResult(displayPage, cleanedImage, loadSettings) }
                 composed = result.image
                 lastRender = result
-                lastPreviewBox = null
+                renderedPage = displayPage
+                renderedSettings = loadSettings
+                clearPreviewOverlay()
                 val display = withContext(Dispatchers.Default) { result.image.toDisplayBitmap() }
                 displayBitmap = display
                 _state.value = _state.value.copy(
@@ -320,19 +368,20 @@ class EditorViewModel(
     /** The bitmap behind the page on screen, so a single block can be redrawn onto it. */
     private var displayBitmap: android.graphics.Bitmap? = null
 
-    /** The last preview block drawn straight onto [displayBitmap], so the next one clears it. */
-    private var lastPreviewBox: RectI? = null
-
     /** The last full render, whose page-level lettering size and weight a single block reuses. */
     private var lastRender: TranslationPipeline.PageRender? = null
 
-    private fun composeResult(page: SavedPage, cleanedImage: ArgbImage): TranslationPipeline.PageRender =
+    private fun composeResult(
+        page: SavedPage,
+        cleanedImage: ArgbImage,
+        renderSettings: AppSettings = settings,
+    ): TranslationPipeline.PageRender =
         container.engine.render(
             cleaned = cleanedImage,
             regions = page.regions,
             translations = page.translations,
-            settings = settings,
-            options = settings.toPipelineOptions().copy(forceRegionBoxContainer = true),
+            settings = renderSettings,
+            options = renderSettings.toPipelineOptions().copy(forceRegionBoxContainer = true),
         )
 
     private suspend fun ArgbImage.toImageBitmap(): ImageBitmap = withContext(Dispatchers.Default) {
@@ -602,6 +651,8 @@ class EditorViewModel(
             _state.value = current.copy(message = sourceMissingMessage("xem lại bản gốc"))
             return
         }
+        clearPreviewOverlay()
+        val version = ++displayVersion
         _state.value = current.copy(
             showOriginal = next,
             peekCleanedOnly = if (next) false else current.peekCleanedOnly,
@@ -609,12 +660,14 @@ class EditorViewModel(
         )
         viewModelScope.launch {
             if (next) {
+                val image = sourceImage(page)?.toImageBitmap()
+                if (version != displayVersion) return@launch
                 displayBitmap = null
-                lastPreviewBox = null
-                _state.value = _state.value.copy(image = sourceImage(page)?.toImageBitmap())
+                _state.value = _state.value.copy(image = image)
             } else {
-                val display = composed?.toDisplayBitmap().also { displayBitmap = it }
-                lastPreviewBox = null
+                val display = composed?.toDisplayBitmap()
+                if (version != displayVersion) return@launch
+                displayBitmap = display
                 _state.value = _state.value.copy(image = display?.asImageBitmap())
             }
         }
@@ -623,6 +676,8 @@ class EditorViewModel(
     private fun togglePeekCleanedOnly() {
         val current = _state.value
         val next = !current.peekCleanedOnly
+        clearPreviewOverlay()
+        val version = ++displayVersion
         _state.value = current.copy(
             peekCleanedOnly = next,
             showOriginal = false,
@@ -630,12 +685,14 @@ class EditorViewModel(
         )
         viewModelScope.launch {
             if (next) {
+                val image = cleaned?.toImageBitmap()
+                if (version != displayVersion) return@launch
                 displayBitmap = null
-                lastPreviewBox = null
-                _state.value = _state.value.copy(image = cleaned?.toImageBitmap())
+                _state.value = _state.value.copy(image = image)
             } else {
-                val display = composed?.toDisplayBitmap().also { displayBitmap = it }
-                lastPreviewBox = null
+                val display = composed?.toDisplayBitmap()
+                if (version != displayVersion) return@launch
+                displayBitmap = display
                 _state.value = _state.value.copy(image = display?.asImageBitmap())
             }
         }
@@ -724,7 +781,7 @@ class EditorViewModel(
                 ),
             )
             _state.value = _state.value.copy(message = "Đã khôi phục vùng #${region.id + 1} về bản gốc ban đầu")
-            renderAndPersist(nextPage, label = "Đang vẽ lại")
+            renderAndPersist(nextPage, label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -1048,9 +1105,14 @@ class EditorViewModel(
         val region = _state.value.selectedRegion ?: return
         if (region.styleOverride?.locked == true) return
         val (resized, item) = resizeAndFit(page, region, newBox)
-        drawResizedBlock(page, region, resized, item)
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đang đổi cỡ khung")
+        commitPageChange(
+            page,
+            page.copy(regions = updatedRegions, edited = true),
+            label = "Đang đổi cỡ khung",
+            skipNormalize = true,
+            precomputedItems = mapOf(resized.id to item),
+        )
     }
 
     /**
@@ -1060,12 +1122,23 @@ class EditorViewModel(
      * height the text needs, so the outline on screen matches the text inside it.
      */
     fun previewResizeSelected(newBox: RectI): RectI? {
-        val page = _state.value.page ?: return null
-        val region = _state.value.selectedRegion ?: return null
+        val current = _state.value
+        val page = current.page ?: return null
+        val region = current.selectedRegion ?: return null
         if (region.styleOverride?.locked == true) return null
+        if (current.showOriginal || current.peekCleanedOnly) return null
         val (resized, item) = resizeAndFit(page, region, newBox)
-        drawResizedBlock(page, region, resized, item)
+        renderPreviewOverlay(region, resized, item)
         return resized.box
+    }
+
+    /** Drops the live preview without touching the committed page. */
+    fun cancelPreview() {
+        clearPreviewOverlay()
+    }
+
+    private fun clearPreviewOverlay() {
+        if (_previewOverlay.value != null) _previewOverlay.value = null
     }
 
     /**
@@ -1095,8 +1168,22 @@ class EditorViewModel(
         val raw = TextEditOperations.resizeRegion(locked, newBox, page.width, page.height)
         val rawItem = planBlock(page, raw)
         val fitted = fitFrameToText(page, locked, raw, rawItem)
-        val item = if (fitted != raw) planBlock(page, fitted) else rawItem
+        val item = if (fitted != raw && rawItem != null) refitItem(rawItem, fitted) else rawItem
         return fitted to item
+    }
+
+    /**
+     * Moves an already wrapped block into the frame it was fitted to.
+     *
+     * A hand-drawn frame wraps at a fixed size, so growing its height only changes where the block
+     * is centred; re-running the whole layout for every pointer move was wasted work.
+     */
+    private fun refitItem(item: RenderItem, region: TextRegion): RenderItem {
+        val layout = item.layout
+        if (layout.lines.isEmpty()) return item
+        val box = region.uprightBox()
+        if (layout.box == box) return item
+        return item.copy(layout = layout.reboxed(box))
     }
 
     private fun planBlock(
@@ -1121,41 +1208,94 @@ class EditorViewModel(
     }
 
     /**
-     * Draws the block the reader just resized straight onto the page on screen.
-     *
-     * Composing a whole page takes long enough to be felt as a delay between letting go of the
-     * frame and the text re-wrapping. One block is a few milliseconds, so it is drawn here and the
-     * full render that follows replaces the page with the same result.
+     * Outer reach of a block beyond its frame: the outline, shadow and backdrop plate scale with
+     * the lettering, not with the frame height. Using the frame height made a tall frame drag a
+     * huge rectangle around it for no reason.
      */
-    private fun drawResizedBlock(
-        page: SavedPage,
-        before: TextRegion,
-        after: TextRegion,
-        item: RenderItem?,
-    ) {
-        val bitmap = displayBitmap ?: return
+    private fun renderMarginFor(region: TextRegion, item: RenderItem?): Int {
+        val layout = item?.layout
+        val textSize = layout?.textSizePx?.takeIf { it > 0f }
+            ?: region.originalTextSizePx.takeIf { it > 0f }
+            ?: 24f
+        val platePad = item?.platePaddingPx?.takeIf { it > 0f } ?: ((layout?.padding ?: 0f) * 0.5f)
+        val base = maxOf(24, ceil(textSize * 1.5f + 8f + platePad).toInt())
+        val rotated = region.rotationDegrees != 0f ||
+            (item?.rotationDegrees ?: 0f) != 0f ||
+            item?.lineRotationsDegrees?.any { it != 0f } == true
+        if (!rotated) return base
+        val box = layout?.box ?: region.box.union(region.uprightBox())
+        val reach = ceil(hypot(box.width.toDouble(), box.height.toDouble()) / 2.0).toInt()
+        return maxOf(base, reach)
+    }
+
+    /**
+     * Draws the block the reader is dragging into a small overlay bitmap.
+     *
+     * The committed page bitmap is left untouched while the finger moves, so Compose keeps its
+     * texture and only the small dirty rectangle is uploaded per preview. The overlay is cleared
+     * on release or cancellation, which also removes any ghost of an interrupted gesture.
+     */
+    private fun renderPreviewOverlay(before: TextRegion, after: TextRegion, item: RenderItem?) {
+        val current = _state.value
+        if (current.showOriginal || current.peekCleanedOnly) return
         val cleanedImage = cleaned ?: return
-        if (bitmap.isRecycled || bitmap.width != cleanedImage.width || bitmap.height != cleanedImage.height) return
-        // The old block's ink has to come off the page before the new one goes on: the frame the
-        // reader dragged can be smaller than the block that was drawn in it, and a previous
-        // preview may have been taller than either box. Clearing their union keeps no ghost text.
+        val pageW = cleanedImage.width
+        val pageH = cleanedImage.height
+        val oldItem = lastRender?.items?.firstOrNull { it.regionId == before.id }
         var area = before.box.union(after.box)
-        lastPreviewBox?.let { area = area.union(it) }
-        val margin = maxOf(48, maxOf(before.box.height, after.box.height) / 2)
-        val clear = area.expanded(margin).clamped(cleanedImage.width, cleanedImage.height) ?: return
-        val row = IntArray(clear.width)
-        for (y in clear.top until clear.bottom) {
-            System.arraycopy(cleanedImage.pixels, y * cleanedImage.width + clear.left, row, 0, clear.width)
-            bitmap.setPixels(row, 0, clear.width, clear.left, y, clear.width, 1)
-        }
-        if (item != null) {
-            container.engine.drawOnto(bitmap, cleanedImage, item)
-        }
-        lastPreviewBox = after.box
-        _state.value = _state.value.copy(
-            image = bitmap.asImageBitmap(),
-            imageVersion = _state.value.imageVersion + 1,
+        oldItem?.layout?.box?.let { area = area.union(it) }
+        item?.layout?.box?.let { area = area.union(it) }
+        val margin = maxOf(renderMarginFor(before, oldItem), renderMarginFor(after, item))
+        val clear = area.expanded(margin).clamped(pageW, pageH) ?: return
+        val buffer = previewBufferFor(clear.width, clear.height, pageW, pageH)
+        buffer.setPixels(
+            cleanedImage.pixels,
+            clear.top * pageW + clear.left,
+            pageW,
+            0,
+            0,
+            clear.width,
+            clear.height,
         )
+        if (item != null) {
+            container.engine.drawOnto(
+                bitmap = buffer,
+                page = cleanedImage,
+                item = item,
+                originX = clear.left,
+                originY = clear.top,
+                clipLeft = 0,
+                clipTop = 0,
+                clipWidth = clear.width,
+                clipHeight = clear.height,
+            )
+        }
+        _previewOverlay.value = CanvasPreviewOverlay(
+            image = buffer.asImageBitmap(),
+            left = clear.left,
+            top = clear.top,
+            width = clear.width,
+            height = clear.height,
+            nonce = ++previewNonce,
+        )
+    }
+
+    private fun previewBufferFor(width: Int, height: Int, pageWidth: Int, pageHeight: Int): Bitmap {
+        val slot = previewBufferIndex
+        previewBufferIndex = 1 - slot
+        val existing = previewBuffers[slot]
+        if (existing != null && !existing.isRecycled && existing.width >= width && existing.height >= height) {
+            return existing
+        }
+        val allocW = maxOf(width, existing?.width ?: 0, (width * 1.25f).toInt()).coerceAtMost(pageWidth)
+        val allocH = maxOf(height, existing?.height ?: 0, (height * 1.25f).toInt()).coerceAtMost(pageHeight)
+        val next = Bitmap.createBitmap(
+            allocW.coerceAtLeast(width),
+            allocH.coerceAtLeast(height),
+            Bitmap.Config.ARGB_8888,
+        )
+        previewBuffers[slot] = next
+        return next
     }
 
     /**
@@ -1182,7 +1322,13 @@ class EditorViewModel(
      * Fits hand-drawn frames whose text or style changed, so no edit can leave a block outside
      * the frame it belongs to. Frames that did not change are left untouched.
      */
-    private fun fitManualFrameRegions(page: SavedPage, previous: SavedPage?): SavedPage {
+    private fun fitManualFrameRegions(
+        page: SavedPage,
+        previous: SavedPage?,
+        plannedItems: MutableMap<Int, RenderItem?>? = null,
+        pageLetteringPx: Float? = lastRender?.pageLetteringPx,
+        pageStrokeRatio: Float? = lastRender?.pageStrokeRatio,
+    ): SavedPage {
         val prevRegions = previous?.regions?.associateBy { it.id }
         val prevTranslations = previous?.translations?.associateBy { it.regionId } ?: emptyMap()
         val translations = page.translations.associateBy { it.regionId }
@@ -1195,10 +1341,14 @@ class EditorViewModel(
             ) {
                 return@map region
             }
-            val item = planBlock(page, region) ?: return@map region
-            if (item.layout.lines.isEmpty()) return@map region
+            val item = planBlock(page, region, pageLetteringPx, pageStrokeRatio)
+            if (item == null || item.layout.lines.isEmpty()) {
+                plannedItems?.put(region.id, null)
+                return@map region
+            }
             val fitted = TextEditOperations.fitFrameToLayout(region, item.layout, page.height, growUp = false)
             if (fitted != region) changed = true
+            plannedItems?.put(region.id, if (fitted != region) refitItem(item, fitted) else item)
             fitted
         }
         return if (changed) page.copy(regions = fittedRegions) else page
@@ -1214,9 +1364,14 @@ class EditorViewModel(
         val b = region.box
         val target = RectI(b.left - deltaPx, b.top - deltaPx, b.right + deltaPx, b.bottom + deltaPx)
         val (updated, item) = resizeAndFit(page, region, target)
-        drawResizedBlock(page, region, updated, item)
         val updatedRegions = page.regions.map { if (it.id == region.id) updated else it }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
+        commitPageChange(
+            page,
+            page.copy(regions = updatedRegions, edited = true),
+            label = "Đổi cỡ khung",
+            skipNormalize = true,
+            precomputedItems = mapOf(updated.id to item),
+        )
     }
 
     fun resizeSelectedRegionByDelta(dWidthPx: Int, dHeightPx: Int) {
@@ -1236,9 +1391,14 @@ class EditorViewModel(
             bottom = b.bottom + (dHeightPx - dhHalf),
         )
         val (resized, item) = resizeAndFit(page, region, target)
-        drawResizedBlock(page, region, resized, item)
         val updatedRegions = page.regions.map { if (it.id == region.id) resized else it }
-        commitPageChange(page, page.copy(regions = updatedRegions, edited = true), label = "Đổi cỡ khung")
+        commitPageChange(
+            page,
+            page.copy(regions = updatedRegions, edited = true),
+            label = "Đổi cỡ khung",
+            skipNormalize = true,
+            precomputedItems = mapOf(resized.id to item),
+        )
     }
 
     fun addManualTextBox(rect: RectI) {
@@ -2150,7 +2310,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, "Thùng sơn"))
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2206,7 +2366,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, tool.shortLabel))
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2230,7 +2390,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, s.activeTool.shortLabel))
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2282,7 +2442,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, tool.shortLabel))
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2301,7 +2461,7 @@ class EditorViewModel(
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, tool.shortLabel))
             _state.value = _state.value.copy(message = "Đã áp dụng ${tool.shortLabel} ($scopeLabel)")
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2319,7 +2479,7 @@ class EditorViewModel(
                 return@launch
             }
             history.record(EditorStep(page.regions, page.translations, page.regions, page.translations, patch, "Nền gốc"))
-            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại")
+            renderAndPersist(page.copy(edited = true), label = "Đang vẽ lại", dirtyRect = patch.rect)
         }
     }
 
@@ -2328,27 +2488,37 @@ class EditorViewModel(
     fun undo() {
         val page = _state.value.page ?: return
         val cleanedImage = cleaned ?: return
-        val restored = history.undo(cleanedImage) ?: return
-        val updatedPage = page.copy(regions = restored.first, translations = restored.second, edited = true)
-        val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.first.any { it.id == id } }
+        val restored = history.undoStep(cleanedImage) ?: return
+        val updatedPage = page.copy(regions = restored.regions, translations = restored.translations, edited = true)
+        val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.regions.any { it.id == id } }
         _state.value = _state.value.copy(
             selectedRegionId = selectedId,
-            editingText = selectedId?.let { id -> restored.second.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
+            editingText = selectedId?.let { id -> restored.translations.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
         )
-        renderAndPersist(updatedPage, label = "Đang hoàn tác")
+        renderAndPersist(
+            updatedPage,
+            label = "Đang hoàn tác",
+            writeCleaned = restored.imagePatch != null,
+            dirtyRect = restored.imagePatch?.rect,
+        )
     }
 
     fun redo() {
         val page = _state.value.page ?: return
         val cleanedImage = cleaned ?: return
-        val restored = history.redo(cleanedImage) ?: return
-        val updatedPage = page.copy(regions = restored.first, translations = restored.second, edited = true)
-        val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.first.any { it.id == id } }
+        val restored = history.redoStep(cleanedImage) ?: return
+        val updatedPage = page.copy(regions = restored.regions, translations = restored.translations, edited = true)
+        val selectedId = _state.value.selectedRegionId?.takeIf { id -> restored.regions.any { it.id == id } }
         _state.value = _state.value.copy(
             selectedRegionId = selectedId,
-            editingText = selectedId?.let { id -> restored.second.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
+            editingText = selectedId?.let { id -> restored.translations.firstOrNull { it.regionId == id }?.translatedText }.orEmpty(),
         )
-        renderAndPersist(updatedPage, label = "Đang làm lại")
+        renderAndPersist(
+            updatedPage,
+            label = "Đang làm lại",
+            writeCleaned = restored.imagePatch != null,
+            dirtyRect = restored.imagePatch?.rect,
+        )
     }
 
     private fun reOcrSelectedRegion() {
@@ -2452,6 +2622,7 @@ class EditorViewModel(
             renderAndPersist(
                 page.copy(regions = updatedRegions, translations = updatedTranslations, edited = true),
                 label = "Đang vẽ lại",
+                dirtyRect = patchRect,
             )
         }
     }
@@ -2508,8 +2679,15 @@ class EditorViewModel(
         }
     }
 
-    private fun commitPageChange(before: SavedPage, after: SavedPage, label: String) {
-        val normalized = fitManualFrameRegions(after, before)
+    private fun commitPageChange(
+        before: SavedPage,
+        after: SavedPage,
+        label: String,
+        skipNormalize: Boolean = false,
+        precomputedItems: Map<Int, RenderItem?> = emptyMap(),
+    ) {
+        val planned = HashMap<Int, RenderItem?>(precomputedItems)
+        val normalized = if (skipNormalize) after else fitManualFrameRegions(after, before, planned)
         history.record(
             EditorStep(
                 regionsBefore = before.regions,
@@ -2521,7 +2699,14 @@ class EditorViewModel(
         )
         // Geometry and text changes never touch the cleaned artwork, so the page can move
         // without re-encoding a full-page PNG or flashing a blocking busy chip.
-        renderAndPersist(normalized, label = label, showBusy = false, writeCleaned = false)
+        renderAndPersist(
+            normalized,
+            label = label,
+            showBusy = false,
+            writeCleaned = false,
+            skipNormalize = true,
+            precomputedItems = planned,
+        )
     }
 
     private fun isSelectedLocked(page: SavedPage, regionId: Int): Boolean {
@@ -2545,15 +2730,291 @@ class EditorViewModel(
         return shared.toFloat() / region.area.coerceAtLeast(1L).toFloat()
     }
 
+    private fun pageLetteringPxOf(regions: List<TextRegion>): Float? {
+        val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
+        return sizes.getOrNull(sizes.size / 2)
+    }
+
+    private fun pageStrokeRatioOf(regions: List<TextRegion>): Float? {
+        val ratios = regions.map { it.strokeRatio }.filter { it > 0f }.sorted()
+        return ratios.getOrNull(ratios.size / 2)
+    }
+
+    /**
+     * Repaints only the rectangles affected by an edit onto the existing composed page.
+     *
+     * A full page is 11 MP on a tall webtoon strip. Restoring the changed rectangle from the
+     * cleaned plate, redrawing the blocks that touch it in z-order, and copying the small result
+     * into both the composed pixels and the display bitmap keeps an edit local instead of paying
+     * for a full-page compose and a new full-page bitmap. Returns false when anything makes that
+     * unsafe, in which case the caller falls back to the full render.
+     */
+    private fun tryFastPatch(
+        previous: SavedPage,
+        next: SavedPage,
+        cleanedImage: ArgbImage,
+        writeCleaned: Boolean,
+        dirtyRect: RectI?,
+        newLettering: Float?,
+        newStroke: Float?,
+        revisionToSave: Int,
+        precomputedItems: Map<Int, RenderItem?> = emptyMap(),
+    ): Boolean {
+        val render = lastRender ?: return false
+        val composedImage = composed ?: return false
+        if (renderedPage != previous) return false
+        val renderSettings = renderedSettings
+        if (renderSettings !== settings && renderSettings != settings) return false
+        if (composedImage.width != cleanedImage.width || composedImage.height != cleanedImage.height) return false
+        if (render.pageLetteringPx != newLettering || render.pageStrokeRatio != newStroke) return false
+        if (render.items.any { it.regionId == null }) return false
+        val current = _state.value
+        if (current.showOriginal || current.peekCleanedOnly) return false
+        val display = displayBitmap
+        if (display == null || display.isRecycled || display.width != cleanedImage.width || display.height != cleanedImage.height) {
+            return false
+        }
+        if (writeCleaned && dirtyRect == null) return false
+        val pageW = cleanedImage.width
+        val pageH = cleanedImage.height
+        val cleanedDirty = if (writeCleaned) dirtyRect?.clamped(pageW, pageH) else null
+        if (writeCleaned && cleanedDirty == null) return false
+
+        val oldRegions = previous.regions.associateBy { it.id }
+        val newRegions = next.regions.associateBy { it.id }
+        val oldTranslations = previous.translations.associateBy { it.regionId }
+        val newTranslations = next.translations.associateBy { it.regionId }
+        val changedIds = HashSet<Int>()
+        val allIds = oldRegions.keys + newRegions.keys
+        for (id in allIds) {
+            if (oldRegions[id] != newRegions[id] || oldTranslations[id] != newTranslations[id]) {
+                changedIds += id
+            }
+        }
+
+        val oldItems = HashMap<Int, RenderItem>()
+        for (item in render.items) {
+            val id = item.regionId ?: return false
+            oldItems[id] = item
+        }
+        val newChangedItems = HashMap<Int, RenderItem?>()
+        for (id in changedIds) {
+            if (precomputedItems.containsKey(id)) {
+                newChangedItems[id] = precomputedItems[id]
+            } else {
+                val region = newRegions[id]
+                newChangedItems[id] = if (region == null) null else planBlock(next, region, newLettering, newStroke)
+            }
+        }
+
+        fun expandedBounds(region: TextRegion, item: RenderItem?): RectI {
+            var box = region.box.union(region.uprightBox())
+            item?.layout?.box?.let { box = box.union(it) }
+            return box.expanded(renderMarginFor(region, item))
+        }
+
+        var patchArea: RectI? = cleanedDirty
+        fun includeExpanded(expanded: RectI) {
+            patchArea = patchArea?.union(expanded) ?: expanded
+        }
+        for (id in changedIds) {
+            oldRegions[id]?.let { includeExpanded(expandedBounds(it, oldItems[id])) }
+            newRegions[id]?.let { includeExpanded(expandedBounds(it, newChangedItems[id])) }
+        }
+        val candidates = ArrayList<Pair<TextRegion, RenderItem?>>(previous.regions.size + next.regions.size)
+        for (region in previous.regions) candidates += region to oldItems[region.id]
+        for (region in next.regions) {
+            val item = if (region.id in changedIds) newChangedItems[region.id] else oldItems[region.id]
+            candidates += region to item
+        }
+        var guard = 0
+        while (patchArea != null && guard++ < 12) {
+            val area = patchArea ?: break
+            var grew = false
+            for ((region, item) in candidates) {
+                val expanded = expandedBounds(region, item)
+                if (expanded.intersects(area) && !area.contains(expanded)) {
+                    val before = patchArea
+                    includeExpanded(expanded)
+                    if (patchArea != before) grew = true
+                }
+            }
+            if (!grew) break
+        }
+        val patchRect = patchArea?.clamped(pageW, pageH)
+        if (patchArea != null && patchRect == null) return false
+        if (patchRect != null && patchRect.area > 3_000_000L) return false
+
+        val itemsById = HashMap<Int, RenderItem>(oldItems)
+        val faces = render.faces.toMutableMap()
+        val fontSizes = render.fontSizes.toMutableMap()
+        val nextIds = newRegions.keys
+        itemsById.keys.retainAll(nextIds)
+        faces.keys.retainAll(nextIds)
+        fontSizes.keys.retainAll(nextIds)
+
+        val orderedRegions = next.regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
+        val redrawItems = ArrayList<RenderItem>()
+        for (region in orderedRegions) {
+            val id = region.id
+            val inChanged = id in changedIds
+            val intersects = patchRect != null && run {
+                val oldExpanded = oldRegions[id]?.let { expandedBounds(it, oldItems[id]) }
+                val newItem = if (inChanged) newChangedItems[id] else oldItems[id]
+                oldExpanded?.intersects(patchRect) == true || expandedBounds(region, newItem).intersects(patchRect)
+            }
+            if (!inChanged && !intersects) continue
+            if (!inChanged) {
+                val existing = itemsById[id] ?: continue
+                redrawItems += existing
+                continue
+            }
+            val item = newChangedItems[id]
+            if (item == null) {
+                itemsById.remove(id)
+                faces.remove(id)
+                fontSizes.remove(id)
+            } else {
+                itemsById[id] = item
+                faces[id] = item.layout.facePath
+                fontSizes[id] = item.layout.textSizePx
+                redrawItems += item
+            }
+        }
+
+        if (patchRect != null) {
+            val width = patchRect.width
+            val height = patchRect.height
+            val offset = patchRect.top * pageW + patchRect.left
+            display.setPixels(
+                cleanedImage.pixels,
+                offset,
+                pageW,
+                patchRect.left,
+                patchRect.top,
+                width,
+                height,
+            )
+            if (redrawItems.isNotEmpty()) {
+                container.engine.drawItemsOnto(
+                    bitmap = display,
+                    page = cleanedImage,
+                    items = redrawItems,
+                    originX = 0,
+                    originY = 0,
+                    clipLeft = patchRect.left,
+                    clipTop = patchRect.top,
+                    clipWidth = width,
+                    clipHeight = height,
+                )
+            }
+            display.getPixels(
+                composedImage.pixels,
+                offset,
+                pageW,
+                patchRect.left,
+                patchRect.top,
+                width,
+                height,
+            )
+        }
+
+        val updatedItems = orderedRegions.mapNotNull { itemsById[it.id] }
+        lastRender = render.copy(
+            image = composedImage,
+            faces = faces,
+            fontSizes = fontSizes,
+            items = updatedItems,
+            pageLetteringPx = newLettering,
+            pageStrokeRatio = newStroke,
+        )
+        renderedPage = next
+        renderedSettings = settings
+        clearPreviewOverlay()
+        val latest = _state.value
+        val pixelsChanged = patchRect != null
+        _state.value = latest.copy(
+            page = next,
+            busy = false,
+            faceLabel = ManhwaFonts.faceTally(faces.values).ifBlank { faceLabelFor(settings) },
+            renderedFontSizes = fontSizes,
+            image = if (pixelsChanged) display.asImageBitmap() else latest.image,
+            imageVersion = if (pixelsChanged) latest.imageVersion + 1 else latest.imageVersion,
+            canUndo = history.canUndo,
+            canRedo = history.canRedo,
+        )
+        launchPersist(next, cleanedImage, composedImage, revisionToSave)
+        return true
+    }
+
+    private fun launchPersist(
+        page: SavedPage,
+        cleanedImage: ArgbImage,
+        preview: ArgbImage,
+        revisionToSave: Int,
+    ) {
+        val version = ++persistVersion
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                persistMutex.withLock {
+                    if (version != persistVersion) return@withLock
+                    val needsCleaned = revisionToSave > savedCleanedRevision
+                    container.projectStore.updatePage(
+                        page = page,
+                        cleaned = cleanedImage,
+                        preview = preview,
+                        writeCleaned = needsCleaned,
+                    )
+                    if (needsCleaned) savedCleanedRevision = maxOf(savedCleanedRevision, revisionToSave)
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (version == persistVersion) {
+                    _state.value = _state.value.copy(
+                        message = "Không lưu được dự án: ${error.message}",
+                    )
+                }
+            }
+        }
+    }
+
     private fun renderAndPersist(
         page: SavedPage,
         label: String,
         showBusy: Boolean = true,
         writeCleaned: Boolean = true,
+        dirtyRect: RectI? = null,
+        skipNormalize: Boolean = false,
+        precomputedItems: Map<Int, RenderItem?> = emptyMap(),
     ) {
         val cleanedImage = cleaned ?: return
-        val normalizedPage = fitManualFrameRegions(page, _state.value.page)
+        val previousPage = _state.value.page
+        val planned = HashMap<Int, RenderItem?>(precomputedItems)
+        val normalizedPage = if (skipNormalize) page else fitManualFrameRegions(page, previousPage, planned)
         if (writeCleaned) cleanedRevision++
+        val revisionToSave = cleanedRevision
+        val version = ++renderVersion
+        displayVersion++
+        renderJob?.cancel()
+        clearPreviewOverlay()
+        val newLettering = pageLetteringPxOf(normalizedPage.regions)
+        val newStroke = pageStrokeRatioOf(normalizedPage.regions)
+        if (previousPage != null &&
+            tryFastPatch(
+                previous = previousPage,
+                next = normalizedPage,
+                cleanedImage = cleanedImage,
+                writeCleaned = writeCleaned,
+                dirtyRect = dirtyRect,
+                newLettering = newLettering,
+                newStroke = newStroke,
+                revisionToSave = revisionToSave,
+                precomputedItems = planned,
+            )
+        ) {
+            return
+        }
         _state.value = _state.value.copy(
             page = normalizedPage,
             canUndo = history.canUndo,
@@ -2561,13 +3022,17 @@ class EditorViewModel(
             busy = _state.value.busy || showBusy,
             busyLabel = if (showBusy) label else _state.value.busyLabel,
         )
-        renderJob?.cancel()
+        val renderSettings = settings
         renderJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) { composeResult(normalizedPage, cleanedImage) }
+            val result = withContext(Dispatchers.Default) { composeResult(normalizedPage, cleanedImage, renderSettings) }
+            if (version != renderVersion) return@launch
             val composedImage = result.image
             composed = composedImage
             lastRender = result
-            lastPreviewBox = null
+            renderedPage = normalizedPage
+            renderedSettings = renderSettings
+            displayVersion++
+            clearPreviewOverlay()
             val display = when {
                 _state.value.showOriginal -> {
                     displayBitmap = null
@@ -2582,32 +3047,14 @@ class EditorViewModel(
             _state.value = _state.value.copy(
                 busy = false,
                 page = normalizedPage,
-                faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(settings) },
+                faceLabel = ManhwaFonts.faceTally(result.faces.values).ifBlank { faceLabelFor(renderSettings) },
                 renderedFontSizes = result.fontSizes,
                 image = display,
                 imageVersion = _state.value.imageVersion + 1,
                 canUndo = history.canUndo,
                 canRedo = history.canRedo,
             )
-            val revisionToSave = cleanedRevision
-            val needsCleaned = revisionToSave > savedCleanedRevision
-            try {
-                withContext(Dispatchers.IO) {
-                    container.projectStore.updatePage(
-                        page = normalizedPage,
-                        cleaned = cleanedImage,
-                        preview = composedImage,
-                        writeCleaned = needsCleaned,
-                    )
-                }
-                if (needsCleaned) savedCleanedRevision = revisionToSave
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                _state.value = _state.value.copy(
-                    message = "Không lưu được dự án: ${error.message}",
-                )
-            }
+            launchPersist(normalizedPage, cleanedImage, composedImage, revisionToSave)
         }
     }
 
@@ -3154,8 +3601,13 @@ class EditorViewModel(
             }
         }
 
-        if (workingChanged) {
-            renderAndPersist(workingPage, label = "AI đang vẽ lại")
+        if (workingChanged || result.imagePatch != null) {
+            renderAndPersist(
+                workingPage,
+                label = "AI đang vẽ lại",
+                writeCleaned = result.imagePatch != null,
+                dirtyRect = result.imagePatch?.rect,
+            )
         }
 
         result.zoomActions.forEach { action ->
