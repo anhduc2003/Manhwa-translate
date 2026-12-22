@@ -133,16 +133,23 @@ private fun AppRoot(
     BackHandler(enabled = showSplash) { }
 
     val updateState by container.updateRepository.state.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val resumedBefore = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     LaunchedEffect(Unit) {
         // Let the splash settle before asking GitHub, so the first frame is never waiting on a
         // network round trip.
         delay(900)
-        container.updateRepository.checkOnStart()
+        container.updateRepository.checkOnForeground()
     }
-    val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) container.updateRepository.onResume()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                container.updateRepository.onResume()
+                // Coming back from the background is another time the reader enters the app: a
+                // release published while it was away is offered without a manual check. The
+                // first resume is the launch, which the delayed check above already covers.
+                if (resumedBefore.getAndSet(true)) container.updateRepository.checkOnForeground()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
