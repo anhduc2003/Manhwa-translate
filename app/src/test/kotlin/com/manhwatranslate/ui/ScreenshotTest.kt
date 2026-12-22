@@ -65,6 +65,37 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun settingsFull() {
+        // A tall window so the whole settings list is captured in one frame: the order of the
+        // sections and the comic-mode card are what this one is for.
+        screenshot("settings-full") {
+            SettingsContent(
+                settings = com.manhwatranslate.data.AppSettings(),
+                configuredKeys = emptySet(),
+                snackbar = SnackbarHostState(),
+                apiKeyFor = { "" },
+                onUpdate = {},
+                onSaveKey = { _, _ -> },
+                onTestKey = { _, _ -> },
+                onTestOcr = {},
+                onTestFree = {},
+                onPickFont = {},
+                installedOnnxPacks = emptySet(),
+                downloadingOnnxPackId = null,
+                onnxDownloadStage = "",
+                onnxDownloadProgress = com.manhwatranslate.translate.DownloadProgress(),
+                hardwareStatus = "",
+                onDownloadOnnxPack = {},
+                onPickOnnxFile = {},
+                onClearCustomOnnx = {},
+                onClearFont = {},
+                onBack = {},
+            )
+        }
+    }
+
+    @Test
     fun typographySheet() {
         // The auto mode's sample card is what the reader checks before trusting "Theo tranh": it
         // has to show the three weights auto picks between, not one family's name.
