@@ -26,14 +26,50 @@ class UpdateDownloader(
     private val client: OkHttpClient = defaultClient(),
 ) {
 
-    fun targetFile(info: UpdateInfo): File =
-        File(File(context.cacheDir, "updates").apply { mkdirs() }, info.apkName)
+    /**
+     * Where [info]'s APK is downloaded. The directory carries the release version: a partial file
+     * left by an interrupted download of an older release must never be resumed as a prefix of a
+     * newer one, and a complete old file must never be offered as the new release's download.
+     */
+    fun targetFile(info: UpdateInfo): File {
+        val version = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(File(context.cacheDir, "updates/$version").apply { mkdirs() }, info.apkName)
+    }
+
+    /**
+     * The cached APK for [info] when it is complete. A file that exists but is shorter than the
+     * release's asset is a partial download; handing it to the installer is what made the phone
+     * answer "Đã xảy ra sự cố khi phân tích cú pháp gói".
+     */
+    fun cachedApk(info: UpdateInfo): File? {
+        val file = targetFile(info)
+        if (!file.exists()) return null
+        if (info.apkSize > 0 && file.length() != info.apkSize) return null
+        return file
+    }
+
+    /**
+     * The cached APK once its bytes match the release's published checksum, when the checksum can
+     * be read. A file that fails the check is deleted so the next attempt downloads it again.
+     */
+    suspend fun verifiedCachedApk(info: UpdateInfo): File? {
+        val file = cachedApk(info) ?: return null
+        val expected = withContext(Dispatchers.IO) { expectedSha256(info) } ?: return file
+        val actual = withContext(Dispatchers.IO) { sha256(file) }
+        if (!actual.equals(expected, ignoreCase = true)) {
+            file.delete()
+            return null
+        }
+        return file
+    }
 
     suspend fun download(
         info: UpdateInfo,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val target = targetFile(info)
+        clearOlderVersions(info)
+        if (target.exists() && info.apkSize > 0 && target.length() > info.apkSize) target.delete()
         val existing = if (target.exists()) target.length() else 0L
         val resume = existing > 0 && (info.apkSize <= 0 || existing < info.apkSize)
         val request = Request.Builder()
@@ -80,7 +116,24 @@ class UpdateDownloader(
         target
     }
 
+    /** Drops downloads of other releases (and the flat files older builds left behind). */
+    private fun clearOlderVersions(info: UpdateInfo) {
+        val root = File(context.cacheDir, "updates")
+        val keep = targetFile(info).parentFile?.name ?: return
+        root.listFiles()?.forEach { child ->
+            when {
+                child.isDirectory && child.name != keep -> child.deleteRecursively()
+                child.isFile && child.name.endsWith(".apk", ignoreCase = true) -> child.delete()
+            }
+        }
+    }
+
     private fun verify(info: UpdateInfo, apk: File) {
+        if (info.apkSize > 0 && apk.length() != info.apkSize) {
+            val got = apk.length()
+            apk.delete()
+            throw IOException("Tệp tải về chưa đủ dung lượng ($got/${info.apkSize})")
+        }
         val expected = expectedSha256(info) ?: return
         val actual = sha256(apk)
         if (!actual.equals(expected, ignoreCase = true)) {
