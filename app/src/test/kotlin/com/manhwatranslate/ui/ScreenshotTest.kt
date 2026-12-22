@@ -119,6 +119,97 @@ class ScreenshotTest {
         screenshot("home") { HomeContent(state = HomeUiState(), snackbar = SnackbarHostState(), onPickImages = {}, onCapture = {}, onOpenSettings = {}, onOpenWebReader = {}, onOpenPage = {}, onOpenGroup = {}, onDeletePage = {}, onCancelProcessing = {}) }
     }
 
+    @Test
+    fun homePopulated() {
+        screenshot("home-populated") {
+            HomeContent(
+                state = sampleLibraryState(),
+                snackbar = SnackbarHostState(),
+                onPickImages = {},
+                onCapture = {},
+                onOpenSettings = {},
+                onOpenWebReader = {},
+                onOpenPage = {},
+                onOpenGroup = {},
+                onDeletePage = {},
+                onCancelProcessing = {},
+            )
+        }
+    }
+
+    @Test
+    fun library() {
+        screenshot("library") {
+            HomeContent(
+                state = HomeUiState(),
+                snackbar = SnackbarHostState(),
+                onPickImages = {},
+                onCapture = {},
+                onOpenSettings = {},
+                onOpenWebReader = {},
+                onOpenPage = {},
+                onOpenGroup = {},
+                onDeletePage = {},
+                onCancelProcessing = {},
+                initialTab = 2,
+            )
+        }
+    }
+
+    @Test
+    fun libraryPopulated() {
+        screenshot("library-populated") {
+            HomeContent(
+                state = sampleLibraryState(),
+                snackbar = SnackbarHostState(),
+                onPickImages = {},
+                onCapture = {},
+                onOpenSettings = {},
+                onOpenWebReader = {},
+                onOpenPage = {},
+                onOpenGroup = {},
+                onDeletePage = {},
+                onCancelProcessing = {},
+                initialTab = 2,
+            )
+        }
+    }
+
+    private fun sampleLibraryState(): HomeUiState {
+        val now = System.currentTimeMillis()
+        fun page(id: String, groupId: String, index: Int, count: Int, title: String, ageMinutes: Long) =
+            com.manhwatranslate.data.SavedPage(
+                id = id,
+                groupId = groupId,
+                pageIndex = index,
+                pageCount = count,
+                createdAt = now - ageMinutes * 60_000L,
+                title = title,
+                width = 800,
+                height = 1200,
+                regions = emptyList(),
+                translations = emptyList(),
+                targetLanguage = "vi",
+                providerName = "Miễn phí",
+                durationMs = 1200L,
+            )
+        return HomeUiState(
+            pages = listOf(
+                page("g1-1", "g1", 0, 3, "Chương 12 - trang 1.jpg", 5),
+                page("g1-2", "g1", 1, 3, "Chương 12 - trang 2.jpg", 4),
+                page("g1-3", "g1", 2, 3, "Chương 12 - trang 3.jpg", 3),
+                page("g2-1", "g2", 0, 2, "Chương 13 - trang 1.jpg", 40),
+                page("g2-2", "g2", 1, 2, "Chương 13 - trang 2.jpg", 39),
+                page("loose-1", "", 0, 1, "Ảnh lẻ 1.jpg", 90),
+                page("loose-2", "", 0, 1, "Ảnh lẻ 2.jpg", 120),
+            ),
+            groups = listOf(
+                com.manhwatranslate.data.PageGroup(id = "g1", title = "Chương 12", createdAt = now - 5 * 60_000L),
+                com.manhwatranslate.data.PageGroup(id = "g2", title = "Chương 13", createdAt = now - 40 * 60_000L),
+            ),
+        )
+    }
+
     private fun screenshot(name: String, content: @Composable () -> Unit) {
         rule.setContent {
             ManhwaTranslateTheme {

@@ -91,6 +91,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -128,6 +130,7 @@ import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
+import com.manhwatranslate.ui.components.AppBackdrop
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.components.ResponsiveContentFrame
 import com.manhwatranslate.ui.theme.LocalAccents
@@ -282,28 +285,7 @@ internal fun SettingsContent(
     val palette = rememberSettingsPalette()
     var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background),
-    ) {
-        // Ánh sáng tím dịu rất nhẹ phía đỉnh màn hình
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            palette.accentPurple.copy(alpha = 0.14f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(420f, 0f),
-                        radius = 650f,
-                    ),
-                ),
-        )
-
+    AppBackdrop {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = Color.Transparent,
@@ -666,12 +648,21 @@ private fun SettingsTopBar(
             )
         }
         Spacer(Modifier.width(14.dp))
-        Text(
-            text = "Cài đặt",
-            color = palette.textPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Cài đặt",
+                color = palette.textPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Bộ dịch, giao diện và hiệu năng",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -862,12 +853,27 @@ private fun BentoLangTile(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = palette.textSecondary,
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            palette.accentPurple.copy(alpha = 0.24f),
+                            palette.accentPink.copy(alpha = 0.18f),
+                        ),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.accentPurple,
+                modifier = Modifier.size(19.dp),
+            )
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -907,9 +913,16 @@ private fun ActiveProviderHeroCard(
     onChangeProvider: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
+    val accents = LocalAccents.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 14.dp,
+                shape = shape,
+                ambientColor = palette.accentPurple.copy(alpha = 0.45f),
+                spotColor = palette.accentPink.copy(alpha = 0.35f),
+            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -918,6 +931,15 @@ private fun ActiveProviderHeroCard(
                     end = Offset(Float.POSITIVE_INFINITY, 360f),
                 ),
             )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
+                        startY = 0f,
+                        endY = 64.dp.toPx(),
+                    ),
+                )
+            }
             .border(1.dp, palette.heroBorder, shape),
     ) {
         Column(
@@ -1053,8 +1075,15 @@ private fun HeroCardHeader(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.26f),
+                            Color.White.copy(alpha = 0.10f),
+                        ),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1155,13 +1184,26 @@ private fun HeroGlassButton(
 
 @Composable
 private fun SettingsSectionLabel(text: String, palette: SettingsPalette) {
-    Text(
-        text = text,
-        color = palette.textSecondary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
+    Row(
         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(width = 4.dp, height = 15.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(listOf(palette.accentPurple, palette.accentPink)),
+                ),
+        )
+        Text(
+            text = text,
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
 }
 
 @Composable
@@ -1170,9 +1212,16 @@ private fun MinimalSettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
+    val accents = LocalAccents.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = palette.accentPurple.copy(alpha = 0.22f),
+                spotColor = palette.accentPink.copy(alpha = 0.16f),
+            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -1183,6 +1232,15 @@ private fun MinimalSettingsCard(
                     ),
                 ),
             )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(accents.cardTopHighlight, Color.Transparent),
+                        startY = 0f,
+                        endY = 26.dp.toPx(),
+                    ),
+                )
+            }
             .border(
                 1.dp,
                 Brush.linearGradient(

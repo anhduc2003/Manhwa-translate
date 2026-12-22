@@ -3,6 +3,7 @@ package com.manhwatranslate.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material3.AlertDialog
@@ -51,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -204,6 +207,13 @@ internal fun LazyListScope.librarySection(
     onDetachPages: (Set<String>) -> Unit = {},
     onPickImages: () -> Unit,
 ) {
+    item(key = "libraryOverview") {
+        LibraryOverviewCard(
+            groups = groups,
+            loosePages = loosePages,
+            onPickImages = onPickImages,
+        )
+    }
     if (loosePages.isNotEmpty()) {
         item(key = "looseTitle") {
             SectionTitle(text = "Ảnh lẻ", trailing = "${loosePages.size} ảnh")
@@ -379,6 +389,109 @@ private fun Modifier.dragAfterLongPress(
     },
 )
 
+/**
+ * The library's own header: how much is saved, split into groups, pages and dialogue regions,
+ * with the pick-images action right there. The tab used to open straight onto a list of section
+ * labels with no sense of the whole.
+ */
+@Composable
+private fun LibraryOverviewCard(
+    groups: List<LibraryGroup>,
+    loosePages: List<SavedPage>,
+    onPickImages: () -> Unit,
+) {
+    val accents = LocalAccents.current
+    val totalPages = groups.sumOf { it.totalPages } + loosePages.size
+    val totalRegions = groups.sumOf { it.totalRegions } + loosePages.sumOf { it.regions.size }
+    GroupCard(glowBorder = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Thư viện của bạn",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (totalPages == 0) {
+                            "Chưa có trang nào được dịch"
+                        } else {
+                            "Tất cả trang đã dịch nằm trên máy này"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(accents.accentStart, accents.accentEnd)))
+                        .clickable(onClick = onPickImages)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.AddPhotoAlternate,
+                            contentDescription = null,
+                            tint = accents.onChipSelected,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Chọn ảnh",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accents.onChipSelected,
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LibraryStatTile(label = "Nhóm", value = groups.size.toString(), modifier = Modifier.weight(1f))
+                LibraryStatTile(label = "Trang", value = totalPages.toString(), modifier = Modifier.weight(1f))
+                LibraryStatTile(label = "Vùng thoại", value = totalRegions.toString(), modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryStatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    val accents = LocalAccents.current
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(accents.chipBg.copy(alpha = 0.7f))
+            .border(1.dp, accents.hairline, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun LooseHint(onPickImages: () -> Unit, looseCount: Int) {
     GroupCard {
@@ -416,6 +529,7 @@ private fun LoosePagesActionBar(
     onMovePagesToGroup: (String) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val accents = LocalAccents.current
     var grouping by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
@@ -425,8 +539,9 @@ private fun LoosePagesActionBar(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(20.dp),
+        color = accents.chipBg.copy(alpha = 0.75f),
+        border = BorderStroke(1.dp, accents.hairline),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -560,10 +675,12 @@ private fun GroupActionBar(
     var confirmingDelete by remember { mutableStateOf(false) }
     val selected = groups.filter { it.groupId in selection.ids }
     val haptics = LocalHapticFeedback.current
+    val accents = LocalAccents.current
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(20.dp),
+        color = accents.chipBg.copy(alpha = 0.75f),
+        border = BorderStroke(1.dp, accents.hairline),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -704,10 +821,11 @@ internal fun LibraryGroupCard(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val coverShape = RoundedCornerShape(16.dp)
             Box(
                 modifier = Modifier
                     .size(84.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(coverShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 AsyncImage(
@@ -718,6 +836,47 @@ internal fun LibraryGroupCard(
                 )
                 if (accents.imageScrim.alpha > 0f) {
                     Box(Modifier.matchParentSize().background(accents.imageScrim))
+                }
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .border(
+                            1.dp,
+                            Brush.linearGradient(
+                                listOf(
+                                    accents.glowStart.copy(alpha = 0.55f),
+                                    accents.glowEnd.copy(alpha = 0.40f),
+                                ),
+                            ),
+                            coverShape,
+                        ),
+                )
+                if (!selectionMode) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Layers,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "${group.totalPages}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
                 }
                 if (selectionMode) {
                     Box(

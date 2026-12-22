@@ -2,8 +2,10 @@ package com.manhwatranslate.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -16,6 +18,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -23,9 +27,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -63,13 +70,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -203,12 +213,59 @@ fun ResponsiveContentFrame(
     }
 }
 
+/**
+ * The backdrop every screen sits on: a deep vertical gradient with two soft glows, one at the top
+ * right and one at the bottom left. Screens used to be a flat fill each, which made the app read
+ * as a set of separate pages; one shared backdrop ties home, library, settings and the reader
+ * together and gives the cards something to lift off.
+ */
+@Composable
+fun AppBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val accents = LocalAccents.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(accents.backdropTop, accents.backdropBottom))),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(accents.accentStart.copy(alpha = 0.20f), Color.Transparent),
+                        center = Offset(900f, 0f),
+                        radius = 900f,
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(280.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(accents.accentPink.copy(alpha = 0.10f), Color.Transparent),
+                        center = Offset(120f, 280f),
+                        radius = 720f,
+                    ),
+                ),
+        )
+        content()
+    }
+}
+
 @Composable
 fun SectionTitle(
     text: String,
     modifier: Modifier = Modifier,
     trailing: String? = null,
 ) {
+    val accents = LocalAccents.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -219,34 +276,33 @@ fun SectionTitle(
         // (history, web chapters, groups) were only told apart by small grey text.
         Box(
             modifier = Modifier
-                .padding(end = 8.dp)
-                .size(width = 3.dp, height = 14.dp)
+                .padding(end = 9.dp)
+                .size(width = 4.dp, height = 16.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            LocalAccents.current.accentStart,
-                            LocalAccents.current.accentPink,
-                        ),
+                        listOf(accents.accentStart, accents.accentPink),
                     ),
                 ),
         )
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         if (trailing != null) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                color = accents.chipBg,
+                border = BorderStroke(1.dp, accents.hairline),
             ) {
                 Text(
                     text = trailing,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
@@ -271,22 +327,40 @@ fun GroupCard(
         ),
     )
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = accents.accentStart.copy(alpha = 0.22f),
+                spotColor = accents.accentEnd.copy(alpha = 0.16f),
+            ),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
         border = resolvedBorder,
-        tonalElevation = 2.dp,
     ) {
         Column(
-            modifier = Modifier.background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 1f),
-                        accents.heroStart.copy(alpha = 0.075f),
-                        MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+            modifier = Modifier
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                            accents.heroStart.copy(alpha = 0.075f),
+                            MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                        ),
                     ),
-                ),
-            ),
+                )
+                // A thin highlight along the top edge: the card catches the light instead of
+                // reading as a flat rectangle with a border.
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            listOf(accents.cardTopHighlight, Color.Transparent),
+                            startY = 0f,
+                            endY = 26.dp.toPx(),
+                        ),
+                    )
+                },
             content = content,
         )
     }
@@ -300,24 +374,36 @@ fun IconTile(
     container: Color = MaterialTheme.colorScheme.secondaryContainer,
     size: Dp = 44.dp,
     glowBorder: Boolean = true,
+    gradient: Boolean = false,
 ) {
     val accents = LocalAccents.current
     val shape = RoundedCornerShape(size * 0.32f)
     Surface(
         modifier = modifier.size(size),
         shape = shape,
-        color = container,
+        color = if (gradient) Color.Transparent else container,
         border = if (glowBorder) {
             BorderStroke(1.dp, Brush.linearGradient(listOf(accents.glowStart, accents.glowEnd)))
         } else {
             null
         },
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (gradient) {
+                        Modifier.background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)))
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint,
+                tint = if (gradient) Color.White else tint,
                 modifier = Modifier.size(size * 0.48f),
             )
         }
@@ -639,7 +725,7 @@ fun ManhwaBottomNavBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
@@ -670,70 +756,92 @@ fun ManhwaBottomNavBar(
                     shape = barShape,
                 )
                 .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEachIndexed { index, (label, icon) ->
-                val selected = selectedIndex == index
-                val itemTint by animateColorAsState(
-                    targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = tween(Motion.Fast, easing = Motion.Standard),
-                    label = "navTint",
-                )
-                Column(
+            val itemWidth = maxWidth / items.size
+            // One pill that slides between tabs instead of four pills that blink on and off:
+            // the eye can follow where the selection went.
+            val indicatorX by animateDpAsState(
+                targetValue = itemWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                label = "navIndicatorX",
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorX)
+                    .width(itemWidth)
+                    .height(54.dp)
+                    .padding(horizontal = 5.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelect(index) }
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    val pillWidth by animateDpAsState(
-                        targetValue = if (selected) 46.dp else 32.dp,
-                        animationSpec = tween(Motion.Normal, easing = Motion.Standard),
-                        label = "navPillWidth",
+                        .fillMaxSize()
+                        .shadow(
+                            elevation = 10.dp,
+                            shape = RoundedCornerShape(18.dp),
+                            ambientColor = accents.navGlow,
+                            spotColor = accents.navGlow,
+                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)))
+                        .drawBehind {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.26f), Color.Transparent),
+                                    startY = 0f,
+                                    endY = 22.dp.toPx(),
+                                ),
+                            )
+                        },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { index, (label, icon) ->
+                    val selected = selectedIndex == index
+                    val itemTint by animateColorAsState(
+                        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(Motion.Fast, easing = Motion.Standard),
+                        label = "navTint",
                     )
-                    Box(
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 1f,
+                        animationSpec = tween(Motion.Normal, easing = Motion.Emphasized),
+                        label = "navIconScale",
+                    )
+                    Column(
                         modifier = Modifier
-                            .size(width = pillWidth, height = 32.dp)
-                            .then(
-                                if (selected) {
-                                    Modifier
-                                        .shadow(
-                                            elevation = 10.dp,
-                                            shape = RoundedCornerShape(12.dp),
-                                            ambientColor = accents.glowEnd.copy(alpha = 0.7f),
-                                            spotColor = accents.glowEnd.copy(alpha = 0.7f),
-                                        )
-                                        .background(
-                                            Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)),
-                                            RoundedCornerShape(12.dp),
-                                        )
-                                } else {
-                                    Modifier.background(
-                                        accents.glowStart.copy(alpha = 0.08f),
-                                        RoundedCornerShape(12.dp),
-                                    )
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onSelect(index) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = label,
                             tint = itemTint,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = itemTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = itemTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
