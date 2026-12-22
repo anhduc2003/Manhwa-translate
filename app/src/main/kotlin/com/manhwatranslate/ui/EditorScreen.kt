@@ -151,7 +151,7 @@ import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 
 /** How often the block under a dragged frame is re-wrapped, in milliseconds. */
-private const val PREVIEW_INTERVAL_MS = 60L
+private const val PREVIEW_INTERVAL_MS = 40L
 
 @Composable
 fun EditorScreen(
@@ -882,6 +882,10 @@ private fun InteractiveCanvasViewport(
                     val selected = currentRegions.firstOrNull { it.id == currentSelectedId }
                     val locked = selected?.styleOverride?.locked == true
 
+                    previewResizeBox = null
+                    previewMoveDelta = Offset.Zero
+                    lastPreviewAt = 0L
+
                     var dragCorner: DragCorner? = null
                     var draggingMove = false
                     if (mode == ToolInteractionMode.REGION_MANIPULATION && selected != null && !locked) {
@@ -905,6 +909,7 @@ private fun InteractiveCanvasViewport(
                     var multiTouchUsed = false
                     var movedPx = 0f
                     var lastScreen = firstDown.position
+                    var lastResizeBox: RectI? = null
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -917,6 +922,7 @@ private fun InteractiveCanvasViewport(
                             previewRectEnd = null
                             previewMoveDelta = Offset.Zero
                             previewResizeBox = null
+                            lastResizeBox = null
                             previewStroke.clear()
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
@@ -960,15 +966,19 @@ private fun InteractiveCanvasViewport(
                                         DragCorner.BOTTOM_LEFT -> RectI(min(ix, b.right - 20), b.top, b.right, max(iy, b.top + 20))
                                         DragCorner.BOTTOM_RIGHT -> RectI(b.left, b.top, max(ix, b.left + 20), max(iy, b.top + 20))
                                     }
-                                    previewResizeBox = dragged
-                                    // The text follows the frame while it is dragged, not only when it
-                                    // is let go. One block is cheap to lay out and draw, but not
-                                    // free, so the preview runs at a steady rate instead of per
-                                    // pointer event.
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
-                                        lastPreviewAt = now
-                                        onPreviewResize(dragged)?.let { previewResizeBox = it }
+                                    if (movedPx > 4f) {
+                                        lastResizeBox = dragged
+                                        // The text follows the frame while it is dragged, not only
+                                        // when it is let go. The outline keeps the last fitted box
+                                        // between previews instead of snapping back to the raw
+                                        // pointer box, which is what made the frame flicker.
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
+                                            lastPreviewAt = now
+                                            previewResizeBox = onPreviewResize(dragged) ?: dragged
+                                        } else if (previewResizeBox == null) {
+                                            previewResizeBox = dragged
+                                        }
                                     }
                                     change.consume()
                                 } else if (draggingMove) {
@@ -1020,12 +1030,12 @@ private fun InteractiveCanvasViewport(
                                 }
                             }
                             ToolInteractionMode.REGION_MANIPULATION, ToolInteractionMode.INSTANT_OR_PANEL -> {
-                                val resized = previewResizeBox
+                                val finalResize = lastResizeBox
                                 val moved = previewMoveDelta
                                 previewResizeBox = null
                                 previewMoveDelta = Offset.Zero
                                 when {
-                                    resized != null -> onResizeRegion(resized)
+                                    finalResize != null -> onResizeRegion(finalResize)
                                     draggingMove && !wasTap -> onMoveRegion(moved.x.roundToInt(), moved.y.roundToInt())
                                     wasTap && !currentLockPan -> {
                                         val ix = startImg.x.roundToInt()
