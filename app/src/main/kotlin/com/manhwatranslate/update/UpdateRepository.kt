@@ -52,16 +52,18 @@ data class UpdateState(
 private val Context.updateDataStore: DataStore<Preferences> by preferencesDataStore(name = "manhwa_update")
 
 /**
- * Owns the whole update flow: the throttled check on launch, the manual check from Settings, the
- * download with progress, and the hand-off to the system installer. The UI only renders [state]
- * and calls back into this class, so the dialog can be closed and reopened without losing a
- * running download.
+ * Owns the whole update flow: the throttled check whenever the app comes to the foreground, the
+ * manual check from Settings, the download with progress, and the hand-off to the system
+ * installer. The UI only renders [state] and calls back into this class, so the dialog can be
+ * closed and reopened without losing a running download.
  */
 class UpdateRepository(
     private val context: Context,
     private val checker: UpdateChecker,
     private val downloader: UpdateDownloader,
     private val scope: CoroutineScope,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val store: DataStore<Preferences> = context.updateDataStore,
 ) {
     private val _state = MutableStateFlow(UpdateState())
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -71,19 +73,25 @@ class UpdateRepository(
 
     init {
         scope.launch {
-            val prefs = runCatching { context.updateDataStore.data.first() }.getOrNull() ?: return@launch
+            val prefs = runCatching { store.data.first() }.getOrNull() ?: return@launch
             _state.update {
                 it.copy(
                     skippedVersion = prefs[SKIPPED_VERSION],
-                    lastCheckedAt = prefs[LAST_CHECKED_AT] ?: 0L,
+                    // A check that ran before the stored timestamp finished loading is newer than
+                    // the stored one; keep it instead of overwriting it with the old value.
+                    lastCheckedAt = maxOf(it.lastCheckedAt, prefs[LAST_CHECKED_AT] ?: 0L),
                 )
             }
         }
     }
 
-    /** Called once when the app comes up; checks at most every [AUTO_CHECK_INTERVAL_MS]. */
-    fun checkOnStart() {
-        val now = System.currentTimeMillis()
+    /**
+     * Called whenever the app comes to the foreground — at launch and on every return from the
+     * background. Checks at most every [AUTO_CHECK_INTERVAL_MS], so a release published while the
+     * app was open or in the background is offered without a manual check.
+     */
+    fun checkOnForeground() {
+        val now = clock()
         val current = _state.value
         if (current.phase == UpdatePhase.CHECKING || current.phase == UpdatePhase.DOWNLOADING) return
         if (current.lastCheckedAt > 0 && now - current.lastCheckedAt < AUTO_CHECK_INTERVAL_MS) return
@@ -103,9 +111,9 @@ class UpdateRepository(
             val result = runCatching { checker.check() }.getOrElse {
                 UpdateCheckResult.Failed(it.message ?: "Không kiểm tra được bản cập nhật")
             }
-            persistLastChecked()
             when (result) {
                 is UpdateCheckResult.Available -> {
+                    persistLastChecked()
                     val skipped = _state.value.skippedVersion == result.info.versionName
                     val downloaded = downloader.targetFile(result.info).exists()
                     _state.update {
@@ -120,15 +128,20 @@ class UpdateRepository(
                         )
                     }
                 }
-                UpdateCheckResult.UpToDate -> _state.update {
-                    it.copy(
-                        phase = UpdatePhase.UP_TO_DATE,
-                        info = null,
-                        error = null,
-                        dialogVisible = showDialog && !silent,
-                    )
+                UpdateCheckResult.UpToDate -> {
+                    persistLastChecked()
+                    _state.update {
+                        it.copy(
+                            phase = UpdatePhase.UP_TO_DATE,
+                            info = null,
+                            error = null,
+                            dialogVisible = showDialog && !silent,
+                        )
+                    }
                 }
                 is UpdateCheckResult.Failed -> _state.update {
+                    // A failed check is not a check: leave the timestamp alone so the next
+                    // foreground tries again instead of staying silent for the whole interval.
                     it.copy(
                         phase = UpdatePhase.FAILED,
                         error = result.message,
@@ -150,7 +163,7 @@ class UpdateRepository(
     fun skipVersion() {
         val version = _state.value.info?.versionName ?: return
         _state.update { it.copy(dialogVisible = false, skippedVersion = version) }
-        scope.launch { context.updateDataStore.edit { it[SKIPPED_VERSION] = version } }
+        scope.launch { store.edit { it[SKIPPED_VERSION] = version } }
     }
 
     fun download() {
@@ -230,14 +243,20 @@ class UpdateRepository(
     }
 
     private fun persistLastChecked() {
-        val now = System.currentTimeMillis()
+        val now = clock()
         _state.update { it.copy(lastCheckedAt = now) }
-        scope.launch { context.updateDataStore.edit { it[LAST_CHECKED_AT] = now } }
+        scope.launch { store.edit { it[LAST_CHECKED_AT] = now } }
     }
 
-    private companion object {
+    internal companion object {
         val SKIPPED_VERSION = stringPreferencesKey("skipped_version")
         val LAST_CHECKED_AT = longPreferencesKey("last_checked_at")
-        const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+
+        /**
+         * How long a successful check silences the next foreground check. Short enough that
+         * opening the app after a release is published offers it, long enough that switching
+         * between apps does not ask GitHub every time (the unauthenticated API allows 60 an hour).
+         */
+        const val AUTO_CHECK_INTERVAL_MS = 15 * 60 * 1000L
     }
 }
