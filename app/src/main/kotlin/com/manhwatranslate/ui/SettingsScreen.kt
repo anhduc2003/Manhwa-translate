@@ -58,8 +58,10 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -136,15 +138,18 @@ import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
 import com.manhwatranslate.ui.components.AppBackdrop
+import com.manhwatranslate.ui.components.IconTile
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.components.ResponsiveContentFrame
 import com.manhwatranslate.ui.theme.LocalAccents
+import com.manhwatranslate.update.UpdatePhase
+import com.manhwatranslate.update.UpdateState
 import com.manhwatranslate.ui.theme.Motion
 import java.util.Locale
 import com.manhwatranslate.translate.ModelCatalog
 
 // --- Bảng màu tinh chỉnh cho màn hình Cài đặt tối giản ---
-private data class SettingsPalette(
+internal data class SettingsPalette(
     val background: Color,
     val cardBg: Color,
     val cardBorder: Color,
@@ -171,7 +176,7 @@ private data class SettingsPalette(
 )
 
 @Composable
-private fun rememberSettingsPalette(): SettingsPalette {
+internal fun rememberSettingsPalette(): SettingsPalette {
     val scheme = MaterialTheme.colorScheme
     val accents = LocalAccents.current
     val dark = scheme.background.luminance() < 0.5f
@@ -225,6 +230,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onPickFont: () -> Unit,
     onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit = {},
+    updateState: UpdateState = UpdateState(),
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -260,6 +268,9 @@ fun SettingsScreen(
         onClearCustomOnnx = { viewModel.clearCustomOnnxOcr() },
         onClearFont = { viewModel.clearFont() },
         onBack = onBack,
+        updateState = updateState,
+        onCheckUpdate = onCheckUpdate,
+        onOpenUpdate = onOpenUpdate,
     )
 }
 
@@ -286,6 +297,9 @@ internal fun SettingsContent(
     onClearCustomOnnx: () -> Unit,
     onClearFont: () -> Unit,
     onBack: () -> Unit,
+    updateState: UpdateState = UpdateState(),
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
 ) {
     val palette = rememberSettingsPalette()
     var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
@@ -612,6 +626,9 @@ internal fun SettingsContent(
 
                 SettingsSheet.ABOUT -> AboutSheet(
                     palette = palette,
+                    updateState = updateState,
+                    onCheckUpdate = onCheckUpdate,
+                    onOpenUpdate = onOpenUpdate,
                     onClose = { activeSheet = null },
                 )
             }
@@ -3158,8 +3175,127 @@ private fun SheetToggleRow(
 }
 
 @Composable
+internal fun UpdateAboutCard(
+    palette: SettingsPalette,
+    state: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
+) {
+    val info = state.info
+    val status = when (state.phase) {
+        UpdatePhase.CHECKING -> "Đang kiểm tra bản phát hành mới trên GitHub…"
+        UpdatePhase.UP_TO_DATE -> "Bạn đang dùng bản mới nhất"
+        UpdatePhase.AVAILABLE -> "Đã có bản ${info?.versionName.orEmpty()} — chạm để cập nhật"
+        UpdatePhase.DOWNLOADING -> "Đang tải bản ${info?.versionName.orEmpty()} · ${(state.progress * 100).toInt()}%"
+        UpdatePhase.READY -> "Bản ${info?.versionName.orEmpty()} đã tải xong — chạm để cài đặt"
+        UpdatePhase.NEEDS_PERMISSION -> "Cần quyền cài đặt để hoàn tất cập nhật"
+        UpdatePhase.FAILED -> state.error ?: "Không kiểm tra được bản cập nhật"
+        UpdatePhase.IDLE -> "Kiểm tra bản phát hành mới trên GitHub"
+    }
+    val hasUpdate = state.hasUpdate
+    MinimalSettingsCard(palette) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(
+                    icon = Icons.Rounded.SystemUpdate,
+                    size = 40.dp,
+                    gradient = true,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Cập nhật ứng dụng",
+                        color = palette.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = status,
+                        color = if (state.phase == UpdatePhase.FAILED) palette.accentPink else palette.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+            when {
+                hasUpdate -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(listOf(palette.accentPurple, palette.accentPink)),
+                            )
+                            .clickable(onClick = onOpenUpdate)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.phase == UpdatePhase.READY) {
+                                "Cài đặt bản ${info?.versionName.orEmpty()}"
+                            } else {
+                                "Cập nhật lên ${info?.versionName.orEmpty()}"
+                            },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                state.phase == UpdatePhase.CHECKING -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accentPurple,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Đang kiểm tra…",
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .border(1.dp, palette.cardBorder, CircleShape)
+                            .clickable(onClick = onCheckUpdate)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Kiểm tra cập nhật",
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AboutSheet(
     palette: SettingsPalette,
+    updateState: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -3171,6 +3307,12 @@ private fun AboutSheet(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SheetHeader(palette, "Về ứng dụng", onClose)
+        UpdateAboutCard(
+            palette = palette,
+            state = updateState,
+            onCheckUpdate = onCheckUpdate,
+            onOpenUpdate = onOpenUpdate,
+        )
         MinimalSettingsCard(palette) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(

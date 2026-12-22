@@ -40,6 +40,9 @@ import com.manhwatranslate.vision.OnnxOcrModelStore
 import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
 import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.vision.OptionalModelStore
+import com.manhwatranslate.update.UpdateChecker
+import com.manhwatranslate.update.UpdateDownloader
+import com.manhwatranslate.update.UpdateRepository
 import com.manhwatranslate.web.AdBlocker
 import com.manhwatranslate.vision.PaddleOcrRecognizer
 
@@ -51,6 +54,14 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val settingsRepository = SettingsRepository(appContext)
+
+    /** Checks GitHub for a newer release, downloads its APK and hands it to the system installer. */
+    val updateRepository = UpdateRepository(
+        context = appContext,
+        checker = UpdateChecker(currentVersionName = com.manhwatranslate.BuildConfig.VERSION_NAME),
+        downloader = UpdateDownloader(appContext),
+        scope = appScope,
+    )
 
     val secretsStore = SecretsStore(appContext)
     val imageStore = ImageStore(appContext)
