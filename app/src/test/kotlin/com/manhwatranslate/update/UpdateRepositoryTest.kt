@@ -3,11 +3,15 @@ package com.manhwatranslate.update
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
@@ -176,6 +180,47 @@ class UpdateRepositoryTest {
             server.takeRequest(300, TimeUnit.MILLISECONDS) != null,
         )
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a skip tapped before the stored prefs load is kept`() {
+        // The stored prefs load asynchronously at startup; a reader who taps "Bỏ qua bản này"
+        // before that load lands must not have the skip wiped by the old stored value.
+        val gate = CompletableDeferred<Unit>()
+        val emitted = CompletableDeferred<Unit>()
+        val slow = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                gate.await()
+                emitted.complete(Unit)
+                emit(store.data.first())
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                store.updateData(transform)
+        }
+        server.enqueue(MockResponse().setBody(releaseJson("v2.6.51")))
+        val repository = UpdateRepository(
+            context = context,
+            checker = UpdateChecker(
+                currentVersionName = "2.6.50",
+                apiUrl = server.url("/latest").toString(),
+                abis = listOf("arm64-v8a"),
+            ),
+            downloader = UpdateDownloader(context),
+            scope = scope,
+            clock = { now },
+            store = slow,
+        )
+        repository.checkOnForeground()
+        awaitPhase(repository, UpdatePhase.AVAILABLE)
+        repository.skipVersion()
+        gate.complete(Unit)
+        runBlocking {
+            withTimeout(5_000) { emitted.await() }
+            delay(150)
+        }
+
+        assertEquals("2.6.51", repository.state.value.skippedVersion)
     }
 
     @Test
