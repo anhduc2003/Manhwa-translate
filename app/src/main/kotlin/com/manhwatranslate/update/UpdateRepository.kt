@@ -115,13 +115,16 @@ class UpdateRepository(
                 is UpdateCheckResult.Available -> {
                     persistLastChecked()
                     val skipped = _state.value.skippedVersion == result.info.versionName
-                    val downloaded = downloader.targetFile(result.info).exists()
+                    // Only a complete, verified file is ready to install: a partial download left
+                    // by an interrupted transfer is offered as a download, not as an APK the
+                    // installer will reject as unparseable.
+                    val cached = downloader.verifiedCachedApk(result.info)
                     _state.update {
                         it.copy(
-                            phase = if (downloaded) UpdatePhase.READY else UpdatePhase.AVAILABLE,
+                            phase = if (cached != null) UpdatePhase.READY else UpdatePhase.AVAILABLE,
                             info = result.info,
-                            progress = if (downloaded) 1f else 0f,
-                            downloadedBytes = if (downloaded) result.info.apkSize else 0L,
+                            progress = if (cached != null) 1f else 0f,
+                            downloadedBytes = if (cached != null) cached.length() else 0L,
                             totalBytes = result.info.apkSize,
                             error = null,
                             dialogVisible = showDialog && !skipped,
@@ -214,9 +217,11 @@ class UpdateRepository(
 
     fun install() {
         val info = _state.value.info ?: return
-        val apk = downloader.targetFile(info)
-        if (!apk.exists()) {
-            _state.update { it.copy(phase = UpdatePhase.AVAILABLE) }
+        val apk = downloader.cachedApk(info)
+        if (apk == null) {
+            // A partial or stale file is not installable: offer the download again instead of
+            // handing the installer an APK it rejects as unparseable.
+            _state.update { it.copy(phase = UpdatePhase.AVAILABLE, progress = 0f, downloadedBytes = 0L) }
             return
         }
         if (!ApkInstaller.canInstall(context)) {
