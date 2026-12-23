@@ -70,6 +70,11 @@ object ComicStyleLocalizer {
         RegexOption.IGNORE_CASE,
     )
 
+    private val SCREWED_SOURCE = Regex("""(?i)\bI(?:'m| am)\s+screwed\b""")
+    private val SCREWED_BAD = Regex("""(?i)\b(?:tôi|tớ|tao)\s+(?:bị\s+)?(?:hỏng|rồi|lỗi)(?:\s+rồi)?\b""")
+    private val UNSOLVED_SOURCE = Regex("""(?i)\bI\s+haven'?t\s+solved\s+any\s+problems\s+yet\b""")
+    private val UNSOLVED_BAD = Regex("""(?i)chưa\s+giải\s+(?:được\s+)?câu\s+nào""")
+
     private val SOURCE_PROFANITY_STRONG = Regex(
         """(?i)\b(fuck(?:ing|ed|er|ers)?|motherfucker|shit+|bullshit|asshole|bitch(?:es)?|bastard|son of a bitch|stfu|wtf|dickhead|dumbass|cunt)\b|씨발|시발|개새끼|병신|씹""",
     )
@@ -131,7 +136,30 @@ object ComicStyleLocalizer {
             out = applyUncensoredSharpness(out, source)
         }
 
+        out = repairSourceIdioms(out, source)
+
         return out.replace(MULTI_SPACE, " ").trim()
+    }
+
+    /**
+     * Repairs a few English comic idioms that keyless machine translators turn into a literal
+     * fragment. "I'm screwed" came back as "Tôi rồi." and "I haven't solved any problems yet" as
+     * "Chưa giải được câu nào cả."; both lose the meaning. Only a translation that already looks
+     * like that broken literal is replaced, so a backend that answered naturally is left alone.
+     */
+    private fun repairSourceIdioms(translated: String, source: String): String {
+        val hasScrewed = SCREWED_SOURCE.containsMatchIn(source)
+        val hasUnsolved = UNSOLVED_SOURCE.containsMatchIn(source)
+        if (!hasScrewed && !hasUnsolved) return translated
+        val badScrewed = hasScrewed && SCREWED_BAD.containsMatchIn(translated)
+        val badUnsolved = hasUnsolved && UNSOLVED_BAD.containsMatchIn(translated)
+        if (!badScrewed && !badUnsolved) return translated
+        if (hasScrewed && hasUnsolved) {
+            return "Tôi tiêu rồi. Tôi vẫn chưa giải quyết được vấn đề nào cả."
+        }
+        if (badScrewed) return "Tôi tiêu rồi."
+        if (badUnsolved) return "Tôi vẫn chưa giải quyết được vấn đề nào cả."
+        return translated
     }
 
     /** Parses user glossary lines (`source = target`, `source -> target`, `source => target`) and applies exact replacements. */

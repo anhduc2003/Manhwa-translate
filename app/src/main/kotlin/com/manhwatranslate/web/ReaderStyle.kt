@@ -38,8 +38,11 @@ object ReaderStyle {
         append("color:").append(if (dark) TEXT_DARK else INK).append("!important;")
         append("overflow-x:hidden!important;")
         append("}")
-        append("img,canvas,video,svg{max-width:100%!important;height:auto!important;")
-        append("border-radius:14px!important;}")
+        append("img,canvas,video,svg{max-width:100%!important;border-radius:14px!important;}")
+        // Only artwork without an explicit size may grow to the reading column. A logo or icon
+        // that ships width/height attributes keeps its own box instead of being stretched to the
+        // full column by a global height:auto rule.
+        append("img:not([width]):not([height]){height:auto!important;}")
         append("a{color:").append(if (dark) TERRACOTTA_LIGHT else TERRACOTTA).append("!important;")
         append("text-decoration:none!important;}")
         append("::selection{background:").append(GOLD).append("59!important;}")

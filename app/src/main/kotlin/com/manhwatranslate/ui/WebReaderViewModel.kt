@@ -6,10 +6,6 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.manhwatranslate.core.export.ChapterNaming
-import com.manhwatranslate.core.web.WebAutoExecutionPolicy
-import com.manhwatranslate.core.web.WebAutoSkill
-import com.manhwatranslate.core.web.WebAutoSkillSummary
-import com.manhwatranslate.core.web.WebAutoTools
 import com.manhwatranslate.core.web.WebChapterIndex
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
@@ -19,9 +15,17 @@ import com.manhwatranslate.export.DraftPage
 import com.manhwatranslate.export.DraftSnapshot
 import com.manhwatranslate.export.ChapterZipExporter
 import com.manhwatranslate.pipeline.TranslationWarnings
-import com.manhwatranslate.web.PageImage
-import com.manhwatranslate.web.WebImageBridge
 import com.manhwatranslate.web.WebReaderPhase
+import com.manhwatranslate.web.auto.AutoCatalog
+import com.manhwatranslate.web.auto.AutoPageImage
+import com.manhwatranslate.web.auto.AutoPhase
+import com.manhwatranslate.web.auto.AutoPolicy
+import com.manhwatranslate.web.auto.AutoSkill
+import com.manhwatranslate.web.auto.AutoSkillSummary
+import com.manhwatranslate.web.auto.AutoTranslateConfig
+import com.manhwatranslate.web.auto.AutoTranslateCoordinator
+import com.manhwatranslate.web.auto.AutoTranslateScript
+import com.manhwatranslate.web.auto.autoSourceKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,11 +87,19 @@ data class WebReaderUiState(
     val exporting: Boolean = false,
     val message: String? = null,
     val clearSignal: Int = 0,
-    val enabledAutoSkills: Set<WebAutoSkill> = WebAutoSkill.entries.toSet(),
+    val enabledAutoSkills: Set<AutoSkill> = AutoSkill.entries.toSet(),
     val memoryPressureActive: Boolean = false,
     val rateLimitShieldActive: Boolean = false,
-    val autoPolicy: WebAutoExecutionPolicy = WebAutoTools.buildPolicy(),
-    val skillSummaries: List<WebAutoSkillSummary> = WebAutoTools.summarizeSkills(autoPolicy),
+    val autoPolicy: AutoPolicy = AutoCatalog.buildPolicy(
+        autoTranslateEnabled = true,
+        adBlockEnabled = true,
+        readerModeEnabled = true,
+        enabledSkills = AutoSkill.entries.toSet(),
+        memoryPressureMode = false,
+        rateLimitDetected = false,
+        preferredMaxPixels = 8_500_000,
+    ),
+    val skillSummaries: List<AutoSkillSummary> = AutoCatalog.summarizeSkills(autoPolicy),
     val nextChapter: NextChapterSuggestion? = null,
     val nextChapterBusy: Boolean = false,
     val prefetch: ChapterPrefetchState? = null,
@@ -134,18 +146,15 @@ class WebReaderViewModel(
     /** Set by the screen so a page that failed to translate is offered again on the next press. */
     var onApplyFailed: ((index: Int) -> Unit)? = null
 
-    val bridge: WebImageBridge = WebImageBridge(
+    val auto: AutoTranslateCoordinator = AutoTranslateCoordinator(
         scope = viewModelScope,
         imageStore = container.imageStore,
         engine = container.engine,
         settingsProvider = { settings },
-        policyProvider = { processingPolicy(_state.value) },
-        onFeedback = { oom, rateLimited -> recordSkillFeedback(oom, rateLimited) },
-        onRecovered = { recordRecovery() },
         onActivity = { text -> _state.update { it.copy(activity = text) } },
         onTranslated = { index, token, session, bytes ->
-            val url = "https://${WebImageBridge.LOCAL_HOST}/page/$token"
-            if (this@WebReaderViewModel.bridge.isCurrentSession(session)) {
+            val url = "https://${AutoTranslateCoordinator.LOCAL_HOST}/page/$token"
+            if (this@WebReaderViewModel.auto.isCurrentSession(session)) {
                 val generation = draftGeneration.get()
                 val draftSession = draftStore.session()
                 synchronized(draftLock) {
@@ -163,7 +172,7 @@ class WebReaderViewModel(
                         }
                     }
                 }
-                // A navigation can clear the cache between the bridge's main-thread hop and this
+                // A navigation can clear the cache between the engine's main-thread hop and this
                 // callback. Applying a token that no longer resolves would put a broken image
                 // over the next chapter; only apply results still in this session.
                 onApplyImage?.invoke(index, url)
@@ -173,7 +182,7 @@ class WebReaderViewModel(
             if (index < 0) {
                 _state.update { it.copy(message = reason) }
             } else {
-                // The bridge fails a page on a worker thread, and the WebView only accepts a
+                // The engine fails a page on a worker thread, and the WebView only accepts a
                 // script call on the main one. The failure count already came from onProgress.
                 viewModelScope.launch { onApplyFailed?.invoke(index) }
             }
@@ -186,11 +195,11 @@ class WebReaderViewModel(
                     failedCount = failed,
                     totalImages = maxOf(total, current.totalImages).coerceAtLeast(succeeded + failed),
                     translating = total > 0 && !finished,
-                    phase = phase,
+                    phase = phase.toReaderPhase(),
                 )
             }
         },
-        cacheDir = File(application.cacheDir, "web-page-cache"),
+        cacheDir = File(application.cacheDir, "web-auto-cache"),
         chapterStore = container.webChapterStore,
         onFinished = { report ->
             val jobs = synchronized(draftLock) { draftJobs.toList() }
@@ -257,9 +266,7 @@ class WebReaderViewModel(
                             autoTranslate = value.webAutoTranslate,
                             adBlockEnabled = value.webBlockAds,
                             blockerSources = value.webBlockerSources,
-                            enabledAutoSkills = value.webAutoSkills
-                                .mapNotNull { name -> WebAutoSkill.entries.firstOrNull { it.name == name } }
-                                .toSet(),
+                            enabledAutoSkills = resolveAutoSkills(value.webAutoSkills),
                             readerMode = value.webReaderMode,
                             desktopMode = value.webDesktopMode,
                             keepAwake = value.webKeepAwake,
@@ -267,7 +274,7 @@ class WebReaderViewModel(
                         ),
                     )
                 }
-                bridge.setPrefetchEnabled(value.webPrefetchNextChapter)
+                auto.setPrefetchEnabled(value.webPrefetchNextChapter)
             }
         }
         viewModelScope.launch {
@@ -286,7 +293,7 @@ class WebReaderViewModel(
     fun onLoadStarted() {
         persistProgress(lastScrollY)
         _state.update { it.copy(nextChapter = null, nextChapterBusy = false) }
-        bridge.clear()
+        auto.clear()
         draftStore.reset()
         draftWriteFailures.set(0)
         draftGeneration.incrementAndGet()
@@ -323,7 +330,7 @@ class WebReaderViewModel(
     }
 
     fun onLoadFinished() {
-        bridge.pageLoaded(_state.value.autoTranslate)
+        auto.pageLoaded(_state.value.autoTranslate)
         _state.update { current ->
             current.copy(
                 loading = false,
@@ -334,7 +341,7 @@ class WebReaderViewModel(
 
     fun onPageUrl(url: String) {
         activeUrl = WebChapterIndex.normalizeUrl(url) ?: url
-        bridge.setPageUrl(url)
+        auto.setPageUrl(url)
         restoreChapter(url)
     }
 
@@ -344,7 +351,7 @@ class WebReaderViewModel(
         if (url.isBlank()) return
         if (!WebChapterIndex.looksLikeChapter(url) && chapterStore.load(url) == null) return
         val identity = ChapterNaming.from(url, title)
-        bridge.setChapterInfo(
+        auto.setChapterInfo(
             title = identity.chapterTitle.ifBlank { identity.series },
             series = identity.series,
             chapter = identity.chapter,
@@ -373,7 +380,7 @@ class WebReaderViewModel(
     /** Promotes the strip under the viewport ahead of pages that were queued earlier. */
     fun focusImage(src: String?) {
         val usable = src?.trim().orEmpty()
-        bridge.focusImages(if (usable.startsWith("http")) listOf(usable) else emptyList())
+        auto.focusImages(if (usable.startsWith("http")) listOf(usable) else emptyList())
     }
 
     /** Saves the reading position before the WebView navigates away or the reader closes. */
@@ -425,17 +432,16 @@ class WebReaderViewModel(
     fun primeScript(url: String): String? {
         val pages = chapterStore.allPages(url)
         if (pages.isEmpty()) return null
-        val map = JSONObject()
+        val map = LinkedHashMap<String, String>()
         pages.forEach { page ->
-            val local = "https://${WebImageBridge.LOCAL_HOST}/page/${page.token}"
-            map.put(page.src, local)
+            val local = "https://${AutoTranslateCoordinator.LOCAL_HOST}/page/${page.token}"
+            map[page.src] = local
             // A CDN may re-sign its links with a new query between visits; the path is the
             // image's identity, so priming it too keeps a restored chapter from reloading.
-            val path = page.src.substringBefore('#').substringBefore('?')
-            if (path != page.src) map.put(path, local)
+            val path = autoSourceKey(page.src)
+            if (path != page.src) map[path] = local
         }
-        return "(function(){window.__mtDoneSrc=Object.assign(window.__mtDoneSrc||{},$map);" +
-            "if(window.__mtReapply)window.__mtReapply();})()"
+        return AutoTranslateScript.primeScript(map)
     }
 
     /** Chooses the next chapter from the links the page carries. */
@@ -498,7 +504,7 @@ class WebReaderViewModel(
         prefetchJob = viewModelScope.launch {
             val identity = ChapterNaming.from(suggestion.url, suggestion.title)
             try {
-                val report = bridge.prefetchChapter(
+                val report = auto.prefetchChapter(
                     chapterUrl = suggestion.url,
                     title = suggestion.title,
                     series = identity.series,
@@ -559,7 +565,7 @@ class WebReaderViewModel(
     }
 
     /** Clipboard-friendly state of the current chapter, for a bug report. */
-    fun diagnosticsText(): String = bridge.diagnosticsText()
+    fun diagnosticsText(): String = auto.diagnosticsText()
 
     fun setPrefetchEnabled(enabled: Boolean) {
         _state.update { it.copy(prefetchEnabled = enabled, nextChapter = null) }
@@ -645,11 +651,11 @@ class WebReaderViewModel(
     }
 
     /**
-     * Queues the images the reader found on the page; the bridge reports back as they finish.
+     * Queues the images the reader found on the page; the new engine reports back as they finish.
      * A scan that runs while the chapter is still being translated only adds to the batch — the
-     * counters come from the bridge, so the bar keeps moving instead of restarting.
+     * counters come from the engine, so the bar keeps moving instead of restarting.
      */
-    fun translatePageImages(images: List<PageImage>, pageUrl: String, focus: Boolean = false) {
+    fun translatePageImages(images: List<AutoPageImage>, pageUrl: String, focus: Boolean = false) {
         if (images.isEmpty()) {
             if (!_state.value.translating && _state.value.totalImages == 0) {
                 _state.value = _state.value.copy(
@@ -658,13 +664,13 @@ class WebReaderViewModel(
             }
             return
         }
-        bridge.setPageUrl(pageUrl)
-        if (focus) bridge.prioritize(images.filter { it.visible }.map { it.src })
+        auto.setPageUrl(pageUrl)
+        if (focus) auto.prioritize(images.filter { it.visible }.map { it.src })
         _state.value = _state.value.copy(
             translating = true,
             phase = WebReaderPhase.TRANSLATING,
         )
-        bridge.translate(images)
+        auto.translate(images)
     }
 
     fun toggleAdBlock() {
@@ -678,7 +684,7 @@ class WebReaderViewModel(
     }
 
     fun clearTranslatedPages() {
-        bridge.clear()
+        auto.clear()
         draftStore.reset()
         draftWriteFailures.set(0)
         draftGeneration.incrementAndGet()
@@ -715,8 +721,8 @@ class WebReaderViewModel(
 
     fun setAutoTranslate(enabled: Boolean) {
         val current = _state.value
-        val skills = if (enabled && WebAutoSkill.DOM_HARVEST_SYNC !in current.enabledAutoSkills) {
-            current.enabledAutoSkills + WebAutoSkill.DOM_HARVEST_SYNC
+        val skills = if (enabled && AutoSkill.PAGE_SCAN !in current.enabledAutoSkills) {
+            current.enabledAutoSkills + AutoSkill.PAGE_SCAN
         } else {
             current.enabledAutoSkills
         }
@@ -736,7 +742,7 @@ class WebReaderViewModel(
         _state.update { current -> rebuildPolicy(current.copy(readerMode = enabled)) }
     }
 
-    fun toggleAutoSkill(skill: WebAutoSkill) {
+    fun toggleAutoSkill(skill: AutoSkill) {
         val current = _state.value
         val next = if (skill in current.enabledAutoSkills) {
             current.enabledAutoSkills - skill
@@ -754,7 +760,7 @@ class WebReaderViewModel(
             rebuildPolicy(
                 current.copy(
                     autoTranslate = true,
-                    enabledAutoSkills = WebAutoSkill.entries.toSet(),
+                    enabledAutoSkills = AutoSkill.entries.toSet(),
                 ),
             )
         }
@@ -762,59 +768,32 @@ class WebReaderViewModel(
             container.settingsRepository.update {
                 it.copy(
                     webAutoTranslate = true,
-                    webAutoSkills = WebAutoSkill.entries.map { skill -> skill.name }.toSet(),
+                    webAutoSkills = AutoSkill.entries.map { skill -> skill.name }.toSet(),
                 )
             }
         }
     }
 
-    /**
-     * Lifts the rate-limit shield once a page has gone through cleanly.
-     *
-     * The shield is what slows downloads and lowers the JPEG quality after a 429; keeping it on
-     * for the rest of the chapter made every later page pay for one server hiccup. Memory pressure
-     * stays on: the reduced budget is what made the page fit, so it is not lifted by a success.
-     */
-    private fun recordRecovery() {
-        if (!_state.value.rateLimitShieldActive) return
-        _state.update { current ->
-            rebuildPolicy(current.copy(rateLimitShieldActive = false))
-        }
+    /** The page-side config the rewritten scanner runs with. */
+    fun autoConfig(): AutoTranslateConfig = AutoTranslateConfig()
+
+    private fun resolveAutoSkills(names: Set<String>): Set<AutoSkill> {
+        val matched = names.mapNotNull { name -> AutoSkill.entries.firstOrNull { it.name == name } }.toSet()
+        return if (matched.isEmpty() && names.isNotEmpty()) AutoSkill.entries.toSet() else matched
     }
 
-    private fun recordSkillFeedback(oom: Boolean, rateLimited: Boolean) {
-        if (!oom && !rateLimited) return
-        _state.update { current ->
-            rebuildPolicy(
-                current.copy(
-                    memoryPressureActive = current.memoryPressureActive || oom,
-                    rateLimitShieldActive = current.rateLimitShieldActive || rateLimited,
-                ),
-            )
-        }
+    private fun AutoPhase.toReaderPhase(): WebReaderPhase = when (this) {
+        AutoPhase.IDLE -> WebReaderPhase.IDLE
+        AutoPhase.LOADING -> WebReaderPhase.LOADING
+        AutoPhase.SCANNING -> WebReaderPhase.SCANNING
+        AutoPhase.TRANSLATING -> WebReaderPhase.TRANSLATING
+        AutoPhase.PAUSED -> WebReaderPhase.PAUSED
+        AutoPhase.FINISHED -> WebReaderPhase.FINISHED
+        AutoPhase.FAILED -> WebReaderPhase.FAILED
     }
-
-    /** The DOM flags the image bridge should run with, including when auto scan is off. */
-    fun domConfigJson(): String = processingPolicy(_state.value).toDomConfigJson()
-
-    /**
-     * The policy the image bridge runs with. It keeps every enabled processing skill even when the
-     * automatic scanner is off, so pressing "Dịch ảnh" still gets native slicing, hotlink retries
-     * and the chapter-script lock instead of degrading to the manual minimum.
-     */
-    private fun processingPolicy(state: WebReaderUiState): WebAutoExecutionPolicy =
-        WebAutoTools.buildPolicy(
-            autoTranslateEnabled = true,
-            adBlockEnabled = state.adBlockEnabled,
-            readerModeEnabled = state.readerMode,
-            enabledSkills = state.enabledAutoSkills,
-            memoryPressureMode = state.memoryPressureActive,
-            rateLimitDetected = state.rateLimitShieldActive,
-            preferredMaxPixels = settings.maxPagePixels,
-        )
 
     private fun rebuildPolicy(state: WebReaderUiState): WebReaderUiState {
-        val policy = WebAutoTools.buildPolicy(
+        val policy = AutoCatalog.buildPolicy(
             autoTranslateEnabled = state.autoTranslate,
             adBlockEnabled = state.adBlockEnabled,
             readerModeEnabled = state.readerMode,
@@ -825,7 +804,7 @@ class WebReaderViewModel(
         )
         return state.copy(
             autoPolicy = policy,
-            skillSummaries = WebAutoTools.summarizeSkills(policy),
+            skillSummaries = AutoCatalog.summarizeSkills(policy),
         )
     }
 
