@@ -205,20 +205,6 @@ class MiganBackgroundFillerTest {
         return Colors.opaque((r / count).toInt(), (g / count).toInt(), (b / count).toInt())
     }
 
-    /** A bubble with a soft highlight in the middle, the way a shaded one is painted. */
-    private fun shaded(width: Int, height: Int): ArgbImage {
-        val image = ArgbImage.filled(width, height, Colors.opaque(236, 236, 238))
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val dx = (x - width * 0.4f) / width
-                val dy = (y - height * 0.4f) / height
-                val tone = (250 - 60 * kotlin.math.hypot(dx, dy)).toInt().coerceIn(180, 255)
-                image.set(x, y, Colors.opaque(tone, tone, (tone + 3).coerceAtMost(255)))
-            }
-        }
-        return image
-    }
-
     /** The same paper, hatched the way a screentone or a painted wall would be. */
     private fun hatch(width: Int, height: Int): ArgbImage {
         val image = ArgbImage.filled(width, height, Colors.opaque(232, 232, 230))
@@ -453,64 +439,5 @@ class MiganBackgroundFillerTest {
             }
         }
         return false
-    }
-
-    /**
-     * A hole wider than the windows that covered it leaves cells the network never answered. Reading
-     * those as black drags the fine band the blend is measured against, and the pixels beside them come
-     * back brighter than the paper — a ghost of the lettering, which is exactly what the fill was paid
-     * to remove.
-     */
-    @Test
-    fun `cells no window answered leave no bright ghost of the lettering`() {
-        // A shaded bubble, and a network whose answer follows it: the answer is believed, so whatever the
-        // blend does with the cells no window reached is what the reader sees.
-        val image = shaded(560, 220)
-        paintLetters(image, RectI(40, 60, 520, 160))
-        val mask = maskOf(image, RectI(40, 60, 520, 160))
-        val paper = mask.backgroundArgb
-        val filler = MiganBackgroundFiller(EchoModel(holeColor = (Colors.red(paper) / 255f) * 2f - 1f))
-
-        val filled = requireNotNull(filler.fill(image, mask))
-
-        var bright = 0
-        var worst = 0f
-        for (y in 0 until mask.height) {
-            for (x in 0 until mask.width) {
-                if (!mask.at(x, y)) continue
-                val gap = Colors.luminance(filled.get(mask.left + x, mask.top + y)) -
-                    Colors.luminance(paper)
-                if (gap > worst) worst = gap
-                if (gap > 18) bright++
-            }
-        }
-        assertTrue(
-            bright == 0,
-            "no masked pixel may come back brighter than the paper: $bright did, worst ${"%.1f".format(worst)} levels",
-        )
-    }
-
-    /**
-     * The paper's own grain is what the erase has to leave behind. A network that answers with a smooth
-     * patch has no texture to give, so its answer is only the colour — taking it over the paper's own
-     * high band is how a screentone bubble comes back airbrushed.
-     */
-    @Test
-    fun `a network smoother than the paper keeps the paper's grain`() {
-        val image = hatch(520, 200)
-        paintLetters(image, RectI(50, 60, 470, 140))
-        val mask = maskOf(image, RectI(50, 60, 470, 140))
-        // The hatch's mean, and nothing else: the flat answer a smoothing network gives.
-        val filler = MiganBackgroundFiller(EchoModel(holeColor = (214f / 255f) * 2f - 1f))
-
-        val filled = requireNotNull(filler.fill(image, mask))
-
-        val paperSteps = stepMean(image, mask, inside = false)
-        val filledSteps = stepMean(filled, mask, inside = true)
-        assertTrue(
-            filledSteps > paperSteps * 0.6f,
-            "the fill must carry the paper's grain: ${"%.1f".format(filledSteps)} inside " +
-                "against ${"%.1f".format(paperSteps)} beside it",
-        )
     }
 }

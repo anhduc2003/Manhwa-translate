@@ -1,6 +1,7 @@
 package com.manhwatranslate.ui
 
 import android.app.Application
+import android.os.Build
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,7 +12,9 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.translate.DownloadProgress
 import com.manhwatranslate.translate.FreeProviders
-import com.manhwatranslate.vision.EasyOcrModelStore
+import com.manhwatranslate.BuildConfig
+import com.manhwatranslate.translate.ModelDownloader
+import com.manhwatranslate.vision.OnnxOcrModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,10 +24,10 @@ data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val configuredKeys: Set<TranslationProviderType> = emptySet(),
     val message: String? = null,
-    val installedOcrPacks: Set<String> = emptySet(),
-    val downloadingOcrPackId: String? = null,
-    val ocrDownloadStage: String = "",
-    val ocrDownloadProgress: DownloadProgress = DownloadProgress(),
+    val installedOnnxPacks: Set<String> = emptySet(),
+    val downloadingOnnxPackId: String? = null,
+    val onnxDownloadStage: String = "",
+    val onnxDownloadProgress: DownloadProgress = DownloadProgress(),
     val hardwareStatus: String = "",
 )
 
@@ -42,7 +45,7 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(
                     settings = settings,
                     configuredKeys = readKeys(),
-                    installedOcrPacks = readInstalledOcrPacks(),
+                    installedOnnxPacks = readInstalledOnnxPacks(),
                     hardwareStatus = "${container.hardwareProfileSummary()} | ${container.onnxAccelerator.statusSummary()}",
                 )
             }
@@ -120,6 +123,19 @@ class SettingsViewModel(
         }
     }
 
+    fun testOcrServer() {
+        val settings = _state.value.settings
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Đang hỏi server PaddleOCR…")
+            val outcome = runCatching {
+                com.manhwatranslate.vision.PaddleOcrRecognizer.probe(settings.paddleOcrUrl)
+            }
+            _state.value = _state.value.copy(
+                message = outcome.getOrElse { error -> error.message ?: error.javaClass.simpleName },
+            )
+        }
+    }
+
     fun importFont(uri: Uri) {
         viewModelScope.launch {
             runCatching { container.fontStore.import(uri) }
@@ -149,57 +165,99 @@ class SettingsViewModel(
         _state.value = _state.value.copy(message = "Đã xoá font tuỳ chỉnh")
     }
 
-    fun downloadOcrPack(packId: String) {
-        if (_state.value.downloadingOcrPackId != null) return
-        val pack = container.easyOcrModelStore.packForId(packId)
+    /**
+     * Copies the chosen .gguf model into app storage and remembers its path, so a page can be
+     * translated offline without the user keeping the source file around.
+     */
+    fun downloadOnnxOcrPack(packId: String) {
+        if (_state.value.downloadingOnnxPackId != null) return
+        val pack = container.onnxOcrModelStore.packForId(packId)
         if (pack.isBuiltIn) {
-            update { it.copy(ocrProvider = OcrProviderType.EASY_OCR, onnxOcrPackId = pack.id) }
+            update { it.copy(ocrProvider = OcrProviderType.PADDLE_ONNX, onnxOcrPackId = pack.id) }
             _state.value = _state.value.copy(message = "Đã chọn gói tích hợp sẵn: ${pack.label}")
             return
         }
         viewModelScope.launch {
             _state.value = _state.value.copy(
-                downloadingOcrPackId = pack.id,
-                ocrDownloadStage = "Đang kết nối…",
-                ocrDownloadProgress = DownloadProgress(),
+                downloadingOnnxPackId = pack.id,
+                onnxDownloadStage = "Đang kết nối…",
+                onnxDownloadProgress = DownloadProgress(),
             )
             runCatching {
-                container.easyOcrModelStore.downloadPack(pack.id) { stage, progress ->
+                container.onnxOcrModelStore.downloadPack(pack.id) { stage, progress ->
                     _state.value = _state.value.copy(
-                        ocrDownloadStage = stage,
-                        ocrDownloadProgress = progress,
+                        onnxDownloadStage = stage,
+                        onnxDownloadProgress = progress,
                     )
                 }
             }.onSuccess {
                 container.settingsRepository.update {
                     it.copy(
-                        ocrProvider = OcrProviderType.EASY_OCR,
+                        ocrProvider = OcrProviderType.PADDLE_ONNX,
                         onnxOcrPackId = pack.id,
+                        onnxOcrDetPath = "",
+                        onnxOcrRecPath = "",
+                        onnxOcrDictPath = "",
                     )
                 }
                 _state.value = _state.value.copy(
-                    downloadingOcrPackId = null,
-                    ocrDownloadStage = "",
-                    ocrDownloadProgress = DownloadProgress(),
-                    installedOcrPacks = readInstalledOcrPacks(),
-                    message = "Đã cài EasyOCR: ${pack.label}",
+                    downloadingOnnxPackId = null,
+                    onnxDownloadStage = "",
+                    onnxDownloadProgress = DownloadProgress(),
+                    installedOnnxPacks = readInstalledOnnxPacks(),
+                    message = "Đã cài PaddleOCR ONNX: ${pack.label}",
                 )
             }.onFailure { error ->
                 _state.value = _state.value.copy(
-                    downloadingOcrPackId = null,
-                    ocrDownloadStage = "",
-                    ocrDownloadProgress = DownloadProgress(),
-                    message = error.message ?: "Không tải được gói EasyOCR",
+                    downloadingOnnxPackId = null,
+                    onnxDownloadStage = "",
+                    onnxDownloadProgress = DownloadProgress(),
+                    message = error.message ?: "Không tải được gói PaddleOCR ONNX",
                 )
             }
         }
     }
 
-    private fun readInstalledOcrPacks(): Set<String> =
-        EasyOcrModelStore.PRESETS
-            .filter { container.easyOcrModelStore.isPackInstalled(it.id) }
+    fun importOnnxOcrFile(uri: Uri, kind: OnnxOcrModelStore.FileKind) {
+        viewModelScope.launch {
+            runCatching { container.onnxOcrModelStore.importCustomFile(uri, kind) }
+                .onSuccess { imported ->
+                    container.settingsRepository.update { s ->
+                        val updated = when (imported.kind) {
+                            OnnxOcrModelStore.FileKind.DET -> s.copy(onnxOcrDetPath = imported.path)
+                            OnnxOcrModelStore.FileKind.REC -> s.copy(onnxOcrRecPath = imported.path)
+                            OnnxOcrModelStore.FileKind.DICT -> s.copy(onnxOcrDictPath = imported.path)
+                        }
+                        updated.copy(ocrProvider = OcrProviderType.PADDLE_ONNX)
+                    }
+                    _state.value = _state.value.copy(
+                        message = "Đã nạp ${imported.displayName} (${formatMegabytes(imported.bytes)})",
+                    )
+                }
+                .onFailure { error ->
+                    _state.value = _state.value.copy(
+                        message = error.message ?: "Không đọc được file ONNX/Dict",
+                    )
+                }
+        }
+    }
+
+    fun clearCustomOnnxOcr() {
+        update {
+            it.copy(onnxOcrDetPath = "", onnxOcrRecPath = "", onnxOcrDictPath = "")
+        }
+        _state.value = _state.value.copy(message = "Đã chuyển về gói mô hình cài sẵn")
+    }
+
+    private fun readInstalledOnnxPacks(): Set<String> =
+        OnnxOcrModelStore.PRESETS
+            .filter { container.onnxOcrModelStore.isPackInstalled(it.id) }
             .map { it.id }
             .toSet()
+
+    @Suppress("unused")
+    private fun formatMegabytes(bytes: Long): String =
+        String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 
     fun consumeMessage() {
         _state.value = _state.value.copy(message = null)

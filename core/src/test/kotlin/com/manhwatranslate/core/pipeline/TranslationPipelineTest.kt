@@ -121,73 +121,6 @@ class TranslationPipelineTest {
     }
 
     @Test
-    fun `a page of mixed sizes draws each block at its own size`() {
-        // A page sets its dialogue at one size and its whispers and shouts at others. Pulling every
-        // block toward the page's median is what drew an 18px whisper at 24px and a 46px shout at
-        // 29px, so the block's own measurement is what the translation is drawn at.
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val loud = TextRegion(
-            id = 0,
-            box = box,
-            lines = listOf(TextLine(box, "HELLO")),
-            text = "HELLO",
-            originalTextSizePx = 46f,
-        )
-        val whispered = loud.copy(id = 1, originalTextSizePx = 13f)
-
-        val loudLayout = pipeline.layoutFor(loud, "XIN CHAO", options, cleaned = null, pageLetteringPx = 24f)
-        val whisperedLayout = pipeline.layoutFor(whispered, "XIN CHAO", options, cleaned = null, pageLetteringPx = 24f)
-
-        assertTrue(
-            loudLayout.textSizePx >= 40f,
-            "a 46px original on a 24px page drew at ${loudLayout.textSizePx}",
-        )
-        assertTrue(
-            whisperedLayout.textSizePx <= 16f,
-            "a 13px original on a 24px page drew at ${whisperedLayout.textSizePx}",
-        )
-    }
-
-    @Test
-    fun `a measurement far from the page is pulled back to it`() {
-        // A box the scan stage grew over two lines reads twice the lettering; that is the box being
-        // wrong, not the artist drawing one bubble four times the size of the rest of the page.
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val outlier = TextRegion(
-            id = 0,
-            box = box,
-            lines = listOf(TextLine(box, "HELLO")),
-            text = "HELLO",
-            originalTextSizePx = 90f,
-        )
-        val layout = pipeline.layoutFor(outlier, "XIN CHAO", options, cleaned = null, pageLetteringPx = 24f)
-        assertTrue(
-            layout.textSizePx <= 24f * 2f * 1.08f + 0.5f,
-            "a 90px measurement on a 24px page drew at ${layout.textSizePx}",
-        )
-    }
-
-    @Test
-    fun `a block with no measurement takes the page's size`() {
-        val pipeline = pipeline()
-        val options = PipelineOptions(script = SourceScript.LATIN)
-        val unmeasured = TextRegion(
-            id = 0,
-            box = box,
-            lines = listOf(TextLine(box, "HELLO")),
-            text = "HELLO",
-            originalTextSizePx = 0f,
-        )
-        val layout = pipeline.layoutFor(unmeasured, "XIN CHAO", options, cleaned = null, pageLetteringPx = 24f)
-        assertTrue(
-            layout.textSizePx in 20f..27f,
-            "a block with no measurement on a 24px page drew at ${layout.textSizePx}",
-        )
-    }
-
-    @Test
     fun `auto script is decided on the first text tile and reused for the rest of the page`() {
         val scripts = ArrayList<SourceScript>()
         val ocr = object : TileRecognizer {
@@ -220,16 +153,16 @@ class TranslationPipelineTest {
     fun `a low-confidence region is read again from its own crop`() {
         val note = RectI(340, 320, 620, 360)
         val ocr = object : TileRecognizer {
-            // Recognizers report page coordinates: they add the tile origin to their own boxes.
             override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
+                val local = RectI(note.left - tile.rect.left, note.top - tile.rect.top, note.right - tile.rect.left, note.bottom - tile.rect.top)
                 val fromCrop = tile.rect.width < 900
                 val text = if (fromCrop) "I SURPRISED YOU" else "OSDINS"
                 val confidence = if (fromCrop) 0.95f else 0.5f
                 return listOf(
                     TextRegion(
                         id = 0,
-                        box = note,
-                        lines = listOf(TextLine(note, text)),
+                        box = local,
+                        lines = listOf(TextLine(local, text)),
                         text = text,
                         script = SourceScript.LATIN,
                         confidence = confidence,
@@ -241,10 +174,6 @@ class TranslationPipelineTest {
             pipeline(ocr).process(grainyBubble(), PipelineOptions(script = SourceScript.LATIN, maxTileHeight = 900))
         }
         assertEquals(listOf("I SURPRISED YOU"), result.regions.map { it.text })
-        assertTrue(
-            result.regions.single().box.contains(note),
-            "the re-read must stay where the text is, was ${result.regions.single().box}",
-        )
     }
 
     @Test

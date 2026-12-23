@@ -23,19 +23,11 @@ object OcrGeometry {
      */
     fun uprightSize(box: RectI, rotationDegrees: Float): Pair<Int, Int> {
         if (box.width <= 0 || box.height <= 0) return 0 to 0
-        val angle = abs(rotationDegrees)
-        val acute = if (angle > 90f) 180f - angle else angle
-        // Near a quarter turn the two sides swap and the inverse degenerates; the box is all the
-        // page can say then.
-        if (acute >= 40f) return box.width to box.height
-        val radians = Math.toRadians(acute.toDouble())
+        val radians = Math.toRadians(abs(rotationDegrees).toDouble())
         val c = cos(radians).toFloat()
         val s = sin(radians).toFloat()
-        // Undo the inflation the turn gave the box, which is W·cos + H·sin wide and
-        // W·sin + H·cos tall: the division by cos(2θ) is what returns the drawn size.
-        val spread = c * c - s * s
-        val width = ((box.width * c - box.height * s) / spread).roundToInt().coerceAtLeast(1)
-        val height = ((box.height * c - box.width * s) / spread).roundToInt().coerceAtLeast(1)
+        val width = (box.width * c - box.height * s).roundToInt().coerceAtLeast(1)
+        val height = (box.height * c - box.width * s).roundToInt().coerceAtLeast(1)
         return width to height
     }
 

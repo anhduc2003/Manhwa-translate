@@ -44,27 +44,13 @@ object LlmPrompt {
         }
         // Manga and manhwa read on different axes. Naming the medium keeps the model from
         // flattening Japanese honorifics into webtoon slang (or the reverse) and tells it that a
-        // vertical column is one sentence, not one line per column. An English scanlation of a
-        // manga is still right-to-left, but its lettering is horizontal: claiming tategaki there
-        // makes the model join unrelated lines into one sentence.
-        val mangaTategaki = tuning.comicMode == ComicMode.MANGA && when {
-            language == SourceLanguage.JAPANESE -> true
-            language != SourceLanguage.AUTO -> false
-            source == SourceScript.JAPANESE -> true
-            source == SourceScript.LATIN || source == SourceScript.KOREAN ||
-                source == SourceScript.CHINESE -> false
-            else -> true
-        }
-        val modeRule = when {
-            tuning.comicMode == ComicMode.MANGA && mangaTategaki ->
+        // vertical column is one sentence, not one line per column.
+        val modeRule = when (tuning.comicMode) {
+            ComicMode.MANGA ->
                 "\n- Đây là manga Nhật: đọc từ phải sang trái, thoại thường xếp thành cột dọc. " +
                     "Dịch mỗi cụm cột thành câu xuôi chiều, giữ kính ngữ và sắc thái nhân vật; " +
                     "không thêm furigana hay chú thích."
-            tuning.comicMode == ComicMode.MANGA ->
-                "\n- Đây là manga Nhật: các panel đọc từ phải sang trái, nhưng chữ trên trang " +
-                    "là chữ ngang (bản scanlation). Dịch từng dòng thành câu xuôi chiều, giữ " +
-                    "kính ngữ và tên riêng; không thêm chú thích."
-            else ->
+            ComicMode.MANHWA ->
                 "\n- Đây là manhwa/webtoon: đọc từ trên xuống, thoại ngắn và nhịp nhanh; " +
                     "giữ giọng hiện đại, không thêm chú thích."
         }

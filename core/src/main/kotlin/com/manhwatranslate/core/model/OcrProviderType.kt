@@ -9,8 +9,12 @@ enum class OcrProviderType(
         label = "ML Kit trên máy",
         hint = "Chạy offline, không cần server. Kết hợp comic-detector.onnx + ctd-seg-1024.onnx tích hợp sẵn.",
     ),
-    EASY_OCR(
-        label = "EasyOCR trên máy (ONNX)",
-        hint = "Bộ dò CTD-1024 + nhận dạng EasyOCR Gen2: Latin/Tiếng Việt tích hợp sẵn, Anh/Hàn/Nhật/Trung tải thêm. Không cần server.",
+    PADDLE_ONNX(
+        label = "PaddleOCR trên máy (ONNX)",
+        hint = "Chạy trực tiếp trong ứng dụng bằng tiny_det / tiny_rec / small_rec.onnx tích hợp sẵn, không cần server.",
+    ),
+    PADDLE_OCR(
+        label = "PaddleOCR (server)",
+        hint = "Gửi ảnh tới server PaddleOCR Hub Serving bạn tự chạy (Docker). Cần mạng tới server.",
     ),
 }

@@ -4,8 +4,6 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.layout.FaceCoverage
-import com.manhwatranslate.core.layout.TextLayout
-import com.manhwatranslate.core.model.ComicPagePlan
 import com.manhwatranslate.core.model.PageProcessingResult
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.RegionTranslation
@@ -15,10 +13,8 @@ import com.manhwatranslate.core.pipeline.PipelineOptions
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.pipeline.TranslationPipeline
 import com.manhwatranslate.core.render.PageCompositor
-import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.TextDetector
-import com.manhwatranslate.core.translate.DialogueRepairProvider
 import com.manhwatranslate.core.translate.TranslationContext
 import com.manhwatranslate.core.translate.TranslationMemory
 import com.manhwatranslate.core.translate.TranslationProvider
@@ -66,30 +62,24 @@ class TranslationEngine(
     private val memory: TranslationMemory? = null,
 ) {
 
-    private fun createPipeline(settings: AppSettings): TranslationPipeline {
-        val provider = providerResolver(settings)
-        return TranslationPipeline(
-            recognizer = recognizerResolver(settings),
-            translationService = TranslationService(
-                provider,
-                backups = backupsResolver(settings),
-                memory = memory,
-                memoryVariant = settings.translationVariant(),
-                maxParallelBatches = settings.provider.parallelBatches,
-                // A prompt-carrying backend can re-ask a line the quality gate refused; the
-                // machine-translation APIs cannot, so they keep the deterministic cleanup only.
-                repairer = provider as? DialogueRepairProvider,
-            ),
-            measurer = measurer,
-            compositor = compositor,
-            backupRecognizer = backupRecognizer,
-            textDetector = textDetector,
-            backgroundFiller = backgroundFiller,
-            colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
-            faceCoverage = faceCoverage,
-            overlapTranslationWithErase = !settings.provider.runsOnDevice,
-        )
-    }
+    private fun createPipeline(settings: AppSettings): TranslationPipeline = TranslationPipeline(
+        recognizer = recognizerResolver(settings),
+        translationService = TranslationService(
+            providerResolver(settings),
+            backups = backupsResolver(settings),
+            memory = memory,
+            memoryVariant = settings.translationVariant(),
+            maxParallelBatches = settings.provider.parallelBatches,
+        ),
+        measurer = measurer,
+        compositor = compositor,
+        backupRecognizer = backupRecognizer,
+        textDetector = textDetector,
+        backgroundFiller = backgroundFiller,
+        colorizer = colorizeModel()?.let { com.manhwatranslate.core.colorize.ColorizeEngine(it) },
+        faceCoverage = faceCoverage,
+        overlapTranslationWithErase = !settings.provider.runsOnDevice,
+    )
 
     suspend fun processPage(
         page: ArgbImage,
@@ -140,13 +130,11 @@ class TranslationEngine(
         settings: AppSettings,
     ): PageProcessingResult {
         if (result.regions.isEmpty()) return result
-        val provider = providerResolver(settings)
         val service = TranslationService(
-            provider,
+            providerResolver(settings),
             backups = backupsResolver(settings),
             memory = memory,
             memoryVariant = settings.translationVariant(),
-            repairer = provider as? DialogueRepairProvider,
         )
         val options = settings.toPipelineOptions()
         val batch = service.translate(
@@ -154,16 +142,9 @@ class TranslationEngine(
             script = options.script,
             target = options.target,
             minLetterCount = options.minLetterCount,
-            comicMode = result.comicPlan?.mode ?: options.comicMode,
         )
         val translations = mergeTranslations(result.translations, batch.translations)
-        val image = recompose(
-            cleaned = result.cleanedImage,
-            regions = result.regions,
-            translations = translations,
-            settings = settings,
-            comicPlan = result.comicPlan,
-        )
+        val image = recompose(result.cleanedImage, result.regions, translations, settings)
         return result.copy(
             image = image,
             translations = translations,
@@ -187,13 +168,7 @@ class TranslationEngine(
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-        comicPlan: ComicPagePlan? = null,
-    ): ArgbImage = createPipeline(settings).recompose(
-        cleaned,
-        regions,
-        translations,
-        if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
-    )
+    ): ArgbImage = createPipeline(settings).recompose(cleaned, regions, translations, options)
 
     /**
      * The page image and the face each block on it was set in, from one layout pass. The editor
@@ -205,73 +180,8 @@ class TranslationEngine(
         translations: List<RegionTranslation>,
         settings: AppSettings,
         options: PipelineOptions = settings.toPipelineOptions(),
-        comicPlan: ComicPagePlan? = null,
-    ): TranslationPipeline.PageRender = createPipeline(settings).render(
-        cleaned,
-        regions,
-        translations,
-        if (comicPlan != null) options.copy(comicMode = comicPlan.mode) else options,
-    )
-
-    /**
-     * One block of a page, planned the way the page's own render plans it.
-     *
-     * The editor redraws a single block while the reader drags its frame; the page's lettering
-     * size and weight come from the last full render so the block is drawn at the same size and
-     * face it will have once the page is composed again.
-     */
-    fun planItem(
-        cleaned: ArgbImage,
-        region: TextRegion,
-        translation: RegionTranslation?,
-        settings: AppSettings,
-        pageLetteringPx: Float?,
-        pageStrokeRatio: Float?,
-        forceRegionBoxContainer: Boolean = false,
-    ): RenderItem? {
-        val base = settings.toPipelineOptions()
-        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
-        return createPipeline(settings).planItem(
-            cleaned = cleaned,
-            region = region,
-            translation = translation,
-            options = options,
-            pageLetteringPx = pageLetteringPx,
-            pageStrokeRatio = pageStrokeRatio,
-        )
-    }
-
-    /** Draws one planned block onto a page bitmap the caller already holds. */
-    fun drawOnto(bitmap: android.graphics.Bitmap, page: ArgbImage, item: RenderItem) {
-        (compositor as? com.manhwatranslate.render.CanvasPageCompositor)?.drawOnto(bitmap, page, item)
-    }
-
-    /**
-     * The block a region's text lays out to under [settings], for the editor's frame tools.
-     *
-     * The editor needs the height a block takes at the width the reader just dragged, so the frame
-     * can grow to hold it instead of letting the text spill out of the frame.
-     */
-    fun layoutFor(
-        region: TextRegion,
-        text: String,
-        settings: AppSettings,
-        cleaned: ArgbImage? = null,
-        pageLetteringPx: Float? = null,
-        pageStrokeRatio: Float? = null,
-        forceRegionBoxContainer: Boolean = false,
-    ): TextLayout {
-        val base = settings.toPipelineOptions()
-        val options = if (forceRegionBoxContainer) base.copy(forceRegionBoxContainer = true) else base
-        return createPipeline(settings).layoutFor(
-            region = region,
-            text = text,
-            options = options,
-            cleaned = cleaned,
-            pageLetteringPx = pageLetteringPx,
-            pageStrokeRatio = pageStrokeRatio,
-        )
-    }
+    ): TranslationPipeline.PageRender =
+        createPipeline(settings).render(cleaned, regions, translations, options)
 
     private fun tileHeightFor(height: Int): Int =
         minOf(ImageTiler.DEFAULT_MAX_TILE_HEIGHT, maxOf(600, height / 2))

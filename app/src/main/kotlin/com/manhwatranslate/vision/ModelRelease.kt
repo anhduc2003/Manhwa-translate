@@ -32,24 +32,8 @@ internal object ModelRelease {
     const val COMIC_DETECTOR_BYTES = 11_120_765L
     const val COMIC_DETECTOR_SHA256 = "5fe9e4f576e49d4e7e8b0e029d6d3cdc252abd4694113e1cae120e62c931ea79"
 
-    /** EasyOCR gen2 CRNN recognizers (Apache-2.0), exported by the sceptre project. */
-    const val EASYOCR_LATIN_FILE = "latin_g2.onnx"
-    const val EASYOCR_LATIN_BYTES = 15_400_080L
-    const val EASYOCR_LATIN_SHA256 = "69ff1f543bb2b733708d4ab9e25d7dd3a9a25033da163698236211e36df4c787"
-
-    const val EASYOCR_ENGLISH_URL = "https://huggingface.co/xberg-io/sceptre-english_g2/resolve/main/english_g2.onnx"
-    const val EASYOCR_ENGLISH_BYTES = 15_137_937L
-    const val EASYOCR_ENGLISH_SHA256 = "29ef336a7ad835d3e16eb70f23973d0fefd7a81fe6070845850954fe1cece0db"
-
-    const val EASYOCR_KOREAN_URL = "https://huggingface.co/xberg-io/sceptre-korean_g2/resolve/main/korean_g2.onnx"
-    const val EASYOCR_KOREAN_BYTES = 16_075_476L
-    const val EASYOCR_KOREAN_SHA256 = "ccfd19e313c112999f6faa72d9e5bc4d67e11fedc96169a8de9e72c8110b3de8"
-
-    const val EASYOCR_JAPANESE_URL = "https://huggingface.co/xberg-io/sceptre-japanese_g2/resolve/main/japanese_g2.onnx"
-    const val EASYOCR_JAPANESE_BYTES = 17_315_246L
-    const val EASYOCR_JAPANESE_SHA256 = "daa18f93ff2cb5d3666fa3e0f14909d520e17c90bb49d2aa1ad633d8c4f8bd45"
-
-    const val EASYOCR_CHINESE_URL = "https://huggingface.co/xberg-io/sceptre-zh_sim_g2/resolve/main/zh_sim_g2.onnx"
-    const val EASYOCR_CHINESE_BYTES = 21_945_360L
-    const val EASYOCR_CHINESE_SHA256 = "4ce0cde647eb9305ec2ed9dfd79bd27ab573750424be2fe46daf91093dd0464f"
+    /** PaddleOCR small recognizer, 18.709 characters, Apache-2.0. */
+    const val SMALL_REC_FILE = "small_rec.onnx"
+    const val SMALL_REC_BYTES = 21_159_378L
+    const val SMALL_REC_SHA256 = "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
 }

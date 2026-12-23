@@ -358,8 +358,7 @@ enum class TranslationSpeedPreset(
     QUALITY(
         label = "Chuẩn sâu",
         shortLabel = "Chuẩn sâu",
-        hint = "Đọc mỗi dải ảnh ở độ phân giải cao hơn, luôn bật dò chữ bị sót và đọc lại mọi góc " +
-            "nghiêng, vá nền ở độ chi tiết cao hơn; chậm hơn nhưng phủ chữ và giữ nền tốt nhất.",
+        hint = "Luôn bật dò chữ bị sót và đọc lại mọi góc nghiêng; chậm hơn nhưng phủ chữ tốt nhất.",
     ),
 }
 

@@ -13,13 +13,6 @@ import kotlin.random.Random
  * itself the way PatchMatch does it: every patch searches again for a better match, and every pixel
  * takes the weighted vote of the patches that cover it.
  *
- * The page's furniture is not paper and is never copied. The bubble's own wall, a panel border or a
- * leftover stroke sits at the rim right next to the letters, and a patch centred on one carries the
- * stroke into the hole — a dark smear inside the bubble, and the outline itself left looking doubled.
- * Those pixels are told apart from paper by how far they stand from the paper around them, and only a
- * stroke that runs along the hole is withheld: a line crossing the lettering is short and the fill has
- * to continue it.
- *
  * Runs at a reduced scale so a phone can afford it. The caller puts the paper's grain back
  * afterwards, which is what keeps the upscale from looking soft.
  */
@@ -33,12 +26,7 @@ class PatchFill(
     private val cropHeight: Int,
     /** One byte per crop pixel: non-zero where the lettering has to be invented. */
     private val mask: ByteArray,
-    /**
-     * Longest side of the image the patch search runs on, which is as much detail as the fill can
-     * put back. A larger cap keeps a fine streak or a thin highlight in a panel-sized hole at a
-     * resolution the reader can see; the default is what a phone can afford per region.
-     */
-    private val maxWorkSide: Int = MAX_WORK_SIDE,
+    private val workSide: Int = 0,
     private val random: Random = Random(20261202),
 ) {
     private companion object {
@@ -66,25 +54,6 @@ class PatchFill(
         const val LOCAL_CANDIDATES = 12
         const val GLOBAL_CANDIDATES = 4
         const val LOCAL_REACH = 16
-
-        /** Radius of the window a pixel's paper is read from: wider than a wall is thick. */
-        const val PAPER_RADIUS = 4
-
-        /** How far a clean pixel may sit from the hole and still count as its ring. */
-        const val RING_REACH = 12
-
-        /** Deviation below which a pixel is texture, whatever the ring around it measures. */
-        const val STROKE_FLOOR = 24f
-
-        /** A stroke touching the hole this often is the page's furniture, not a line crossing it. */
-        const val FURNITURE_CONTACT = 8
-
-        /**
-         * Deviation that is a hard edge whatever the ring measures, in RGB levels. A painted band or a
-         * bold stroke running along the hole is part of the picture and has to be copied on; the
-         * bubble's own wall is drawn in a colour the paper it encloses is not, and stands far past it.
-         */
-        const val FURNITURE_CONTRAST = 70f
     }
 
     /** Pixels written, zero when there was nothing to rebuild. */
@@ -95,8 +64,12 @@ class PatchFill(
         for (value in unknown) if (value) unknownCount++
         if (unknownCount == 0 || unknownCount == unknown.size) return 0
 
-        val side = (WORK_SIDE_PER_ROOT_PIXEL * kotlin.math.sqrt(unknownCount.toFloat())).toInt()
-            .coerceIn(MIN_WORK_SIDE, maxWorkSide.coerceAtLeast(MIN_WORK_SIDE))
+        val side = if (workSide > 0) {
+            workSide
+        } else {
+            (WORK_SIDE_PER_ROOT_PIXEL * kotlin.math.sqrt(unknownCount.toFloat())).toInt()
+                .coerceIn(MIN_WORK_SIDE, MAX_WORK_SIDE)
+        }
         val longest = maxOf(cropWidth, cropHeight)
         val scale = maxOf(1, (longest + side - 1) / side)
         val width = (cropWidth + scale - 1) / scale
@@ -109,30 +82,15 @@ class PatchFill(
         for (index in known.indices) if (!known[index]) holes += index
         if (holes.isEmpty()) return 0
 
-        val guard = guard(colour, known, width, height)
-        if (System.getProperty("patch.debug") != null) {
-            println("PATCH furniture=${guard.furniture.count { it }} known=${known.count { it }} holes=${holes.size}")
-        }
-        val paper = BooleanArray(colour.size) { known[it] && !guard.furniture[it] }
-        if (paper.none { it }) {
-            // A crop with no paper of its own — every clean pixel is a stroke. Copying the page as it
-            // is beats leaving the hole with the lettering it replaced.
-            for (index in paper.indices) paper[index] = known[index]
-        }
-
-        // A hole cell starts at zero, which no packed colour can be, so a cell the fill has not
-        // written yet is never mistaken for one it has.
         val estimate = colour.copyOf()
-        for (index in holes) estimate[index] = 0
-        val settled = known.copyOf()
+        val filled = known.copyOf()
         val sourceX = IntArray(width * height) { -1 }
         val sourceY = IntArray(width * height) { -1 }
         val cost = LongArray(width * height) { Long.MAX_VALUE }
 
-        closeFromRim(holes, estimate, settled, paper, guard.furniture, sourceX, sourceY, cost, width, height)
-        settleUnfilled(holes, estimate, settled, guard.paperArgb, width, height)
-        refine(holes, estimate, settled, paper, guard.furniture, sourceX, sourceY, cost, width, height)
-        val readable = readableEstimate(estimate, guard.furniture, guard.paperArgb)
+        closeFromRim(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
+        resolveUnfilled(holes, estimate, width, height)
+        refine(holes, estimate, filled, known, sourceX, sourceY, cost, width, height)
 
         var painted = 0
         for (y in 0 until cropHeight) {
@@ -142,7 +100,7 @@ class PatchFill(
                 val pageY = cropTop + y
                 if (pageX < 0 || pageY < 0 || pageX >= pageWidth || pageY >= pageHeight) continue
                 pixels[pageY * pageWidth + pageX] = sampleEstimate(
-                    estimate = readable,
+                    estimate = estimate,
                     width = width,
                     height = height,
                     x = x,
@@ -159,19 +117,16 @@ class PatchFill(
      * Gives every hole pixel a colour before the refinement reads them.
      *
      * The rim walk can leave a pixel without a patch — its whole search window fell outside the
-     * crop, or nothing it could see scored — and that pixel still holds the lettering it must
-     * replace. Taking the colour from the neighbours that did resolve costs one pass; the paper
-     * around the hole is what a cell with no resolved neighbour takes.
+     * crop, or nothing it could see scored — and the estimate then keeps the buffer's zero. That
+     * zero is a black speck in the middle of the fill, which is what the reader sees as dirt on a
+     * page that had none. Taking the colour from the neighbours that did resolve costs one pass and
+     * removes the speck.
      */
-    private fun settleUnfilled(
-        holes: List<Int>,
-        estimate: IntArray,
-        settled: BooleanArray,
-        paperArgb: Int,
-        width: Int,
-        height: Int,
-    ) {
-        var remaining = holes.filter { !settled[it] }
+    private fun resolveUnfilled(holes: List<Int>, estimate: IntArray, width: Int, height: Int) {
+        val pending = holes.filter { estimate[it] == 0 }
+        if (pending.isEmpty()) return
+        val resolved = BooleanArray(width * height) { estimate[it] != 0 }
+        var remaining = pending
         while (remaining.isNotEmpty()) {
             val next = ArrayList<Int>()
             var progress = false
@@ -182,19 +137,19 @@ class PatchFill(
                 var g = 0
                 var b = 0
                 var count = 0
-                if (x > 0 && settled[index - 1]) {
+                if (x > 0 && resolved[index - 1]) {
                     val p = estimate[index - 1]
                     r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
                 }
-                if (x + 1 < width && settled[index + 1]) {
+                if (x + 1 < width && resolved[index + 1]) {
                     val p = estimate[index + 1]
                     r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
                 }
-                if (y > 0 && settled[index - width]) {
+                if (y > 0 && resolved[index - width]) {
                     val p = estimate[index - width]
                     r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
                 }
-                if (y + 1 < height && settled[index + width]) {
+                if (y + 1 < height && resolved[index + width]) {
                     val p = estimate[index + width]
                     r += Colors.red(p); g += Colors.green(p); b += Colors.blue(p); count++
                 }
@@ -203,199 +158,11 @@ class PatchFill(
                     continue
                 }
                 estimate[index] = Colors.opaque(r / count, g / count, b / count)
-                settled[index] = true
+                resolved[index] = true
                 progress = true
             }
             if (!progress) break
             remaining = next
-        }
-        for (index in remaining) {
-            estimate[index] = paperArgb
-            settled[index] = true
-        }
-    }
-
-    /**
-     * The estimate as the read-back needs it: the page's furniture is the paper behind it, not the
-     * stroke.
-     *
-     * The upscale blends the four working cells around a target, so a hole cell next to a wall would
-     * take half of the wall's colour and paint a dark rim inside the bubble. A wall keeps its own
-     * pixels on the page — they are known and are never written — but for the interpolation it reads as
-     * the paper beside the hole, which is what the hole has to meet.
-     */
-    private fun readableEstimate(estimate: IntArray, furniture: BooleanArray, paperArgb: Int): IntArray {
-        if (furniture.none { it }) return estimate
-        val readable = estimate.copyOf()
-        for (index in furniture.indices) if (furniture[index]) readable[index] = paperArgb
-        return readable
-    }
-
-    /** What the fill reads as paper, and what it must never copy: see [guard]. */
-    private class PaperGuard(val furniture: BooleanArray, val paperArgb: Int)
-
-    /**
-     * Marks the pixels that are the page's furniture rather than paper.
-     *
-     * A clean pixel is a stroke when its colour stands far from the paper its neighbourhood shows —
-     * the median of the clean pixels around it, which a wall thin enough not to fill that window is
-     * not. The threshold comes from how far the ring around the hole already deviates, so a
-     * screentone's dots, a gradient's step and a page's grain are all paper and only a real stroke is
-     * not; and of the strokes, only the ones that run along the hole are withheld. A line crossing the
-     * lettering touches the hole for a few pixels and the fill has to continue it; a wall touches it
-     * for the whole length of the bubble.
-     */
-    private fun guard(colour: IntArray, known: BooleanArray, width: Int, height: Int): PaperGuard {
-        val size = width * height
-        val deviation = FloatArray(size)
-        val window = IntArray((2 * PAPER_RADIUS + 1) * (2 * PAPER_RADIUS + 1))
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (!known[index]) continue
-                var count = 0
-                for (dy in -PAPER_RADIUS..PAPER_RADIUS step 2) {
-                    val ny = y + dy
-                    if (ny < 0 || ny >= height) continue
-                    for (dx in -PAPER_RADIUS..PAPER_RADIUS step 2) {
-                        val nx = x + dx
-                        if (nx < 0 || nx >= width) continue
-                        val neighbour = ny * width + nx
-                        if (!known[neighbour]) continue
-                        window[count++] = colour[neighbour]
-                    }
-                }
-                if (count < 5) continue
-                sortPrefix(window, count)
-                deviation[index] = Colors.distance(colour[index], window[count / 2])
-            }
-        }
-
-        val ring = ArrayList<Float>()
-        val ringReds = ArrayList<Int>()
-        val ringGreens = ArrayList<Int>()
-        val ringBlues = ArrayList<Int>()
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (!known[index]) continue
-                if (!touchesHole(known, x, y, width, height)) continue
-                ring += deviation[index]
-                val pixel = colour[index]
-                ringReds += Colors.red(pixel)
-                ringGreens += Colors.green(pixel)
-                ringBlues += Colors.blue(pixel)
-            }
-        }
-        // The median of the ring, not its mean: the wall is a minority of the paper beside the hole, and
-        // a mean would follow it half way and then judge the paper against a colour it is not.
-        val paperArgb = if (ringReds.isEmpty()) {
-            colour.firstOrNull { it != 0 } ?: Colors.opaque(255, 255, 255)
-        } else {
-            ringReds.sort(); ringGreens.sort(); ringBlues.sort()
-            val middle = ringReds.size / 2
-            Colors.opaque(ringReds[middle], ringGreens[middle], ringBlues[middle])
-        }
-        if (ring.isEmpty()) return PaperGuard(BooleanArray(size), paperArgb)
-        ring.sort()
-        val threshold = maxOf(STROKE_FLOOR, 3.5f * ring[ring.size / 2])
-        val hard = maxOf(threshold, FURNITURE_CONTRAST)
-        val candidate = BooleanArray(size)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (!known[index]) continue
-                if (deviation[index] > hard) {
-                    candidate[index] = true
-                    continue
-                }
-                // At the crop's edge the neighbourhood a pixel is read against is gone — a wall lying
-                // along the crop has only itself in its window and reads as paper there. The ring's
-                // median is the paper left to judge it by, and a stroke far past it is still a stroke.
-                val truncated = x - PAPER_RADIUS < 0 || x + PAPER_RADIUS >= width ||
-                    y - PAPER_RADIUS < 0 || y + PAPER_RADIUS >= height
-                if (truncated && Colors.distance(colour[index], paperArgb) > hard) candidate[index] = true
-            }
-        }
-        return PaperGuard(holdBackFurniture(candidate, known, width, height), paperArgb)
-    }
-
-    /** True when a clean pixel sits close enough to the hole to be part of the paper the fill reads. */
-    private fun touchesHole(known: BooleanArray, x: Int, y: Int, width: Int, height: Int): Boolean {
-        for (dy in -RING_REACH..RING_REACH) {
-            val ny = y + dy
-            if (ny < 0 || ny >= height) continue
-            for (dx in -RING_REACH..RING_REACH) {
-                val nx = x + dx
-                if (nx < 0 || nx >= width) continue
-                if (!known[ny * width + nx]) return true
-            }
-        }
-        return false
-    }
-
-    /**
-     * Keeps the strokes that run along the hole, and gives back the ones that only cross it.
-     *
-     * A stroke in contact with the hole along its whole length is the wall of the bubble or a panel
-     * border, and copying it is what smears the outline across the bubble it encloses. A line the
-     * lettering was drawn over touches the hole for a few pixels on each side — it is part of the
-     * picture and the fill exists to continue it.
-     */
-    private fun holdBackFurniture(
-        stroke: BooleanArray,
-        known: BooleanArray,
-        width: Int,
-        height: Int,
-    ): BooleanArray {
-        val furniture = BooleanArray(stroke.size)
-        val component = IntArray(stroke.size) { -1 }
-        val queue = IntArray(stroke.size)
-        var label = 0
-        for (start in stroke.indices) {
-            if (!stroke[start] || component[start] >= 0) continue
-            var head = 0
-            var tail = 0
-            var contact = 0
-            queue[tail++] = start
-            component[start] = label
-            while (head < tail) {
-                val index = queue[head++]
-                val x = index % width
-                val y = index / width
-                for (dy in -1..1) {
-                    val ny = y + dy
-                    if (ny < 0 || ny >= height) continue
-                    for (dx in -1..1) {
-                        if (dx == 0 && dy == 0) continue
-                        val nx = x + dx
-                        if (nx < 0 || nx >= width) continue
-                        if (!known[ny * width + nx]) contact++
-                        val neighbour = ny * width + nx
-                        if (!stroke[neighbour] || component[neighbour] >= 0) continue
-                        component[neighbour] = label
-                        queue[tail++] = neighbour
-                    }
-                }
-            }
-            if (contact >= FURNITURE_CONTACT) {
-                for (k in 0 until tail) furniture[queue[k]] = true
-            }
-            label++
-        }
-        return furniture
-    }
-
-    /** Sorts the first [count] entries of a sample window, which is how its median is read. */
-    private fun sortPrefix(values: IntArray, count: Int) {
-        for (i in 1 until count) {
-            val value = values[i]
-            var k = i - 1
-            while (k >= 0 && values[k] > value) {
-                values[k + 1] = values[k]
-                k--
-            }
-            values[k + 1] = value
         }
     }
 
@@ -444,16 +211,15 @@ class PatchFill(
     private fun closeFromRim(
         holes: List<Int>,
         estimate: IntArray,
-        settled: BooleanArray,
-        paper: BooleanArray,
-        furniture: BooleanArray,
+        filled: BooleanArray,
+        known: BooleanArray,
         sourceX: IntArray,
         sourceY: IntArray,
         cost: LongArray,
         width: Int,
         height: Int,
     ) {
-        val distance = rimDistance(paper, width, height)
+        val distance = rimDistance(known, width, height)
         val byDistance = holes.sortedBy { distance[it] }
         var cursor = 0
         while (cursor < byDistance.size) {
@@ -462,20 +228,19 @@ class PatchFill(
             while (end < byDistance.size && distance[byDistance[end]] == level) end++
             val batch = byDistance.subList(cursor, end)
             for (index in batch) {
-                if (settled[index]) continue
+                if (filled[index]) continue
                 val x = index % width
                 val y = index / width
                 val best = bestPatch(
                     targetX = x,
                     targetY = y,
                     estimate = estimate,
-                    settled = settled,
+                    filled = filled,
                     sourceX = sourceX,
                     sourceY = sourceY,
                     width = width,
                     height = height,
-                    paper = paper,
-                    furniture = furniture,
+                    knownSource = known,
                 ) ?: continue
                 copyPatch(
                     sourceX = best.first,
@@ -483,13 +248,12 @@ class PatchFill(
                     targetX = x,
                     targetY = y,
                     estimate = estimate,
-                    settled = settled,
-                    furniture = furniture,
+                    filled = filled,
                     width = width,
                     height = height,
                 )
             }
-            for (index in batch) if (estimate[index] != 0) settled[index] = true
+            for (index in batch) filled[index] = true
             cursor = end
         }
     }
@@ -498,9 +262,8 @@ class PatchFill(
     private fun refine(
         holes: List<Int>,
         estimate: IntArray,
-        settled: BooleanArray,
-        paper: BooleanArray,
-        furniture: BooleanArray,
+        filled: BooleanArray,
+        known: BooleanArray,
         sourceX: IntArray,
         sourceY: IntArray,
         cost: LongArray,
@@ -515,13 +278,12 @@ class PatchFill(
                     targetX = x,
                     targetY = y,
                     estimate = estimate,
-                    settled = settled,
+                    filled = filled,
                     sourceX = sourceX,
                     sourceY = sourceY,
                     width = width,
                     height = height,
-                    paper = paper,
-                    furniture = furniture,
+                    knownSource = known,
                 ) ?: return@repeat
                 sourceX[index] = best.first
                 sourceY[index] = best.second
@@ -550,10 +312,8 @@ class PatchFill(
                         val sourceColumn = sx + dx
                         if (sourceColumn < 0 || sourceColumn >= width) continue
                         val target = y * width + x
-                        if (paper[target] || !settled[target]) continue
-                        val source = sourceRow * width + sourceColumn
-                        if (!settled[source] || furniture[source]) continue
-                        val colourHere = estimate[source]
+                        if (known[target]) continue
+                        val colourHere = estimate[sourceRow * width + sourceColumn]
                         val centre = if (dx == 0 && dy == 0) vote * 4 else vote
                         sumR[target] += Colors.red(colourHere) * centre
                         sumG[target] += Colors.green(colourHere) * centre
@@ -585,17 +345,18 @@ class PatchFill(
         targetX: Int,
         targetY: Int,
         estimate: IntArray,
-        settled: BooleanArray,
+        filled: BooleanArray,
         sourceX: IntArray,
         sourceY: IntArray,
         width: Int,
         height: Int,
-        paper: BooleanArray,
-        furniture: BooleanArray,
+        knownSource: BooleanArray? = null,
     ): Triple<Int, Int, Long>? {
         var bestCost = Long.MAX_VALUE
         var bestX = -1
         var bestY = -1
+
+        fun knownHere(index: Int): Boolean = knownSource != null && knownSource[index]
 
         fun consider(candidateX: Int, candidateY: Int) {
             if (candidateX < RADIUS || candidateY < RADIUS) return
@@ -610,11 +371,8 @@ class PatchFill(
                     val targetColumn = targetX + dx
                     if (targetColumn < 0 || targetColumn >= width) continue
                     val target = targetRow * width + targetColumn
-                    if (!settled[target] || furniture[target]) continue
+                    if (!filled[target]) continue
                     val source = sourceRow * width + candidateX + dx
-                    // A cell the fill has not written still holds the lettering, and a cell of the
-                    // page's furniture is a stroke: neither is evidence about what belongs here.
-                    if (!settled[source] || furniture[source]) continue
                     val a = estimate[target]
                     val b = estimate[source]
                     val dr = Colors.red(a) - Colors.red(b)
@@ -622,7 +380,7 @@ class PatchFill(
                     val db = Colors.blue(a) - Colors.blue(b)
                     // A pixel that was on the page before the lettering covers it is proof; a pixel
                     // this fill invented is only a hint, so it counts for a quarter as much.
-                    val weight = if (paper[target]) KNOWN_WEIGHT else 1
+                    val weight = if (knownHere(target)) KNOWN_WEIGHT else 1
                     total += (dr * dr + dg * dg + db * db).toLong() * weight
                     counted += weight
                 }
@@ -676,8 +434,7 @@ class PatchFill(
         targetX: Int,
         targetY: Int,
         estimate: IntArray,
-        settled: BooleanArray,
-        furniture: BooleanArray,
+        filled: BooleanArray,
         width: Int,
         height: Int,
     ) {
@@ -685,17 +442,12 @@ class PatchFill(
             val y = targetY + dy
             if (y < 0 || y >= height) continue
             val sourceRow = sourceY + dy
-            if (sourceRow < 0 || sourceRow >= height) continue
             for (dx in -RADIUS..RADIUS) {
                 val x = targetX + dx
                 if (x < 0 || x >= width) continue
                 val target = y * width + x
-                if (settled[target]) continue
-                val sourceColumn = sourceX + dx
-                if (sourceColumn < 0 || sourceColumn >= width) continue
-                val source = sourceRow * width + sourceColumn
-                if (!settled[source] || furniture[source]) continue
-                estimate[target] = estimate[source]
+                if (filled[target]) continue
+                estimate[target] = estimate[sourceRow * width + sourceX + dx]
             }
         }
     }

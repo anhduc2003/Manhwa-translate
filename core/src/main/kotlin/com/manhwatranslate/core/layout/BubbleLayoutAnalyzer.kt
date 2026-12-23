@@ -69,19 +69,6 @@ object BubbleLayoutAnalyzer {
     /** |cos| at [FIT_QUANTILE] for directions spread evenly around the circle. */
     private const val QUANTILE_COS = 0.924f
 
-    /**
-     * How far past the lettering the interior may reach, in either direction, as a multiple of the
-     * lettering's own box.
-     *
-     * A bubble can be many times the size of the line inside it — one short caption in a tall
-     * sphere is a tenth of its height — and a caller deciding whether a measurement is really the
-     * bubble around this text has to refuse an interior that far past it, because the same shape
-     * also describes a wall missed and a ray that crossed the page. Handing back the part of the
-     * interior that scales with the lettering keeps the measurement usable there: the text is set
-     * in the bubble's own space instead of in the line box, which is a third of the size.
-     */
-    private const val MAX_INTERIOR_GROWTH = 4f
-
     /** A row this much narrower than the widest row is a bubble tail, not somewhere to set text. */
     private const val BODY_SHARE = 0.35f
     private const val SPAN_SMOOTHING = 3
@@ -173,36 +160,9 @@ object BubbleLayoutAnalyzer {
         val raw = polygonBounds(px, py, cleaned) ?: return fallback
         val spans = rowSpans(px, py, raw) ?: return fallback
         val body = bodyRows(spans.first, spans.second) ?: return fallback
-        val fitted = RectI(raw.left, raw.top + body.first, raw.right, raw.top + body.last + 1)
-        // The interior is handed back scaled to the lettering: the part of the bubble a block of
-        // this size can be set in without the caller having to believe in a shape nine times the
-        // line it surrounds. Rows outside the cap are dropped and the rest are trimmed to it, so
-        // what comes back is the bubble's own outline, closer in.
-        val capWidth = (base.width * MAX_INTERIOR_GROWTH).roundToInt()
-        val capHeight = (base.height * MAX_INTERIOR_GROWTH).roundToInt()
-        val cap = RectI(
-            base.centerX - capWidth / 2,
-            base.centerY - capHeight / 2,
-            base.centerX - capWidth / 2 + capWidth,
-            base.centerY - capHeight / 2 + capHeight,
-        )
-        val firstRow = (max(fitted.top, cap.top) - fitted.top).coerceIn(0, body.last - body.first)
-        val lastRow = (min(fitted.bottom, cap.bottom) - fitted.top).coerceIn(firstRow + 1, body.last - body.first + 1)
-        if (lastRow - firstRow < 3) return fallback
-        val bounds = RectI(fitted.left, fitted.top + firstRow, fitted.right, fitted.top + lastRow)
-        // A flat page with a border around it is not a bubble: the rays run to the page edge and
-        // the interior becomes the page, so a translation set in it is laid out across the whole
-        // page and spills out of the lettering's own box. A container that spans the page while
-        // the lettering keeps a margin from its edges is the page, not a bubble.
-        if (spansPage(bounds, base, cleaned.width, cleaned.height)) return fallback
-        val lefts = IntArray(lastRow - firstRow) { index ->
-            max(spans.first[body.first + firstRow + index], cap.left)
-        }
-        val rights = IntArray(lastRow - firstRow) { index ->
-            min(spans.second[body.first + firstRow + index], cap.right)
-        }
-        val widest = (0 until lefts.size).maxOfOrNull { rights[it] - lefts[it] } ?: 0
-        if (widest <= 0) return fallback
+        val bounds = RectI(raw.left, raw.top + body.first, raw.right, raw.top + body.last + 1)
+        val lefts = spans.first.copyOfRange(body.first, body.last + 1)
+        val rights = spans.second.copyOfRange(body.first, body.last + 1)
         smooth(lefts, rights)
         val container = TextContainer.ofSpans(
             bounds = bounds,
@@ -229,20 +189,6 @@ object BubbleLayoutAnalyzer {
 
     private fun paddingOf(box: RectI): Float =
         maxOf(2f, minOf(box.width, box.height) * 0.05f)
-
-    /**
-     * True when [interior] spans the page across or down while [lettering] keeps a margin from
-     * those edges. A bubble that really is full-bleed keeps its lettering near the edge, so it is
-     * not rejected; a page-wide interior around a block that sits well inside the page is the page.
-     */
-    private fun spansPage(interior: RectI, lettering: RectI, pageWidth: Int, pageHeight: Int): Boolean {
-        val margin = max(8, min(pageWidth, pageHeight) / 80)
-        val across = interior.left <= margin && interior.right >= pageWidth - margin &&
-            lettering.left >= margin && pageWidth - lettering.right >= margin
-        val down = interior.top <= margin && interior.bottom >= pageHeight - margin &&
-            lettering.top >= margin && pageHeight - lettering.bottom >= margin
-        return across || down
-    }
 
     private class Walls(val distance: FloatArray, val thickness: FloatArray)
 
@@ -530,63 +476,43 @@ object BubbleLayoutAnalyzer {
         image: ArgbImage,
         regions: List<TextRegion>,
         rightToLeft: Boolean = false,
-        panels: List<RectI> = emptyList(),
     ): List<TextRegion> {
         if (regions.size <= 1) return regions
-        if (panels.isNotEmpty()) {
-            val remaining = regions.toMutableList()
-            val ordered = ArrayList<TextRegion>(regions.size)
-            val sortedPanels = panels.sortedWith(
-                compareBy<RectI> { it.top / 48 }.thenBy { if (rightToLeft) -it.left else it.left },
-            )
-            for (panel in sortedPanels) {
-                val inside = remaining.filter { panel.contains(it.box.centerX, it.box.centerY) }
-                if (inside.isEmpty()) continue
-                remaining.removeAll(inside)
-                ordered += sortWithin(inside, rightToLeft)
-            }
-            if (remaining.isNotEmpty()) ordered += sortWithin(remaining, rightToLeft)
-            return ordered.mapIndexed { index, region -> region.copy(id = index) }
-        }
         val sortedByTop = regions.sortedBy { it.box.top }
-        val bands = ArrayList<MutableList<TextRegion>>()
-        var currentBand = mutableListOf(sortedByTop.first())
-        var bandBottom = sortedByTop.first().box.bottom
+        val panels = ArrayList<MutableList<TextRegion>>()
+        var currentPanel = mutableListOf(sortedByTop.first())
+        var panelBottom = sortedByTop.first().box.bottom
 
         for (index in 1 until sortedByTop.size) {
             val region = sortedByTop[index]
-            val gap = region.box.top - bandBottom
-            if (gap > 20 && hasHorizontalGutter(image, bandBottom, region.box.top)) {
-                bands += currentBand
-                currentBand = mutableListOf(region)
-                bandBottom = region.box.bottom
+            val gap = region.box.top - panelBottom
+            if (gap > 20 && hasHorizontalGutter(image, panelBottom, region.box.top)) {
+                panels += currentPanel
+                currentPanel = mutableListOf(region)
+                panelBottom = region.box.bottom
             } else {
-                currentBand += region
-                bandBottom = maxOf(bandBottom, region.box.bottom)
+                currentPanel += region
+                panelBottom = maxOf(panelBottom, region.box.bottom)
             }
         }
-        bands += currentBand
+        panels += currentPanel
 
         val ordered = ArrayList<TextRegion>(regions.size)
-        for (band in bands) {
-            ordered += sortWithin(band, rightToLeft)
+        for (panel in panels) {
+            val sorted = panel.sortedWith(
+                if (rightToLeft) {
+                    // Manga bubbles that share a row can differ by a few pixels in their top edge;
+                    // a wider row bucket keeps a right-hand bubble ahead of the left one while
+                    // still putting a genuinely lower row below.
+                    compareBy<TextRegion> { it.box.top / 48 }.thenByDescending { it.box.right }
+                } else {
+                    compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left }
+                },
+            )
+            ordered += sorted
         }
         return ordered.mapIndexed { index, region -> region.copy(id = index) }
     }
-
-    /**
-     * Reading order inside one panel: rows first, then the page direction. Manga bubbles that share
-     * a row can differ by a few pixels in their top edge; a wider row bucket keeps a right-hand
-     * bubble ahead of the left one while still putting a genuinely lower row below.
-     */
-    private fun sortWithin(regions: List<TextRegion>, rightToLeft: Boolean): List<TextRegion> =
-        regions.sortedWith(
-            if (rightToLeft) {
-                compareBy<TextRegion> { it.box.top / 48 }.thenByDescending { it.box.right }
-            } else {
-                compareBy<TextRegion> { it.box.top / 32 }.thenBy { it.box.left }
-            },
-        )
 
     private fun hasHorizontalGutter(image: ArgbImage, fromY: Int, toY: Int): Boolean {
         val yStart = (fromY + 2).coerceIn(0, image.height - 1)

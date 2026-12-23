@@ -25,8 +25,8 @@ import javax.imageio.ImageIO
 /**
  * Runs the real pipeline over a real manhwa page.
  *
- * With two arguments the page is read the way the app reads it: the bundled CTD-1024 detector and
- * EasyOCR gen2 recogniser run through the desktop ONNX Runtime, so nothing about the text boxes is
+ * With two arguments the page is read the way the app reads it: the bundled DBNet detector and
+ * PP-OCR recogniser run through the desktop ONNX Runtime, so nothing about the text boxes is
  * hand-written. With a third argument the boxes come from that JSON file instead, which is what
  * pins the OCR when a page has to be measured against a fixed reading.
  *
@@ -58,7 +58,7 @@ fun main(args: Array<String>) {
         val started = System.currentTimeMillis()
         val lines = ocr.read(source, SourceScript.LATIN)
         val readMillis = System.currentTimeMillis() - started
-        println("Máy đọc chữ: CTD-1024 + EasyOCR latin_g2 trên ONNX Runtime, nạp ${ocr.loadMillis}ms, đọc ${readMillis}ms")
+        println("Máy đọc chữ: tiny_det + small_rec trên ONNX Runtime, nạp ${ocr.loadMillis}ms, đọc ${readMillis}ms")
         println("Dòng chữ đọc được: ${lines.size}")
         writeAutoOcr(File(outDir, "${imageFile.nameWithoutExtension}-ocr-auto.json"), source, lines)
         if (truth != null) reportRecall(truth, lines)
@@ -105,30 +105,9 @@ fun main(args: Array<String>) {
     )
     val forcedEraseMode = System.getProperty("erase.mode")
         ?.let { name -> com.manhwatranslate.core.erase.EraseMode.entries.firstOrNull { it.name.equals(name, true) } }
-    val comicMode = when (System.getProperty("comicmode")?.lowercase()) {
-        "manga" -> com.manhwatranslate.core.model.ComicMode.MANGA
-        "manhwa" -> com.manhwatranslate.core.model.ComicMode.MANHWA
-        else -> com.manhwatranslate.core.model.ComicMode.MANHWA
-    }
-    val comicPreference = when (System.getProperty("comicauto")) {
-        "1", "true" -> com.manhwatranslate.core.model.ComicModePreference.AUTO
-        null -> null
-        else -> if (comicMode == com.manhwatranslate.core.model.ComicMode.MANGA) {
-            com.manhwatranslate.core.model.ComicModePreference.MANGA
-        } else {
-            com.manhwatranslate.core.model.ComicModePreference.MANHWA
-        }
-    }
     val options = PipelineOptions(
         eraseMode = forcedEraseMode ?: com.manhwatranslate.core.erase.EraseMode.AUTO,
         target = TranslationLanguage.VIETNAMESE,
-        comicMode = comicMode,
-        comicModePreference = comicPreference,
-        script = if (comicMode == com.manhwatranslate.core.model.ComicMode.MANGA) {
-            com.manhwatranslate.core.model.SourceScript.JAPANESE
-        } else {
-            com.manhwatranslate.core.model.SourceScript.AUTO
-        },
         // `-Pfont=condensed` sets every block in the shout/title face, which is how a reader picks
         // it in the settings; it is also the face whose glyph coverage a real page exposed.
         render = RenderStyle(fontMode = fontMode(System.getProperty("fontmode"))),
@@ -233,19 +212,21 @@ private fun fontMode(name: String?): com.manhwatranslate.core.layout.FontMode = 
     else -> com.manhwatranslate.core.layout.FontMode.AUTO
 }
 
-private fun openBundledOcr(): DesktopEasyOcr? {
+private fun openBundledOcr(): DesktopPaddleOcr? {
     val onnx = File("app/src/main/assets/onnx")
-    val det = File(onnx, "ctd-seg-1024.onnx")
-    val rec = File(onnx, "easyocr/latin_g2.onnx")
-    val charset = File(onnx, "easyocr/latin_g2.txt")
-    if (!det.isFile || !rec.isFile || !charset.isFile) {
+    val det = File(onnx, "tiny_det.onnx")
+    val dict = File(onnx, "small_rec_dict.json")
+    // The recognizer is fetched by the app rather than shipped, so a checkout keeps its copy in
+    // `models/`, which is gitignored; the release named in ModelRelease.kt holds the same bytes.
+    val rec = listOf(File(onnx, "small_rec.onnx"), File("models/small_rec.onnx")).firstOrNull { it.isFile }
+    if (!det.isFile || rec == null || !dict.isFile) {
         println(
-            "! thiếu mô hình: cần ${onnx.path}/ctd-seg-1024.onnx, " +
-                "easyocr/latin_g2.onnx và easyocr/latin_g2.txt",
+            "! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx, small_rec_dict.json và small_rec.onnx " +
+                "(tải small_rec.onnx từ release models-v2 vào models/)",
         )
         return null
     }
-    return DesktopEasyOcr(det.toPath(), rec.toPath(), charset.toPath())
+    return DesktopPaddleOcr(det.toPath(), rec.toPath(), dict.toPath())
 }
 
 @Serializable
@@ -554,29 +535,45 @@ private fun changedOutside(source: ArgbImage, cleaned: ArgbImage, regions: List<
     return changed
 }
 
-private fun groupLines(boxes: List<OcrBox>, pageWidth: Int): List<TextRegion> =
-    boxes.filter { it.text.isNotBlank() }
-        .sortedWith(compareBy({ it.y0 }, { it.x0 }))
-        .mapIndexed { index, box ->
-            val rect = RectI(box.x0, box.y0, box.x1, box.y1)
-            val script = when {
-                box.text.any { it in '\u3040'..'\u30FF' || it in '\u3400'..'\u9FFF' } ->
-                    SourceScript.JAPANESE
-                box.text.any { it in '\uAC00'..'\uD7A3' } -> SourceScript.KOREAN
-                else -> SourceScript.LATIN
+private fun groupLines(boxes: List<OcrBox>, pageWidth: Int): List<TextRegion> {
+    val sorted = boxes.filter { it.text.isNotBlank() }.sortedBy { it.y0 }
+    val groups = ArrayList<MutableList<OcrBox>>()
+    for (box in sorted) {
+        var placed = false
+        for (group in groups) {
+            val last = group.last()
+            val height = (last.y1 - last.y0).coerceAtLeast(1)
+            val gap = box.y0 - last.y1
+            val overlap = minOf(box.x1, last.x1) - maxOf(box.x0, last.x0)
+            val minWidth = minOf(box.x1 - box.x0, last.x1 - last.x0).coerceAtLeast(1)
+            val sameBand = kotlin.math.abs(box.x0 - last.x0) < minWidth * 0.6f
+            if (gap in -height / 2..(height * 0.9f).toInt() && overlap > minWidth * 0.45f && sameBand) {
+                group += box
+                placed = true
+                break
             }
-            TextRegion(
-                id = index,
-                box = rect,
-                lines = listOf(TextLine(rect, box.text)),
-                text = box.text,
-                script = script,
-                rotationDegrees = box.angle,
-                uprightWidthPx = if (box.angle != 0f) rect.width else 0,
-                uprightHeightPx = if (box.angle != 0f) rect.height else 0,
-            )
         }
-
+        if (!placed) groups += mutableListOf(box)
+    }
+    return groups.mapIndexed { index, group ->
+        val lines = group.map { box ->
+            TextLine(RectI(box.x0, box.y0, box.x1, box.y1), box.text)
+        }.sortedBy { it.box.top }
+        val box = lines.map { it.box }.reduce { acc, rect -> acc.union(rect) }.expanded(1)
+        val angles = group.map { it.angle }.filter { kotlin.math.abs(it) >= 1.5f }
+        val rotation = if (angles.size == group.size) angles.sorted()[angles.size / 2] else 0f
+        TextRegion(
+            id = index,
+            box = box,
+            lines = lines,
+            text = lines.joinToString(" ") { it.text },
+            script = SourceScript.LATIN,
+            rotationDegrees = rotation,
+            uprightWidthPx = if (rotation != 0f) box.width else 0,
+            uprightHeightPx = if (rotation != 0f) box.height else 0,
+        )
+    }.filter { it.letterCount > 0 }
+}
 
 /** Hands the pipeline the pre-computed regions for each tile, like an OCR would. */
 private class FixedRegions(private val regions: List<TextRegion>) : TileRecognizer {

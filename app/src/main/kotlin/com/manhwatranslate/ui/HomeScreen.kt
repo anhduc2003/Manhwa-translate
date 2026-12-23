@@ -84,7 +84,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -95,7 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.manhwatranslate.core.model.ComicModePreference
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationStatus
 import com.manhwatranslate.data.AppSettings
@@ -103,7 +102,6 @@ import com.manhwatranslate.data.SavedPage
 import com.manhwatranslate.data.WebChapterRecord
 import com.manhwatranslate.data.coverFile
 import com.manhwatranslate.ui.components.AccentPill
-import com.manhwatranslate.ui.components.AppBackdrop
 import com.manhwatranslate.ui.components.AppLogo
 import com.manhwatranslate.ui.components.CustomManhwaHeroCard
 import com.manhwatranslate.ui.components.HeroStyleConfig
@@ -115,7 +113,6 @@ import com.manhwatranslate.ui.components.SectionTitle
 import com.manhwatranslate.ui.components.StatusBadge
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
-import com.manhwatranslate.update.UpdateState
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -129,8 +126,6 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
     onOpenChapter: (String) -> Unit = {},
-    updateState: UpdateState = UpdateState(),
-    onOpenUpdate: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -188,9 +183,7 @@ fun HomeScreen(
         },
         onOpenSettings = onOpenSettings,
         onOpenWebReader = onOpenWebReader,
-        onSelectComicModePreference = { preference ->
-            viewModel.updateSettings { it.withComicModePreference(preference) }
-        },
+        onSelectComicMode = { mode -> viewModel.updateSettings { it.switchComicMode(mode) } },
         onOpenPage = onOpenPage,
         onOpenGroup = onOpenGroup,
         onDeletePage = { viewModel.deletePage(it) },
@@ -209,8 +202,6 @@ fun HomeScreen(
         onCancelProcessing = { viewModel.cancel() },
         onOpenChapter = onOpenChapter,
         onDeleteWebChapter = { viewModel.deleteWebChapter(it) },
-        updateState = updateState,
-        onOpenUpdate = onOpenUpdate,
     )
 }
 
@@ -224,29 +215,11 @@ private fun WebChapterHistoryRow(
     val accents = LocalAccents.current
     val context = LocalContext.current
     val cover = remember(record.key, record.cover) { record.coverFile(context) }
-    val rowShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onOpen,
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 5.dp,
-                shape = rowShape,
-                ambientColor = accents.accentStart.copy(alpha = 0.18f),
-                spotColor = accents.accentEnd.copy(alpha = 0.12f),
-            ),
-        shape = rowShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            Brush.linearGradient(
-                listOf(
-                    accents.glowStart.copy(alpha = 0.45f),
-                    accents.glowEnd.copy(alpha = 0.30f),
-                    accents.hairline,
-                ),
-            ),
-        ),
+        modifier = modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -308,7 +281,7 @@ internal fun HomeContent(
     onCapture: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
-    onSelectComicModePreference: (ComicModePreference) -> Unit = {},
+    onSelectComicMode: (ComicMode) -> Unit = {},
     onOpenPage: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onDeletePage: (String) -> Unit,
@@ -324,12 +297,9 @@ internal fun HomeContent(
     onCancelProcessing: () -> Unit,
     onOpenChapter: (String) -> Unit = {},
     onDeleteWebChapter: (String) -> Unit = {},
-    initialTab: Int = 0,
-    updateState: UpdateState = UpdateState(),
-    onOpenUpdate: () -> Unit = {},
 ) {
     // 0 = Trang chủ, 2 = Thư viện (Tab 1 mở Đọc web, Tab 3 mở Cài đặt)
-    var activeTab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
 
     val historyBatches = remember(state.pages, state.groups) { libraryGroups(state.pages, state.groups) }
@@ -341,195 +311,191 @@ internal fun HomeContent(
     val pageBounds = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
 
     val accents = LocalAccents.current
-    AppBackdrop {
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbar) },
-            contentWindowInsets = WindowInsets(0),
-            topBar = {
-                ResponsiveContentFrame(maxWidth = 820.dp) {
-                    HomeHeader(
-                        title = if (activeTab == 2) "Thư viện" else "Manhwa Translate",
-                        subtitle = if (activeTab == 2) "Trang đã dịch và nhóm ảnh" else "Dịch truyện tranh bằng AI",
-                        onOpenSettings = onOpenSettings,
-                        onOpenWebReader = onOpenWebReader,
-                    )
-                }
-            },
-            bottomBar = {
-                ManhwaBottomNavBar(
-                    selectedIndex = activeTab,
-                    onSelect = { index ->
-                        when (index) {
-                            0 -> activeTab = 0
-                            1 -> onOpenWebReader()
-                            2 -> activeTab = 2
-                            3 -> onOpenSettings()
-                        }
-                    },
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            ResponsiveContentFrame(maxWidth = 820.dp) {
+                HomeHeader(
+                    title = if (activeTab == 2) "Thư viện" else "Manhwa Translate",
+                    onOpenSettings = onOpenSettings,
+                    onOpenWebReader = onOpenWebReader,
                 )
-            },
-            containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onBackground,
-        ) { padding ->
-            BoxWithConstraints(
+            }
+        },
+        bottomBar = {
+            ManhwaBottomNavBar(
+                selectedIndex = activeTab,
+                onSelect = { index ->
+                    when (index) {
+                        0 -> activeTab = 0
+                        1 -> onOpenWebReader()
+                        2 -> activeTab = 2
+                        3 -> onOpenSettings()
+                    }
+                },
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            val gridColumns = when {
+                maxWidth >= 840.dp -> 4
+                maxWidth >= 560.dp -> 3
+                else -> 2
+            }
+            val heroStyle = remember(accents) {
+                HeroStyleConfig(
+                    cornerRadius = 28.dp,
+                    gradientColors = listOf(accents.heroStart, accents.heroMiddle, accents.heroEnd),
+                    borderColors = listOf(accents.glowStart, accents.glowEnd, accents.heroEnd.copy(alpha = 0.88f)),
+                    titleColor = accents.onHero,
+                    subtitleColor = accents.onHeroMuted,
+                    primaryBtnBg = accents.heroButton,
+                    primaryBtnContent = accents.onHeroButton,
+                    artAlpha = 0.48f,
+                    monochromeArt = true,
+                    artWidthFraction = 0.68f,
+                )
+            }
+
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                val gridColumns = when {
-                    maxWidth >= 840.dp -> 4
-                    maxWidth >= 560.dp -> 3
-                    else -> 2
-                }
-                val heroStyle = remember(accents) {
-                    HeroStyleConfig(
-                        cornerRadius = 28.dp,
-                        gradientColors = listOf(accents.heroStart, accents.heroMiddle, accents.heroEnd),
-                        borderColors = listOf(accents.glowStart, accents.glowEnd, accents.heroEnd.copy(alpha = 0.88f)),
-                        titleColor = accents.onHero,
-                        subtitleColor = accents.onHeroMuted,
-                        primaryBtnBg = accents.heroButton,
-                        primaryBtnContent = accents.onHeroButton,
-                        artAlpha = 0.48f,
-                        monochromeArt = true,
-                        artWidthFraction = 0.68f,
-                    )
-                }
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(accents.accentStart.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(360f, 0f),
+                            radius = 760f,
+                        ),
+                    ),
+            )
 
-                ResponsiveContentFrame(maxWidth = 820.dp, modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = activeTab,
-                        transitionSpec = { Motion.horizontalTabSlide(forward = targetState > initialState) },
-                        label = "homeTabSlide",
-                    ) { tab ->
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            if (tab == 0) {
-                                if (updateState.hasUpdate && !updateState.dialogVisible) {
-                                    item(key = "updateBanner") {
-                                        UpdateBanner(
-                                            state = updateState,
-                                            onClick = onOpenUpdate,
-                                            modifier = Modifier.animateItem(),
-                                        )
+            ResponsiveContentFrame(maxWidth = 820.dp, modifier = Modifier.fillMaxSize()) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { Motion.horizontalTabSlide(forward = targetState > initialState) },
+                    label = "homeTabSlide",
+                ) { tab ->
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (tab == 0) {
+                            item(key = "hero") {
+                                val latestThumb = remember(state.pages) {
+                                    state.pages.firstOrNull()?.let { page ->
+                                        File(context.filesDir, "pages/${page.id}/${page.fileNameThumb}")
                                     }
                                 }
-                                item(key = "hero") {
-                                    val latestThumb = remember(state.pages) {
-                                        state.pages.firstOrNull()?.let { page ->
-                                            File(context.filesDir, "pages/${page.id}/${page.fileNameThumb}")
-                                        }
-                                    }
-                                    CustomManhwaHeroCard(
-                                        onPickImages = onPickImages,
-                                        onCapture = onCapture,
-                                        artModel = latestThumb,
-                                        style = heroStyle,
-                                    )
-                                }
+                                CustomManhwaHeroCard(
+                                    onPickImages = onPickImages,
+                                    onCapture = onCapture,
+                                    artModel = latestThumb,
+                                    style = heroStyle,
+                                )
+                            }
 
-                                item(key = "config") {
-                                    ConfigRow(
-                                        settings = state.settings,
-                                        onOpenSettings = onOpenSettings,
-                                        onSelectComicModePreference = onSelectComicModePreference,
-                                    )
-                                }
+                            item(key = "config") {
+                                ConfigRow(
+                                    settings = state.settings,
+                                    onOpenSettings = onOpenSettings,
+                                    onSelectComicMode = onSelectComicMode,
+                                )
+                            }
 
-                                if (state.webHistory.isNotEmpty()) {
-                                    item(key = "webHistoryTitle") {
-                                        SectionTitle(
-                                            text = "Chương web đã dịch",
-                                            trailing = "${state.webHistory.size} chương",
-                                            modifier = Modifier.animateItem(),
-                                        )
-                                    }
-                                    items(state.webHistory, key = { "web-" + it.key }) { record ->
-                                        WebChapterHistoryRow(
-                                            record = record,
-                                            onOpen = { onOpenChapter(record.url) },
-                                            onDelete = { onDeleteWebChapter(record.url) },
-                                            modifier = Modifier.animateItem(),
-                                        )
-                                    }
-                                }
-
-                                item(key = "historyTitle") {
+                            if (state.webHistory.isNotEmpty()) {
+                                item(key = "webHistoryTitle") {
                                     SectionTitle(
-                                        text = "Lịch sử dịch",
-                                        trailing = if (state.pages.isEmpty()) null else "${state.pages.size} trang",
+                                        text = "Chương web đã dịch",
+                                        trailing = "${state.webHistory.size} chương",
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
+                                items(state.webHistory, key = { "web-" + it.key }) { record ->
+                                    WebChapterHistoryRow(
+                                        record = record,
+                                        onOpen = { onOpenChapter(record.url) },
+                                        onDelete = { onDeleteWebChapter(record.url) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+                            }
 
-                                if (historyBatches.isEmpty() && loosePages.isEmpty()) {
-                                    item(key = "emptyHome") {
-                                        EmptyLibrary(
-                                            onPickImages = onPickImages,
-                                            modifier = Modifier.animateItem(),
-                                        )
-                                    }
-                                }
-                                if (loosePages.isNotEmpty()) {
-                                    // The hero/history cards used a fixed two-column row while the
-                                    // gridColumns value above was computed and never read; on a tablet
-                                    // the same cards sat tiny in a wide window. Chunk by the real count.
-                                    items(loosePages.chunked(gridColumns), key = { row -> "home-loose-" + row.joinToString("-") { it.id } }) { rowPages ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().animateItem(),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            rowPages.forEach { page ->
-                                                Box(Modifier.weight(1f)) {
-                                                    PageCard(page = page, onOpen = { onOpenPage(page.id) }, onDelete = { onDeletePages(setOf(page.id)) })
-                                                }
-                                            }
-                                            repeat(gridColumns - rowPages.size) { Spacer(Modifier.weight(1f)) }
-                                        }
-                                    }
-                                }
-                                if (historyBatches.isNotEmpty()) {
-                                    items(historyBatches, key = { it.groupId }) { batch ->
-                                        LibraryGroupCard(
-                                            group = batch,
-                                            onOpen = { onOpenGroup(batch.groupId) },
-                                            onDelete = { onDeleteGroup(batch.groupId) },
-                                            onAddImages = { onAddImagesToGroup(batch.groupId) },
-                                            modifier = Modifier.animateItem(),
-                                        )
-                                    }
-                                }
-                            } else {
-                                librarySection(
-                                    groups = historyBatches,
-                                    loosePages = loosePages,
-                                    groupSelection = groupSelection,
-                                    pageSelection = pageSelection,
-                                    drag = drag,
-                                    groupBounds = groupBounds,
-                                    pageBounds = pageBounds,
-                                    onOpenGroup = onOpenGroup,
-                                    onOpenPage = onOpenPage,
-                                    onDeleteGroup = onDeleteGroup,
-                                    onDeleteGroups = onDeleteGroups,
-                                    onRenameGroup = onRenameGroup,
-                                    onMergeGroups = onMergeGroups,
-                                    onAddImagesToGroup = onAddImagesToGroup,
-                                    onDeletePages = onDeletePages,
-                                    onGroupPages = onGroupPages,
-                                    onMovePagesToGroup = onMovePagesToGroup,
-                                    onPickImages = onPickImages,
+                            item(key = "historyTitle") {
+                                SectionTitle(
+                                    text = "Lịch sử dịch",
+                                    trailing = if (state.pages.isEmpty()) null else "${state.pages.size} trang",
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
+
+                            if (historyBatches.isEmpty() && loosePages.isEmpty()) {
+                                item(key = "emptyHome") {
+                                    EmptyLibrary(
+                                        onPickImages = onPickImages,
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+                            }
+                            if (loosePages.isNotEmpty()) {
+                                items(loosePages.chunked(2), key = { row -> "home-loose-" + row.joinToString("-") { it.id } }) { rowPages ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().animateItem(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        rowPages.forEach { page ->
+                                            Box(Modifier.weight(1f)) {
+                                                PageCard(page = page, onOpen = { onOpenPage(page.id) }, onDelete = { onDeletePages(setOf(page.id)) })
+                                            }
+                                        }
+                                        repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                            }
+                            if (historyBatches.isNotEmpty()) {
+                                items(historyBatches, key = { it.groupId }) { batch ->
+                                    LibraryGroupCard(
+                                        group = batch,
+                                        onOpen = { onOpenGroup(batch.groupId) },
+                                        onDelete = { onDeleteGroup(batch.groupId) },
+                                        onAddImages = { onAddImagesToGroup(batch.groupId) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+                            }
+                        } else {
+                            librarySection(
+                                groups = historyBatches,
+                                loosePages = loosePages,
+                                groupSelection = groupSelection,
+                                pageSelection = pageSelection,
+                                drag = drag,
+                                groupBounds = groupBounds,
+                                pageBounds = pageBounds,
+                                onOpenGroup = onOpenGroup,
+                                onOpenPage = onOpenPage,
+                                onDeleteGroup = onDeleteGroup,
+                                onDeleteGroups = onDeleteGroups,
+                                onRenameGroup = onRenameGroup,
+                                onMergeGroups = onMergeGroups,
+                                onAddImagesToGroup = onAddImagesToGroup,
+                                onDeletePages = onDeletePages,
+                                onGroupPages = onGroupPages,
+                                onMovePagesToGroup = onMovePagesToGroup,
+                                onPickImages = onPickImages,
+                            )
                         }
                     }
                 }
             }
         }
-
     }
 
     state.processing?.let { processing ->
@@ -540,7 +506,6 @@ internal fun HomeContent(
 @Composable
 private fun HomeHeader(
     title: String,
-    subtitle: String,
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
 ) {
@@ -554,21 +519,13 @@ private fun HomeHeader(
     ) {
         AppLogo(size = 34.dp)
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         IconButton(onClick = onOpenSettings) {
             Surface(
                 shape = CircleShape,
@@ -614,9 +571,8 @@ private fun HomeHeader(
 private fun ConfigRow(
     settings: AppSettings,
     onOpenSettings: () -> Unit,
-    onSelectComicModePreference: (ComicModePreference) -> Unit,
+    onSelectComicMode: (ComicMode) -> Unit,
 ) {
-    val accents = LocalAccents.current
     GroupCard(glowBorder = true) {
         Row(
             modifier = Modifier
@@ -679,38 +635,32 @@ private fun ConfigRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ComicModePreference.entries.forEach { preference ->
-                val selected = settings.comicModePreference == preference
-                val chipShape = RoundedCornerShape(50)
-                Box(
-                    modifier = Modifier
-                        .clip(chipShape)
-                        .background(
-                            if (selected) {
-                                Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd))
-                            } else {
-                                SolidColor(accents.chipBg)
-                            },
-                        )
-                        .then(
-                            if (selected) {
-                                Modifier
-                            } else {
-                                Modifier.border(1.dp, accents.hairline, chipShape)
-                            },
-                        )
-                        .clickable { onSelectComicModePreference(preference) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+            ComicMode.entries.forEach { mode ->
+                val selected = settings.comicMode == mode
+                Surface(
+                    onClick = { onSelectComicMode(mode) },
+                    shape = RoundedCornerShape(50),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    border = if (selected) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f))
+                    } else {
+                        null
+                    },
                 ) {
                     Text(
-                        text = preference.shortLabel,
+                        text = mode.shortLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) {
-                            accents.onChipSelected
+                            MaterialTheme.colorScheme.onSecondaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                     )
                 }
             }
@@ -735,37 +685,17 @@ internal fun EmptyLibrary(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(112.dp)
+                            .size(108.dp)
                             .background(
                                 Brush.radialGradient(
                                     listOf(accents.glowStart.copy(alpha = 0.30f), Color.Transparent),
                                 ),
                             ),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(80.dp)
-                            .clip(CircleShape)
-                            .background(accents.chipBg.copy(alpha = 0.55f))
-                            .border(
-                                1.dp,
-                                Brush.sweepGradient(
-                                    listOf(
-                                        accents.glowStart.copy(alpha = 0.9f),
-                                        accents.glowEnd.copy(alpha = 0.45f),
-                                        accents.glowStart.copy(alpha = 0.9f),
-                                    ),
-                                ),
-                                CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IconTile(
-                            icon = Icons.Outlined.PhotoLibrary,
-                            size = 54.dp,
-                            gradient = true,
-                        )
-                    }
+                    IconTile(
+                        icon = Icons.Outlined.PhotoLibrary,
+                        size = 56.dp,
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -780,19 +710,17 @@ internal fun EmptyLibrary(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Brush.horizontalGradient(listOf(accents.accentStart, accents.accentEnd)))
-                        .clickable(onClick = onPickImages)
-                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                OutlinedButton(
+                    onClick = onPickImages,
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(
+                            listOf(accents.glowStart.copy(alpha = 0.9f), accents.glowEnd.copy(alpha = 0.7f)),
+                        ),
+                    ),
                 ) {
-                    Text(
-                        text = "Chọn ảnh đầu tiên",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accents.onChipSelected,
-                    )
+                    Text("Chọn ảnh đầu tiên")
                 }
             }
             EmptyLibraryDunes(accent = accents.glowStart, modifier = Modifier.fillMaxWidth().height(52.dp))
@@ -839,28 +767,11 @@ internal fun PageCard(
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val accents = LocalAccents.current
-    val cardShape = RoundedCornerShape(22.dp)
     Surface(
-        modifier = modifier
-            .shadow(
-                elevation = 6.dp,
-                shape = cardShape,
-                ambientColor = accents.accentStart.copy(alpha = 0.20f),
-                spotColor = accents.accentEnd.copy(alpha = 0.14f),
-            )
-            .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
-        shape = cardShape,
+        modifier = modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            Brush.linearGradient(
-                listOf(
-                    accents.glowStart.copy(alpha = 0.45f),
-                    accents.glowEnd.copy(alpha = 0.30f),
-                    accents.hairline,
-                ),
-            ),
-        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column {
             Box {
@@ -874,19 +785,6 @@ internal fun PageCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.74f),
-                )
-                // A bottom fade keeps the page count and the delete button readable on a
-                // bright thumbnail, where white-on-white used to disappear.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
-                            ),
-                        ),
                 )
                 if (accents.imageScrim.alpha > 0f) {
                     Box(
@@ -988,7 +886,7 @@ internal fun ProcessingDialog(state: ProcessingState, onCancel: () -> Unit) {
     val accents = LocalAccents.current
     val progress by animateFloatAsState(
         targetValue = state.progress.coerceIn(0f, 1f),
-        animationSpec = tween(Motion.Screen, easing = Motion.Emphasized),
+        animationSpec = tween(360),
         label = "processing",
     )
     var visible by remember { mutableStateOf(false) }

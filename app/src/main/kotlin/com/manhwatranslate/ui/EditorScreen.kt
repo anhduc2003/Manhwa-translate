@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -94,7 +93,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -140,7 +138,6 @@ import com.manhwatranslate.ui.editor.FindReplaceDialog
 import com.manhwatranslate.ui.editor.ToolCategoryBar
 import com.manhwatranslate.ui.editor.ToolControlContent
 import com.manhwatranslate.ui.editor.TranslatorNoteDialog
-import com.manhwatranslate.ui.theme.CanvasColors
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import kotlin.math.abs
@@ -149,9 +146,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.compose.material3.Button
-
-/** How often the block under a dragged frame is re-wrapped, in milliseconds. */
-private const val PREVIEW_INTERVAL_MS = 40L
 
 @Composable
 fun EditorScreen(
@@ -398,7 +392,6 @@ internal fun EditorContent(
                     onSelectRegion = { viewModel.selectRegion(it) },
                     onMoveRegion = { dx, dy -> viewModel.moveSelectedRegionBy(dx, dy) },
                     onResizeRegion = { box -> viewModel.resizeSelectedRegion(box) },
-                    onPreviewResize = { box -> viewModel.previewResizeSelected(box) },
                     onDragLine = { start, end -> viewModel.applyRetouchLine(start, end) },
                     onDragRect = { rect ->
                         when (state.activeTool) {
@@ -741,8 +734,6 @@ private fun InteractiveCanvasViewport(
     onSelectRegion: (Int?) -> Unit,
     onMoveRegion: (Int, Int) -> Unit,
     onResizeRegion: (RectI) -> Unit,
-    /** Re-wraps the selected block for a frame the reader is still dragging; returns the frame. */
-    onPreviewResize: (RectI) -> RectI?,
     onDragLine: (PointF2, PointF2) -> Unit,
     onDragRect: (RectI) -> Unit,
     onBrushStroke: (List<PointF2>) -> Unit,
@@ -759,7 +750,6 @@ private fun InteractiveCanvasViewport(
     var previewRectEnd by remember { mutableStateOf<Offset?>(null) }
     var previewMoveDelta by remember { mutableStateOf(Offset.Zero) }
     var previewResizeBox by remember { mutableStateOf<RectI?>(null) }
-    var lastPreviewAt by remember { mutableLongStateOf(0L) }
     val previewStroke = remember { mutableStateListOf<PointF2>() }
 
     val accents = LocalAccents.current
@@ -882,10 +872,6 @@ private fun InteractiveCanvasViewport(
                     val selected = currentRegions.firstOrNull { it.id == currentSelectedId }
                     val locked = selected?.styleOverride?.locked == true
 
-                    previewResizeBox = null
-                    previewMoveDelta = Offset.Zero
-                    lastPreviewAt = 0L
-
                     var dragCorner: DragCorner? = null
                     var draggingMove = false
                     if (mode == ToolInteractionMode.REGION_MANIPULATION && selected != null && !locked) {
@@ -909,7 +895,6 @@ private fun InteractiveCanvasViewport(
                     var multiTouchUsed = false
                     var movedPx = 0f
                     var lastScreen = firstDown.position
-                    var lastResizeBox: RectI? = null
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -922,7 +907,6 @@ private fun InteractiveCanvasViewport(
                             previewRectEnd = null
                             previewMoveDelta = Offset.Zero
                             previewResizeBox = null
-                            lastResizeBox = null
                             previewStroke.clear()
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
@@ -960,25 +944,11 @@ private fun InteractiveCanvasViewport(
                                     val b = selected.box
                                     val ix = curImg.x.roundToInt()
                                     val iy = curImg.y.roundToInt()
-                                    val dragged = when (dragCorner) {
+                                    previewResizeBox = when (dragCorner) {
                                         DragCorner.TOP_LEFT -> RectI(min(ix, b.right - 20), min(iy, b.bottom - 20), b.right, b.bottom)
                                         DragCorner.TOP_RIGHT -> RectI(b.left, min(iy, b.bottom - 20), max(ix, b.left + 20), b.bottom)
                                         DragCorner.BOTTOM_LEFT -> RectI(min(ix, b.right - 20), b.top, b.right, max(iy, b.top + 20))
                                         DragCorner.BOTTOM_RIGHT -> RectI(b.left, b.top, max(ix, b.left + 20), max(iy, b.top + 20))
-                                    }
-                                    if (movedPx > 4f) {
-                                        lastResizeBox = dragged
-                                        // The text follows the frame while it is dragged, not only
-                                        // when it is let go. The outline keeps the last fitted box
-                                        // between previews instead of snapping back to the raw
-                                        // pointer box, which is what made the frame flicker.
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
-                                            lastPreviewAt = now
-                                            previewResizeBox = onPreviewResize(dragged) ?: dragged
-                                        } else if (previewResizeBox == null) {
-                                            previewResizeBox = dragged
-                                        }
                                     }
                                     change.consume()
                                 } else if (draggingMove) {
@@ -1030,12 +1000,12 @@ private fun InteractiveCanvasViewport(
                                 }
                             }
                             ToolInteractionMode.REGION_MANIPULATION, ToolInteractionMode.INSTANT_OR_PANEL -> {
-                                val finalResize = lastResizeBox
+                                val resized = previewResizeBox
                                 val moved = previewMoveDelta
                                 previewResizeBox = null
                                 previewMoveDelta = Offset.Zero
                                 when {
-                                    finalResize != null -> onResizeRegion(finalResize)
+                                    resized != null -> onResizeRegion(resized)
                                     draggingMove && !wasTap -> onMoveRegion(moved.x.roundToInt(), moved.y.roundToInt())
                                     wasTap && !currentLockPan -> {
                                         val ix = startImg.x.roundToInt()
@@ -1075,7 +1045,7 @@ private fun InteractiveCanvasViewport(
                 if (showGrid) {
                     val gridStep = max(60f, bitmap.width / 8f)
                     val gridStroke = max(1f, 1.2f / scale)
-                    val gridColor = CanvasColors.Grid
+                    val gridColor = Color(0x55B66CFF)
                     var gx = gridStep
                     while (gx < bitmap.width) {
                         drawLine(gridColor, Offset(gx, 0f), Offset(gx, bitmap.height.toFloat()), strokeWidth = gridStroke)
@@ -1087,7 +1057,7 @@ private fun InteractiveCanvasViewport(
                         gy += gridStep
                     }
                     drawLine(
-                        color = CanvasColors.Preview,
+                        color = Color(0x88F04CB8),
                         start = Offset(bitmap.width / 2f, 0f),
                         end = Offset(bitmap.width / 2f, bitmap.height.toFloat()),
                         strokeWidth = gridStroke * 1.5f,
@@ -1111,9 +1081,11 @@ private fun InteractiveCanvasViewport(
                             else -> region.box
                         }
                         val color = when {
-                            region.id == pendingMergeSourceId -> CanvasColors.MergeSource
+                            region.id == pendingMergeSourceId -> Color(0xFFF04CB8)
                             selected -> accents.selection
-                            else -> CanvasColors.regionOutline(hidden = isHidden, locked = isLocked)
+                            isHidden -> Color(0x8894A3B8)
+                            isLocked -> Color(0xFFE5B04B)
+                            else -> Color(0xFFB66CFF)
                         }
                         val rectSize = Size(displayBox.width.toFloat(), displayBox.height.toFloat())
                         val topLeft = Offset(displayBox.left.toFloat(), displayBox.top.toFloat())
@@ -1207,10 +1179,10 @@ private fun InteractiveCanvasViewport(
                     }
                     val previewColor = when (activeTool) {
                         EditorTool.BRUSH_PAINT -> Color(brushColorArgb).copy(alpha = 0.7f)
-                        EditorTool.SMART_INPAINT_BRUSH -> CanvasColors.InpaintBrush
-                        EditorTool.RESTORE_ORIGINAL_BRUSH -> CanvasColors.RestoreBrush
-                        EditorTool.PIXELATE_BRUSH -> CanvasColors.PixelateBrush
-                        else -> CanvasColors.DefaultBrush
+                        EditorTool.SMART_INPAINT_BRUSH -> Color(0x88F04CB8)
+                        EditorTool.RESTORE_ORIGINAL_BRUSH -> Color(0x8822C55E)
+                        EditorTool.PIXELATE_BRUSH -> Color(0x88D9A441)
+                        else -> Color(0x88B66CFF)
                     }
                     drawPath(
                         path = path,
@@ -1231,9 +1203,9 @@ private fun InteractiveCanvasViewport(
                     val cy = cloneAnchor.y
                     val r = max(12f, 14f / scale)
                     val w = max(1.5f, 2f / scale)
-                    drawCircle(CanvasColors.CloneAnchor, radius = r, center = Offset(cx, cy), style = Stroke(width = w))
-                    drawLine(CanvasColors.CloneAnchor, Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
-                    drawLine(CanvasColors.CloneAnchor, Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
+                    drawCircle(Color(0xFFF04CB8), radius = r, center = Offset(cx, cy), style = Stroke(width = w))
+                    drawLine(Color(0xFFF04CB8), Offset(cx - r * 1.4f, cy), Offset(cx + r * 1.4f, cy), strokeWidth = w)
+                    drawLine(Color(0xFFF04CB8), Offset(cx, cy - r * 1.4f), Offset(cx, cy + r * 1.4f), strokeWidth = w)
                 }
             }
         }
@@ -1458,11 +1430,7 @@ private fun RegionChip(
         label = "chipContent",
     )
     Surface(
-        // The chip is short, but the touch area reaches the 48dp Material minimum so a
-        // region is not missed by a few pixels when picking one with a thumb.
-        modifier = Modifier
-            .sizeIn(minHeight = 48.dp)
-            .clickable(onClick = onClick),
+        modifier = Modifier.clickable(onClick = onClick),
         shape = CircleShape,
         color = container,
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null,
@@ -1470,7 +1438,6 @@ private fun RegionChip(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
         ) {
             if (locked) {
                 Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(12.dp), tint = content)

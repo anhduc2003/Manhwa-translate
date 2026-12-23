@@ -26,19 +26,10 @@ object RegionGrouper {
     private const val PAPER_TOLERANCE = 26f
     /** Share of a band that must be paper before the gap counts as empty despite a few ink pixels. */
     private const val PAPER_SHARE = 0.86f
-    /** How far from the band's paper a run of pixels must sit to belong to a drawn edge. */
-    private const val WALL_LUMINANCE = 55f
-    /** Share of the gap's width one continuous run of edge pixels must cover to be a wall. */
-    private const val WALL_RUN_SHARE = 0.4f
 
     data class Options(
-        /**
-         * Largest vertical gap between two blocks of the same bubble, as a share of their line
-         * height. Manhwa bubbles are set with a leading of about one line height, and a 0.9 share
-         * cut every bubble whose leading was a little looser into one block per line, so each line
-         * was translated as a sentence of its own.
-         */
-        val maxGapRatio: Float = 1.2f,
+        /** Largest vertical gap between two blocks of the same bubble, as a share of their line height. */
+        val maxGapRatio: Float = 0.9f,
         /** Share of the narrower block's width that must overlap horizontally. */
         val minHorizontalOverlap: Float = 0.35f,
         /** Two blocks never join when the result would be taller than this many of their heights. */
@@ -51,14 +42,6 @@ object RegionGrouper {
         val maxColumnWidthRatio: Float = 8f,
         /** Luminance spread of the band between two blocks still counted as quiet bubble paper. */
         val quietBandSpread: Float = 24f,
-        /**
-         * Page rows where a panel ends and the next begins. Two blocks on opposite sides of one
-         * of these rows belong to different panels, even when their x ranges overlap and the gap
-         * looks like one tall bubble's line spacing. Manga pages put a bubble at the bottom of one
-         * panel and another at the top of the next; without this cut the columns of both are
-         * merged into one region and translated as a single sentence.
-         */
-        val horizontalCuts: List<Int> = emptyList(),
         /**
          * Joins side-by-side Japanese columns into one tategaki block. Manhwa mode keeps this off
          * so a Korean/Chinese webtoon's tall boxes are never read as a manga column.
@@ -101,20 +84,12 @@ object RegionGrouper {
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
         if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
-        if (crossesPanelCut(a, b, options.horizontalCuts)) return false
         if (options.verticalColumns && isVerticalText(a) && isVerticalText(b)) {
             return canJoinColumns(image, a, b, options)
         }
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
-        // The height the lines were drawn at, not their box's. A reading twenty degrees off level
-        // comes back as the axis-aligned corner of the line, nearly twice as tall as the lettering:
-        // the gap below a shout bubble then measured 1.17 of that box and a caption four line
-        // heights further down was joined to it and translated as its second sentence. The two
-        // chain guards below keep the box: they bound how far a run of lines may grow, not how far
-        // apart two lines may sit.
-        val lineHeight = maxOf(uprightLineHeight(upper), uprightLineHeight(lower)).coerceAtLeast(1)
-        val boxHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
+        val lineHeight = maxOf(upper.box.height, lower.box.height).coerceAtLeast(1)
         // A display-size sound effect printed over the art is not another line of the bubble it
         // happens to sit under. OCR gives it a box several times the dialogue's height; joining
         // them hands the mask builder one region whose paper is the artwork, so neither line can
@@ -125,18 +100,11 @@ object RegionGrouper {
         if (maxOf(upperLine, lowerLine) > shorter * 2f) return false
         val gap = lower.box.top - upper.box.bottom
         if (gap > lineHeight * options.maxGapRatio) return false
-        if (lower.box.top < upper.box.bottom - boxHeight) return false
-        if (mergedHeight(upper.box, lower.box) > boxHeight * options.maxHeightRatio) return false
+        if (lower.box.top < upper.box.bottom - lineHeight) return false
+        if (mergedHeight(upper.box, lower.box) > lineHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
-    }
-
-    private fun crossesPanelCut(a: TextRegion, b: TextRegion, cuts: List<Int>): Boolean {
-        if (cuts.isEmpty()) return false
-        val upper = if (a.box.top <= b.box.top) a else b
-        val lower = if (upper === a) b else a
-        return cuts.any { cut -> upper.box.bottom <= cut && lower.box.top >= cut }
     }
 
     /**
@@ -197,8 +165,8 @@ object RegionGrouper {
     private fun isQuiet(image: ArgbImage, upper: RectI, lower: RectI, limit: Float): Boolean {
         val top = upper.bottom.coerceAtMost(lower.top)
         val bottom = lower.top.coerceAtLeast(top + 1)
-        val left = maxOf(upper.left, lower.left).coerceIn(0, image.width)
-        val right = minOf(upper.right, lower.right).coerceIn(left, image.width)
+        val left = maxOf(upper.left, lower.left)
+        val right = minOf(upper.right, lower.right)
         if (bottom <= top || right <= left) return true
         // The rows hugging either block are still that block's own ink: the descenders and shadow
         // below the upper line, the tips of the lower line's ascenders. They are not what lies
@@ -211,29 +179,21 @@ object RegionGrouper {
         if (bottom - top <= inset * 2) return true
         val sampleTop = (top + inset).coerceIn(0, image.height - 1)
         val sampleBottom = (bottom - inset).coerceIn(sampleTop + 1, image.height)
-        val width = right - left
-        val values = FloatArray((sampleBottom - sampleTop) * width)
-        var index = 0
+        val luminances = ArrayList<Float>((sampleBottom - sampleTop) * (right - left))
         var sum = 0.0
         var sumSquares = 0.0
         for (y in sampleTop until sampleBottom) {
-            for (x in left until right) {
+            for (x in left.coerceAtLeast(0) until right.coerceAtMost(image.width)) {
                 val luminance = Colors.luminance(image.get(x, y))
-                values[index++] = luminance
+                luminances += luminance
                 sum += luminance
                 sumSquares += luminance * luminance
             }
         }
-        if (index < 8) return true
-        val sorted = values.copyOf(index).apply { sort() }
-        val paper = sorted[index / 2]
-        // A drawn line across the gap is a bubble wall, not paper with a few stray pixels. Two
-        // stacked bubbles leave their outlines in the gap; a curved outline covers only part of
-        // the gap's width on any one row, so the paper share stayed high and both bubbles were
-        // translated as one sentence.
-        if (crossesWall(values, index, width, paper)) return false
-        val mean = sum / index
-        val variance = sumSquares / index - mean * mean
+        val count = luminances.size
+        if (count < 8) return true
+        val mean = sum / count
+        val variance = sumSquares / count - mean * mean
         if (variance <= 0.0) return true
         if (kotlin.math.sqrt(variance) <= limit) return true
         // A few ink pixels are not artwork. The accent of an accented capital, the tail of a Q and
@@ -242,51 +202,15 @@ object RegionGrouper {
         // of one Spanish or all-caps bubble stayed separate and were translated as fragments. When
         // most of the band sits within a paper-thin spread of the band's own median the gap is
         // paper; a bubble wall or artwork crossing it leaves far less than that.
-        val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / index.toFloat()
+        val sorted = luminances.sorted()
+        val paper = sorted[count / 2]
+        val paperShare = sorted.count { kotlin.math.abs(it - paper) <= PAPER_TOLERANCE } / count.toFloat()
         return paperShare >= PAPER_SHARE
-    }
-
-    /** True when one row of the band carries an unbroken stroke: a bubble edge, not lettering. */
-    private fun crossesWall(values: FloatArray, count: Int, width: Int, paper: Float): Boolean {
-        if (width < 8) return false
-        val needed = maxOf(8, (width * WALL_RUN_SHARE).roundToInt())
-        var row = 0
-        while (row + width <= count) {
-            var run = 0
-            var longest = 0
-            for (x in row until row + width) {
-                if (kotlin.math.abs(values[x] - paper) > WALL_LUMINANCE) {
-                    run++
-                    if (run > longest) longest = run
-                } else {
-                    run = 0
-                }
-            }
-            if (longest >= needed) return true
-            row += width
-        }
-        return false
     }
 
     private fun medianLineHeight(region: TextRegion): Int {
         val heights = region.lines.map { it.box.height.coerceAtLeast(1) }.sorted()
         return if (heights.isEmpty()) region.box.height.coerceAtLeast(1) else heights[heights.size / 2]
-    }
-
-    private fun medianLineWidth(region: TextRegion): Int {
-        val widths = region.lines.map { it.box.width.coerceAtLeast(1) }.sorted()
-        return if (widths.isEmpty()) region.box.width.coerceAtLeast(1) else widths[widths.size / 2]
-    }
-
-    /** Line height with the inflation of a turned box undone. */
-    private fun uprightLineHeight(region: TextRegion): Int {
-        val height = medianLineHeight(region)
-        if (region.rotationDegrees == 0f) return height
-        val (_, upright) = OcrGeometry.uprightSize(
-            RectI(0, 0, medianLineWidth(region), height),
-            region.rotationDegrees,
-        )
-        return upright
     }
 
     private fun mergedHeight(first: RectI, second: RectI): Int =

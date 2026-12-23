@@ -19,11 +19,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -58,7 +55,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -79,17 +75,17 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LayersClear
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -97,6 +93,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -106,13 +105,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -130,21 +130,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
-import com.manhwatranslate.web.auto.AutoCatalog
-import com.manhwatranslate.web.auto.AutoPageImage
-import com.manhwatranslate.web.auto.AutoSkill
-import com.manhwatranslate.web.auto.AutoTool
-import com.manhwatranslate.web.auto.AutoTranslateCoordinator
-import com.manhwatranslate.web.auto.AutoTranslateScript
+import com.manhwatranslate.core.web.WebAutoSkill
+import com.manhwatranslate.core.web.WebAutoTools
+import com.manhwatranslate.ui.components.AppTopBar
+import com.manhwatranslate.ui.components.IconTile
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import com.manhwatranslate.web.AdBlocker
+import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.ReaderStyle
+import com.manhwatranslate.web.WebImageBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -160,12 +157,7 @@ import androidx.compose.material3.SwitchDefaults
 import java.text.NumberFormat
 import java.util.Locale
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Brush
@@ -202,7 +194,6 @@ fun WebReaderScreen(
     val documentGeneration = remember { mutableIntStateOf(0) }
     // A manual clear stops the automatic pass for this page; the next load or press starts it again.
     var autoPaused by remember { mutableStateOf(false) }
-    var lastScanAt by remember { mutableLongStateOf(0L) }
     var settingsOpen by remember { mutableStateOf(false) }
     // The sheet answers the everyday toggles; the long list lives one tap away.
     var showAllSettings by remember { mutableStateOf(false) }
@@ -231,7 +222,7 @@ fun WebReaderScreen(
             val view = webView
             if (view != null) {
                 val generation = documentGeneration.intValue
-                val script = AutoTranslateScript.applyScript(index, url)
+                val script = "window.__mtApply && window.__mtApply($index, ${JSONObject.quote(url)})"
                 fun apply(attempt: Int) {
                     if (webView !== view || documentGeneration.intValue != generation) return
                     view.evaluateJavascript(script) { result ->
@@ -248,7 +239,7 @@ fun WebReaderScreen(
             }
         }
         viewModel.onApplyFailed = { index ->
-            webView?.evaluateJavascript(AutoTranslateScript.failScript(index), null)
+            webView?.evaluateJavascript("window.__mtFail && window.__mtFail($index)", null)
         }
     }
 
@@ -280,7 +271,7 @@ fun WebReaderScreen(
 
     LaunchedEffect(state.clearSignal) {
         if (state.clearSignal > 0) {
-            webView?.evaluateJavascript(AutoTranslateScript.resetScript(), null)
+            webView?.evaluateJavascript("window.__mtReset && window.__mtReset()", null)
         }
     }
 
@@ -318,16 +309,10 @@ fun WebReaderScreen(
     fun scanVisible(target: WebView? = webView) {
         val view = target ?: return
         if (view !== webView || !pageLoaded || !viewModel.state.value.autoTranslate) return
-        // The page's own scroll watcher and the WebView's scroll listener both ask for a scan a
-        // few milliseconds apart; the second one finds nothing new and only costs two more
-        // round trips into the page on every scroll.
-        val now = System.currentTimeMillis()
-        if (now - lastScanAt < SCAN_THROTTLE_MS) return
-        lastScanAt = now
-        view.evaluateJavascript(AutoTranslateScript.focusScript()) { raw ->
+        view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
             val focused = unwrapJavascriptJson(raw)
             if (focused.startsWith("http")) viewModel.focusImage(focused)
-            view.evaluateJavascript(AutoTranslateScript.scanScript()) { found ->
+            view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { found ->
                 val images = parseScannedImages(found)
                 if (images.isNotEmpty()) {
                     viewModel.translatePageImages(images, view.url.orEmpty(), focus = true)
@@ -358,16 +343,16 @@ fun WebReaderScreen(
             viewModel.showMessage("Chưa có trang nào để dịch")
             return
         }
-        view.evaluateJavascript(AutoTranslateScript.presentScript()) { present ->
+        view.evaluateJavascript("typeof window.__mtScan === 'function'") { present ->
             if (present?.trim('"') == "true") {
                 // A press asks for the images the automatic pass gave up on as well.
-                view.evaluateJavascript(AutoTranslateScript.scanScript(true)) { raw ->
+                view.evaluateJavascript("window.__mtScan(true)") { raw ->
                     viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                 }
             } else {
                 injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
                 view.postDelayed({
-                    view.evaluateJavascript(AutoTranslateScript.scanScript(true)) { raw ->
+                    view.evaluateJavascript("window.__mtScan ? window.__mtScan(true) : '[]'") { raw ->
                         viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                     }
                 }, 300)
@@ -387,37 +372,31 @@ fun WebReaderScreen(
     LaunchedEffect(pageLoadTick) {
         if (pageLoadTick > 0) autoPaused = false
     }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills, lifecycleOwner) {
+    LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills) {
         if (pageLoadTick == 0 || autoPaused || !state.autoTranslate) return@LaunchedEffect
-        if (AutoSkill.PAGE_SCAN !in currentPolicy.enabledSkills) return@LaunchedEffect
+        if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
         // Let the page settle: the first strips and the site's own scripts land just after
         // onPageFinished, and scanning before that finds the wrong images.
         delay(currentPolicy.autoStartPauseMs)
         injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
         var quietRounds = 0
-        // The scan only runs while the reader is actually looking at the page. A WebView in the
-        // background keeps its DOM, so the loop used to keep calling into it every couple of
-        // seconds for as long as the app stayed alive, burning battery on a page nobody sees.
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                if (AutoSkill.PAGE_SCAN !in currentPolicy.enabledSkills) break
-                visibleImage(view)?.let { src -> viewModel.focusImage(src) }
-                val found = scanImages(view)
-                if (found.isEmpty()) {
-                    quietRounds++
-                } else {
-                    quietRounds = 0
-                    viewModel.translatePageImages(found, view.url.orEmpty())
-                }
-                // A settled page is checked less often, but never stops: the next strip the reader
-                // scrolls to still needs translating.
-                delay(
-                    if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
-                    else currentPolicy.rescanIntervalMs,
-                )
+        while (isActive) {
+            if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
+            visibleImage(view)?.let { src -> viewModel.focusImage(src) }
+            val found = scanImages(view)
+            if (found.isEmpty()) {
+                quietRounds++
+            } else {
+                quietRounds = 0
+                viewModel.translatePageImages(found, view.url.orEmpty())
             }
+            // A settled page is checked less often, but never stops: the next strip the reader
+            // scrolls to still needs translating.
+            delay(
+                if (quietRounds > QUIET_SCANS_BEFORE_SLOWING) currentPolicy.slowRescanIntervalMs
+                else currentPolicy.rescanIntervalMs,
+            )
         }
     }
 
@@ -428,7 +407,7 @@ fun WebReaderScreen(
         val view = webView ?: return@LaunchedEffect
         delay(700)
         val pageUrl = view.url.orEmpty()
-        view.evaluateJavascript(AutoTranslateScript.linksScript()) { raw ->
+        view.evaluateJavascript("window.__mtLinks ? window.__mtLinks() : '[]'") { raw ->
             if (view.url.orEmpty() == pageUrl) {
                 viewModel.onPageLinks(unwrapJavascriptJson(raw), pageUrl)
             }
@@ -517,25 +496,38 @@ fun WebReaderScreen(
         if (view != null && view.canGoBack()) view.goBack() else onBack()
     }
 
-    val host = remember(state.url) {
-        runCatching { Uri.parse(state.url).host }.getOrNull()?.removePrefix("www.").orEmpty()
-    }
-
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0),
         topBar = {
             Column {
-                WebReaderTopBar(
-                    host = host,
+                AppTopBar(
+                    title = "Đọc trên web",
                     subtitle = subtitle(state),
-                    translating = state.translating,
-                    autoTranslate = state.autoTranslate,
                     onBack = onBack,
-                    onRefresh = { webView?.reload() },
-                    onOpenPanel = {
-                        showAllSettings = false
-                        settingsOpen = true
+                    actions = {
+                        if (state.details.isNotEmpty()) {
+                            IconButton(onClick = { detailsOpen = true }) {
+                                Icon(Icons.Outlined.Info, contentDescription = "Chi tiết dịch")
+                            }
+                        }
+                        if (state.exportReady) {
+                            IconButton(onClick = { exportOpen = true }, enabled = !state.exporting) {
+                                Icon(Icons.Outlined.Archive, contentDescription = "Xuất chương ZIP")
+                            }
+                        }
+                        IconButton(onClick = { diagnosticsOpen = true }) {
+                            Icon(Icons.Outlined.Info, contentDescription = "Chẩn đoán web")
+                        }
+                        IconButton(onClick = { webView?.reload() }) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Tải lại")
+                        }
+                        IconButton(onClick = {
+                            showAllSettings = false
+                            settingsOpen = true
+                        }) {
+                            Icon(Icons.Outlined.Tune, contentDescription = "Cài đặt")
+                        }
                     },
                 )
                 AddressBar(
@@ -547,23 +539,130 @@ fun WebReaderScreen(
             }
         },
         bottomBar = {
-            TranslateDock(
-                state = state,
-                pageLoaded = pageLoaded,
-                onTranslate = { translatePage() },
-            )
+            val accents = LocalAccents.current
+            Column {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(
+                            listOf(accents.glowStart.copy(alpha = 0.5f), accents.glowEnd.copy(alpha = 0.4f)),
+                        ),
+                    ),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                    AnimatedVisibility(
+                        visible = state.translating,
+                        enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                    ) {
+                        Column {
+                            val progress by animateFloatAsState(
+                                targetValue = if (state.totalImages == 0) 0f
+                                else state.translatedCount.toFloat() / state.totalImages,
+                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                label = "translateProgress",
+                            )
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = hint(state, pageLoaded),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { translatePage() },
+                            enabled = !state.translating,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White,
+                                disabledContainerColor = Color.Transparent,
+                                disabledContentColor = Color.White,
+                            ),
+                            modifier = Modifier.background(
+                                Brush.horizontalGradient(listOf(accents.accentStart, accents.accentPink)),
+                                CircleShape,
+                            ),
+                        ) {
+                            // The activity line on the left already says what is happening, so the
+                            // pill only carries the counter. It used to repeat "Đang dịch" and the
+                            // wider label was clipped by the button's animated size.
+                            AnimatedContent(
+                                targetState = state.translating,
+                                transitionSpec = {
+                                    (fadeIn(tween(160)) togetherWith fadeOut(tween(120)))
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "translateButton",
+                            ) { running ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    if (running) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White,
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Outlined.AutoFixHigh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (running) "${state.translatedCount}/${state.totalImages}" else "Dịch ảnh",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
+            }
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Box(Modifier.padding(padding)) {
             AnimatedVisibility(
                 visible = state.loading,
-                enter = fadeIn(Motion.fade(Motion.Fast)),
-                exit = fadeOut(Motion.fade(Motion.Panel)),
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(250)),
             ) {
                 val loadProgress by animateFloatAsState(
                     targetValue = state.progress / 100f,
-                    animationSpec = tween(Motion.Screen, easing = Motion.Standard),
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
                     label = "loadProgress",
                 )
                 LinearProgressIndicator(
@@ -593,9 +692,7 @@ fun WebReaderScreen(
                         settings.offscreenPreRaster = true
                         settings.userAgentString = userAgentFor(viewModel.state.value.desktopMode)
                         overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                        // No forced hardware layer: the WebView is already GPU-composited, and an
-                        // extra layer on top of the Compose overlays costs memory on every frame
-                        // of a long webtoon page without changing how it looks.
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                         setBackgroundColor(pageBackground(darkPage))
 
                         CookieManager.getInstance().setAcceptCookie(true)
@@ -607,9 +704,9 @@ fun WebReaderScreen(
                                 request: WebResourceRequest,
                             ): WebResourceResponse? {
                                 val url = request.url
-                                if (url.host == AutoTranslateCoordinator.LOCAL_HOST) {
+                                if (url.host == WebImageBridge.LOCAL_HOST) {
                                     val token = url.lastPathSegment
-                                    val body = token?.let { viewModel.auto.serve(it) }
+                                    val body = token?.let { viewModel.bridge.serve(it) }
                                     return if (body == null) {
                                         emptyResponse()
                                     } else {
@@ -662,7 +759,7 @@ fun WebReaderScreen(
                                     viewModel.onLoadFinished()
                                     viewModel.onPageUrl(nextUrl)
                                     view.evaluateJavascript(
-                                        AutoTranslateScript.resetScript() + "; window.__mtReader = false;",
+                                        "window.__mtReset && window.__mtReset(); window.__mtReader = false;",
                                         null,
                                     )
                                     injectReaderScripts(view, nextUrl, viewModel, blocker, darkPage)
@@ -721,10 +818,8 @@ fun WebReaderScreen(
             )
             AnimatedVisibility(
                 visible = !pageLoaded && !state.loading,
-                enter = fadeIn(Motion.fade(Motion.Panel)) +
-                    slideInVertically(tween(Motion.Panel, easing = Motion.Emphasized)) { it / 12 },
-                exit = fadeOut(Motion.fade(Motion.Fast)) +
-                    slideOutVertically(tween(Motion.Fast, easing = Motion.Decelerate)) { it / 12 },
+                enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 12 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 12 },
             ) {
                 EmptyReader(
                     onPaste = { pasteAndOpen() },
@@ -739,72 +834,74 @@ fun WebReaderScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 state.prefetch?.takeIf { it.running && it.total > 0 }?.let { prefetch ->
-                    val ratio = (prefetch.done.toFloat() / prefetch.total.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    ReaderGlassCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            ReaderGradientTile(icon = Icons.Outlined.Download, size = 38.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = "Đang dịch trước",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = prefetch.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Text(
-                                text = "${prefetch.done}/${prefetch.total}",
+                                text = "Đang dịch trước · ${prefetch.title}",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { prefetch.done.toFloat() / prefetch.total.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${prefetch.done}/${prefetch.total} ảnh",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        ReaderGradientProgress(progress = ratio)
                     }
                 }
                 state.nextChapter?.let { suggestion ->
-                    ReaderGlassCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            ReaderGradientTile(icon = Icons.Outlined.AutoFixHigh, size = 38.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = "Dịch trước chương tiếp theo?",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                Text(
-                                    text = suggestion.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Dịch trước chương tiếp theo?",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = suggestion.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ReaderGhostPill(text = "Để sau", onClick = { viewModel.dismissNextChapter() })
-                            ReaderGradientPill(
-                                text = "Dịch trước",
-                                onClick = { viewModel.acceptNextChapter() },
-                                busy = state.nextChapterBusy,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { viewModel.dismissNextChapter() }) {
+                                    Text("Để sau")
+                                }
+                                Button(onClick = { viewModel.acceptNextChapter() }) {
+                                    Text("Dịch trước")
+                                }
+                            }
                         }
                     }
                 }
@@ -860,18 +957,6 @@ fun WebReaderScreen(
                         onTogglePrefetch = { viewModel.setPrefetchEnabled(it) },
                         onInspectAllTools = { skillsDialogOpen = true },
                         onAllSettings = { showAllSettings = true },
-                        onOpenDetails = {
-                            settingsOpen = false
-                            detailsOpen = true
-                        },
-                        onOpenExport = {
-                            settingsOpen = false
-                            exportOpen = true
-                        },
-                        onOpenDiagnostics = {
-                            settingsOpen = false
-                            diagnosticsOpen = true
-                        },
                     )
                 }
             }
@@ -900,14 +985,14 @@ private fun subtitle(state: WebReaderUiState): String = when {
     state.totalImages > 0 && state.elapsedSeconds > 0 ->
         "Đã dịch ${state.translatedCount} ảnh · ${state.elapsedSeconds}s"
     state.totalImages > 0 -> "Đã dịch ${state.translatedCount} ảnh"
-    state.autoTranslate -> "${state.autoPolicy.activeSkillCount} nhóm · ${state.autoPolicy.activeToolCount} công cụ"
+    state.autoTranslate -> "${state.autoPolicy.activeSkillCount} Skill · ${state.autoPolicy.activeToolCount} công cụ"
     state.adBlockEnabled -> "Chặn quảng cáo: bật"
     else -> "Chặn quảng cáo: tắt"
 }
 
 private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
     state.translating -> state.activity.ifBlank {
-        "Đang chạy ${state.autoPolicy.activeSkillCount} nhóm đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
+        "Đang chạy ${state.autoPolicy.activeSkillCount} Skill đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
     }
     state.totalImages > 0 && state.autoTranslate ->
         "Đã dịch ${state.totalImages} ảnh · tự dò thêm khi cuộn"
@@ -915,9 +1000,9 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
         "Đã dịch xong · ${state.timing}"
     state.totalImages > 0 -> "Đã dịch xong · vuốt để đọc"
     pageLoaded && state.autoTranslate &&
-        AutoSkill.PAGE_SCAN !in state.autoPolicy.enabledSkills ->
-        "Nhóm 1 đang tắt — bật lại để tự quét ảnh"
-    pageLoaded && state.autoTranslate -> "6 nhóm tự động (${state.autoPolicy.activeToolCount}/30 công cụ) đang chờ trang"
+        WebAutoSkill.DOM_HARVEST_SYNC !in state.autoPolicy.enabledSkills ->
+        "Skill 1 đang tắt — bật lại để tự quét ảnh"
+    pageLoaded && state.autoTranslate -> "6 Skill tự động (${state.autoPolicy.activeToolCount}/50 công cụ) đang chờ trang"
     pageLoaded -> "Dịch mọi ảnh trong trang"
     else -> "Dán link rồi bấm Mở"
 }
@@ -928,19 +1013,16 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
  */
 private const val QUIET_SCANS_BEFORE_SLOWING = 10
 
-/** Shortest gap between two scroll-triggered scans, in milliseconds. */
-private const val SCAN_THROTTLE_MS = 120L
-
 /** Asks the page for the strips it has not handed over yet. */
-private suspend fun scanImages(view: WebView): List<AutoPageImage> = suspendCancellableCoroutine { continuation ->
-    view.evaluateJavascript(AutoTranslateScript.scanScript()) { raw ->
+private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->
+    view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { raw ->
         continuation.resume(parseScannedImages(raw))
     }
 }
 
 /** The source URL of the strip nearest the middle of the viewport, if the page reports one. */
 private suspend fun visibleImage(view: WebView): String? = suspendCancellableCoroutine { continuation ->
-    view.evaluateJavascript(AutoTranslateScript.focusScript()) { raw ->
+    view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
         val value = unwrapJavascriptJson(raw)
         continuation.resume(value.takeIf { it.startsWith("http") })
     }
@@ -958,7 +1040,7 @@ private fun unwrapJavascriptJson(raw: String?): String {
     }.getOrDefault("[]")
 }
 
-private fun parseScannedImages(raw: String?): List<AutoPageImage> {
+private fun parseScannedImages(raw: String?): List<PageImage> {
     if (raw.isNullOrBlank() || raw == "null") return emptyList()
     return runCatching {
         val value = JSONTokener(raw).nextValue()
@@ -970,7 +1052,7 @@ private fun parseScannedImages(raw: String?): List<AutoPageImage> {
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val src = item.optString("src").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            AutoPageImage(
+            PageImage(
                 index = item.optInt("i", index),
                 src = src,
                 width = item.optInt("w", 0),
@@ -1013,30 +1095,6 @@ internal fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
                         .widthIn(max = 320.dp),
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = accents.chipBg.copy(alpha = 0.8f),
-                border = BorderStroke(1.dp, accents.hairline),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = accents.accentStart,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Đọc web tự động",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
             Text(
                 text = "Chưa mở trang nào",
                 style = MaterialTheme.typography.titleLarge,
@@ -1051,15 +1109,9 @@ internal fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(6.dp))
             Box(
                 modifier = Modifier
-                    .shadow(
-                        elevation = 12.dp,
-                        shape = CircleShape,
-                        ambientColor = accents.accentPink.copy(alpha = 0.55f),
-                        spotColor = accents.accentPink.copy(alpha = 0.55f),
-                    )
                     .clip(CircleShape)
                     .background(
-                        Brush.horizontalGradient(listOf(accents.accentStart, accents.accentEnd)),
+                        Brush.horizontalGradient(listOf(accents.accentStart, accents.accentPink)),
                         CircleShape,
                     )
                     .clickable(onClick = onPaste),
@@ -1082,576 +1134,61 @@ internal fun EmptyReader(onPaste: () -> Unit, modifier: Modifier = Modifier) {
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EmptyReaderChip("Tự động dịch ảnh")
-                EmptyReaderChip("Chặn quảng cáo")
-                EmptyReaderChip("Lưu tiến độ")
-            }
         }
     }
 }
 
 @Composable
-private fun EmptyReaderChip(text: String) {
-    val accents = LocalAccents.current
-    Surface(
-        shape = CircleShape,
-        color = accents.chipBg.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, accents.hairline),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Check,
-                contentDescription = null,
-                tint = accents.accentStart,
-                modifier = Modifier.size(11.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun WebReaderTopBar(
-    host: String,
-    subtitle: String,
-    translating: Boolean,
-    autoTranslate: Boolean,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onOpenPanel: () -> Unit,
-) {
-    val accents = LocalAccents.current
-    val palette = readerSheetPalette()
-    val pillShape = RoundedCornerShape(22.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ReaderCircleButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Quay lại",
-            onClick = onBack,
-        )
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .shadow(
-                    elevation = 10.dp,
-                    shape = pillShape,
-                    ambientColor = accents.accentStart.copy(alpha = 0.28f),
-                    spotColor = accents.accentEnd.copy(alpha = 0.20f),
-                )
-                .clip(pillShape)
-                .background(palette.CardSurface.copy(alpha = 0.94f))
-                .border(
-                    1.dp,
-                    Brush.linearGradient(
-                        listOf(
-                            accents.glowStart.copy(alpha = 0.55f),
-                            accents.glowEnd.copy(alpha = 0.40f),
-                            accents.hairline,
-                        ),
-                    ),
-                    pillShape,
-                )
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Public,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-            Spacer(Modifier.width(9.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = host.ifBlank { "Đọc trên web" },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            // A live dot: it breathes while images are being translated and rests when idle.
-            val pulse by rememberInfiniteTransition(label = "readerPulse").animateFloat(
-                initialValue = 1f,
-                targetValue = 0.3f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(700, easing = Motion.Standard),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "readerPulseAlpha",
-            )
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (translating) {
-                            accents.accentPink.copy(alpha = pulse)
-                        } else {
-                            accents.statusSuccessText
-                        },
-                    ),
-            )
-        }
-        ReaderCircleButton(
-            icon = Icons.Outlined.Refresh,
-            contentDescription = "Tải lại",
-            onClick = onRefresh,
-        )
-        ReaderCircleButton(
-            icon = Icons.Rounded.Tune,
-            contentDescription = "Điều khiển nhanh",
-            onClick = onOpenPanel,
-            gradient = autoTranslate,
-        )
-    }
-}
-
-@Composable
-private fun ReaderCircleButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    gradient: Boolean = false,
-) {
-    val accents = LocalAccents.current
-    val palette = readerSheetPalette()
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .then(
-                if (gradient) {
-                    Modifier
-                        .shadow(
-                            elevation = 10.dp,
-                            shape = CircleShape,
-                            ambientColor = accents.accentPink.copy(alpha = 0.55f),
-                            spotColor = accents.accentPink.copy(alpha = 0.55f),
-                        )
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd)))
-                } else {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(palette.CardSurface.copy(alpha = 0.94f))
-                        .border(1.dp, accents.hairline, CircleShape)
-                },
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (gradient) Color.White else palette.TextPrimary,
-            modifier = Modifier.size(19.dp),
-        )
-    }
-}
-
-@Composable
-internal fun TranslateDock(
-    state: WebReaderUiState,
-    pageLoaded: Boolean,
-    onTranslate: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val accents = LocalAccents.current
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(26.dp)
-    val progress by animateFloatAsState(
-        targetValue = if (state.totalImages == 0) 0f
-        else state.translatedCount.toFloat() / state.totalImages,
-        animationSpec = tween(Motion.Screen, easing = Motion.Emphasized),
-        label = "translateProgress",
-    )
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .imePadding()
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-            )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = shape,
-                    ambientColor = accents.accentStart.copy(alpha = 0.35f),
-                    spotColor = accents.accentEnd.copy(alpha = 0.28f),
-                )
-                .clip(shape)
-                .background(palette.CardSurface.copy(alpha = 0.95f))
-                .border(
-                    1.dp,
-                    Brush.linearGradient(
-                        listOf(
-                            accents.glowStart.copy(alpha = 0.55f),
-                            accents.glowEnd.copy(alpha = 0.45f),
-                            accents.hairline,
-                        ),
-                    ),
-                    shape,
-                )
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AnimatedVisibility(
-                visible = state.translating,
-                enter = expandVertically(tween(Motion.Panel, easing = Motion.Emphasized)) +
-                    fadeIn(Motion.fade(Motion.Panel)),
-                exit = shrinkVertically(tween(Motion.Item, easing = Motion.Standard)) +
-                    fadeOut(Motion.fade(Motion.Fast)),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Đang dịch ${state.translatedCount}/${state.totalImages} ảnh",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.TextPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${(progress * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = accents.accentStart,
-                        )
-                    }
-                    ReaderGradientProgress(progress = progress)
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ReaderGradientTile(icon = Icons.Outlined.AutoFixHigh, size = 44.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = hint(state, pageLoaded),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (state.autoTranslate) "Tự động dịch đang bật" else "Tự động dịch đang tắt",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                ReaderGradientPill(
-                    text = if (state.translating) "${state.translatedCount}/${state.totalImages}" else "Dịch ảnh",
-                    onClick = onTranslate,
-                    busy = state.translating,
-                    enabled = !state.translating,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderGlassCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val accents = LocalAccents.current
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 12.dp,
-                shape = shape,
-                ambientColor = accents.accentStart.copy(alpha = 0.30f),
-                spotColor = accents.accentEnd.copy(alpha = 0.24f),
-            )
-            .clip(shape)
-            .background(palette.CardSurface.copy(alpha = 0.95f))
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        accents.glowStart.copy(alpha = 0.55f),
-                        accents.glowEnd.copy(alpha = 0.45f),
-                        accents.hairline,
-                    ),
-                ),
-                shape,
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun ReaderGradientTile(
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    size: androidx.compose.ui.unit.Dp = 40.dp,
-) {
-    val accents = LocalAccents.current
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.32f))
-            .background(Brush.linearGradient(listOf(accents.accentStart, accents.accentEnd))),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.48f),
-        )
-    }
-}
-
-@Composable
-private fun ReaderGradientProgress(progress: Float, modifier: Modifier = Modifier) {
-    val accents = LocalAccents.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(CircleShape)
-            .background(accents.chipBg),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(accents.accentStart, accents.accentEnd))),
-        )
-    }
-}
-
-@Composable
-private fun ReaderGradientPill(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    busy: Boolean = false,
-    enabled: Boolean = true,
-) {
-    val accents = LocalAccents.current
-    val active = enabled && !busy
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(
-                Brush.horizontalGradient(
-                    if (active) {
-                        listOf(accents.accentStart, accents.accentEnd)
-                    } else {
-                        listOf(accents.accentStart.copy(alpha = 0.5f), accents.accentEnd.copy(alpha = 0.5f))
-                    },
-                ),
-            )
-            .clickable(enabled = active, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = Color.White,
-                )
-            }
-            Text(
-                text = text,
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReaderGhostPill(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = readerSheetPalette()
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = palette.TextSecondary,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-internal fun AddressBar(
+private fun AddressBar(
     value: String,
     onValueChange: (String) -> Unit,
     onOpen: () -> Unit,
     onPaste: () -> Unit,
 ) {
-    val accents = LocalAccents.current
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(26.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = 12.dp)
-            .padding(bottom = 8.dp)
-            .shadow(
-                elevation = 12.dp,
-                shape = shape,
-                ambientColor = accents.accentStart.copy(alpha = 0.22f),
-                spotColor = accents.accentEnd.copy(alpha = 0.16f),
-            )
-            .clip(shape)
-            .background(palette.CardSurface.copy(alpha = 0.94f))
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        accents.glowStart.copy(alpha = 0.45f),
-                        accents.glowEnd.copy(alpha = 0.35f),
-                        accents.hairline,
-                    ),
-                ),
-                shape,
-            )
-            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            accents.accentStart.copy(alpha = 0.22f),
-                            accents.accentEnd.copy(alpha = 0.18f),
-                        ),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Public,
-                contentDescription = null,
-                tint = accents.accentStart,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.TextPrimary),
-            cursorBrush = SolidColor(accents.accentStart),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { onOpen() }),
-            decorationBox = { inner ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = "Dán link truyện",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.TextSecondary,
-                            )
-                        }
-                        inner()
-                    }
-                    IconButton(onClick = onPaste, modifier = Modifier.size(36.dp)) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Dán link truyện", style = MaterialTheme.typography.bodyMedium) },
+                singleLine = true,
+                shape = CircleShape,
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.Public,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = onPaste) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentPaste,
+                            Icons.Outlined.ContentPaste,
                             contentDescription = "Dán link",
-                            tint = palette.TextSecondary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                }
-            },
-        )
-        Box(
-            modifier = Modifier
-                .height(42.dp)
-                .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(accents.accentStart, accents.accentEnd)))
-                .clickable(onClick = onOpen)
-                .padding(horizontal = 18.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Mở",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onOpen() }),
             )
+            Button(
+                onClick = onOpen,
+                shape = CircleShape,
+                modifier = Modifier.height(48.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+            ) {
+                Text("Mở", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -1669,11 +1206,6 @@ private class ReaderSheetPalette(
     val TextSecondary: Color,
     val Destructive: Color,
     val DestructiveContainer: Color,
-    val AccentStart: Color,
-    val AccentEnd: Color,
-    val AccentPink: Color,
-    val Highlight: Color,
-    val ChipBg: Color,
 )
 
 @Composable
@@ -1693,22 +1225,16 @@ private fun readerSheetPalette(): ReaderSheetPalette {
             TextSecondary = scheme.onSurfaceVariant,
             Destructive = scheme.error,
             DestructiveContainer = scheme.errorContainer,
-            AccentStart = accents.accentStart,
-            AccentEnd = accents.accentEnd,
-            AccentPink = accents.accentPink,
-            Highlight = accents.cardTopHighlight,
-            ChipBg = accents.chipBg,
         )
     }
 }
 
 /**
- * The everyday switches as a compact control board: two columns of toggle cards, the auto-skill
- * engine as one card with a live progress bar, and a row of page tools. The reading page stays
- * visible because the panel is only as tall as its content.
+ * The everyday switches, laid out as one short panel: five toggle tiles and a way into the long
+ * list. The reading page stays visible because the panel is only as tall as its content.
  */
 @Composable
-internal fun ReaderQuickPanel(
+private fun ReaderQuickPanel(
     state: WebReaderUiState,
     onClose: () -> Unit,
     onToggleAds: () -> Unit,
@@ -1719,15 +1245,11 @@ internal fun ReaderQuickPanel(
     onTogglePrefetch: (Boolean) -> Unit,
     onInspectAllTools: () -> Unit,
     onAllSettings: () -> Unit,
-    onOpenDetails: () -> Unit,
-    onOpenExport: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
 ) {
     val palette = readerSheetPalette()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
             .background(palette.Background)
             .padding(horizontal = 16.dp)
             .padding(bottom = 20.dp),
@@ -1736,24 +1258,16 @@ internal fun ReaderQuickPanel(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ReaderGradientTile(icon = Icons.Rounded.Tune, size = 36.dp)
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Điều khiển nhanh",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                    ),
-                    color = palette.TextPrimary,
-                )
-                Text(
-                    text = "Chạm để bật/tắt khi đang đọc",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.TextSecondary,
-                )
-            }
+            Text(
+                text = "Điều khiển nhanh",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                ),
+                color = palette.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
@@ -1770,335 +1284,84 @@ internal fun ReaderQuickPanel(
             }
         }
 
-        val toggles = listOf(
-            QuickToggle(
-                label = "Tự động dịch",
-                subtitle = "Dịch ngay khi trang tải xong",
-                icon = Icons.Rounded.Translate,
-                active = state.autoTranslate,
-                onClick = { onToggleAuto(!state.autoTranslate) },
-            ),
-            QuickToggle(
-                label = "Chế độ đọc",
-                subtitle = "Ảnh vừa khung, nền theo app",
-                icon = Icons.Rounded.AutoStories,
-                active = state.readerMode,
-                onClick = { onToggleReader(!state.readerMode) },
-            ),
-            QuickToggle(
-                label = "Chặn quảng cáo",
-                subtitle = "Lọc quảng cáo và theo dõi",
-                icon = Icons.Rounded.Shield,
-                active = state.adBlockEnabled,
-                onClick = onToggleAds,
-            ),
-            QuickToggle(
-                label = "Máy tính",
-                subtitle = "Giả lập trình duyệt desktop",
-                icon = Icons.Rounded.Computer,
-                active = state.desktopMode,
-                onClick = { onToggleDesktop(!state.desktopMode) },
-            ),
-            QuickToggle(
-                label = "Sáng màn hình",
-                subtitle = "Không tắt màn hình khi đọc",
-                icon = Icons.Rounded.WbSunny,
-                active = state.keepAwake,
-                onClick = { onToggleKeepAwake(!state.keepAwake) },
-            ),
-            QuickToggle(
-                label = "Dịch trước chương sau",
-                subtitle = "Dịch ngầm chương kế tiếp",
-                icon = Icons.Rounded.Translate,
-                active = state.prefetchEnabled,
-                onClick = { onTogglePrefetch(!state.prefetchEnabled) },
+        val tiles = listOf(
+            QuickTile("Tự động dịch", Icons.Rounded.Translate, state.autoTranslate) { onToggleAuto(!state.autoTranslate) },
+            QuickTile("Chế độ đọc", Icons.Rounded.AutoStories, state.readerMode) { onToggleReader(!state.readerMode) },
+            QuickTile("Chặn quảng cáo", Icons.Rounded.Shield, state.adBlockEnabled) { onToggleAds() },
+            QuickTile("Máy tính", Icons.Rounded.Computer, state.desktopMode) { onToggleDesktop(!state.desktopMode) },
+            QuickTile("Sáng màn hình", Icons.Rounded.WbSunny, state.keepAwake) { onToggleKeepAwake(!state.keepAwake) },
+            QuickTile("Dịch trước chương sau", Icons.Rounded.Translate, state.prefetchEnabled) {
+                onTogglePrefetch(!state.prefetchEnabled)
+            },
+            QuickTile(
+                "${state.autoPolicy.activeToolCount}/50 Công cụ",
+                Icons.Rounded.AutoAwesome,
+                state.autoPolicy.activeSkillCount > 0,
+                onClick = onInspectAllTools,
             ),
         )
-        toggles.chunked(2).forEach { row ->
+        tiles.chunked(3).forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                row.forEach { toggle -> QuickToggleCard(toggle, Modifier.weight(1f)) }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+                row.forEach { tile -> QuickTileButton(tile, Modifier.weight(1f)) }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
-        }
-
-        QuickToolsCard(state = state, onClick = onInspectAllTools)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (state.details.isNotEmpty()) {
-                QuickActionChip(
-                    label = "Chi tiết",
-                    icon = Icons.Outlined.Info,
-                    onClick = onOpenDetails,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (state.exportReady) {
-                QuickActionChip(
-                    label = "Xuất ZIP",
-                    icon = Icons.Outlined.Archive,
-                    onClick = onOpenExport,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            QuickActionChip(
-                label = "Chẩn đoán",
-                icon = Icons.Outlined.Info,
-                onClick = onOpenDiagnostics,
-                modifier = Modifier.weight(1f),
-            )
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(palette.CardSurface)
-                .border(1.dp, palette.CardBorder, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onAllSettings)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                tint = palette.TextSecondary,
-                modifier = Modifier.size(18.dp),
-            )
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.TextSecondary, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
             Text(
                 text = "Cài đặt khác",
                 color = palette.TextPrimary,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = palette.TextSecondary,
-                modifier = Modifier.size(18.dp),
-            )
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.TextSecondary, modifier = Modifier.size(18.dp))
         }
     }
 }
 
-private data class QuickToggle(
+private data class QuickTile(
     val label: String,
-    val subtitle: String,
-    val icon: ImageVector,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val active: Boolean,
     val onClick: () -> Unit,
 )
 
 @Composable
-private fun QuickToggleCard(toggle: QuickToggle, modifier: Modifier = Modifier) {
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                if (toggle.active) {
-                    Brush.linearGradient(
-                        listOf(
-                            palette.AccentStart.copy(alpha = 0.22f),
-                            palette.AccentEnd.copy(alpha = 0.16f),
-                        ),
-                    )
-                } else {
-                    SolidColor(palette.CardSurface)
-                },
-            )
-            .border(
-                1.dp,
-                if (toggle.active) {
-                    Brush.linearGradient(
-                        listOf(
-                            palette.AccentStart.copy(alpha = 0.85f),
-                            palette.AccentEnd.copy(alpha = 0.70f),
-                        ),
-                    )
-                } else {
-                    SolidColor(palette.CardBorder)
-                },
-                shape,
-            )
-            .clickable(onClick = toggle.onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (toggle.active) {
-                            Brush.linearGradient(listOf(palette.AccentStart, palette.AccentEnd))
-                        } else {
-                            SolidColor(palette.IconBg)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = toggle.icon,
-                    contentDescription = null,
-                    tint = if (toggle.active) Color.White else palette.TextSecondary,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (toggle.active) {
-                            Brush.linearGradient(listOf(palette.AccentStart, palette.AccentEnd))
-                        } else {
-                            SolidColor(Color.Transparent)
-                        },
-                    )
-                    .border(
-                        1.dp,
-                        if (toggle.active) Color.Transparent else palette.CardBorder,
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (toggle.active) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-        }
-        Text(
-            text = toggle.label,
-            color = palette.TextPrimary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = toggle.subtitle,
-            color = palette.TextSecondary,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun QuickToolsCard(state: WebReaderUiState, onClick: () -> Unit) {
-    val palette = readerSheetPalette()
-    val policy = state.autoPolicy
-    val shape = RoundedCornerShape(20.dp)
-    val ratio = (policy.activeToolCount.toFloat() / AutoCatalog.TOTAL_TOOLS.coerceAtLeast(1))
-        .coerceIn(0f, 1f)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        palette.AccentStart.copy(alpha = 0.20f),
-                        palette.AccentEnd.copy(alpha = 0.14f),
-                    ),
-                ),
-            )
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        palette.AccentStart.copy(alpha = 0.80f),
-                        palette.AccentEnd.copy(alpha = 0.60f),
-                    ),
-                ),
-                shape,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ReaderGradientTile(icon = Icons.Rounded.AutoAwesome, size = 36.dp)
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "30 Công cụ & 6 nhóm tự động",
-                    color = palette.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${policy.activeSkillCount}/6 nhóm · ${policy.activeToolCount}/30 công cụ đang bật",
-                    color = palette.TextSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = palette.TextSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        ReaderGradientProgress(progress = ratio)
-    }
-}
-
-@Composable
-private fun QuickActionChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun QuickTileButton(tile: QuickTile, modifier: Modifier) {
     val palette = readerSheetPalette()
     val shape = RoundedCornerShape(14.dp)
-    Row(
+    Column(
         modifier = modifier
             .clip(shape)
-            .background(palette.CardSurface)
-            .border(1.dp, palette.CardBorder, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+            .background(if (tile.active) palette.PrimaryContainer else palette.CardSurface)
+            .border(1.dp, if (tile.active) palette.Primary.copy(alpha = 0.5f) else palette.CardBorder, shape)
+            .clickable(onClick = tile.onClick)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(
-            imageVector = icon,
+            imageVector = tile.icon,
             contentDescription = null,
-            tint = palette.TextSecondary,
-            modifier = Modifier.size(16.dp),
+            tint = if (tile.active) palette.Primary else palette.TextSecondary,
+            modifier = Modifier.size(20.dp),
         )
-        Spacer(Modifier.width(6.dp))
         Text(
-            text = label,
-            color = palette.TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+            text = tile.label,
+            color = if (tile.active) palette.TextPrimary else palette.TextSecondary,
+            fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2106,14 +1369,14 @@ private fun QuickActionChip(
 }
 
 @Composable
-internal fun WebSettingsSheet(
+private fun WebSettingsSheet(
     state: WebReaderUiState,
     onClose: () -> Unit,
     onBack: () -> Unit,
     onToggleAds: () -> Unit,
     onToggleSource: (String) -> Unit,
     onToggleAuto: (Boolean) -> Unit,
-    onToggleSkill: (AutoSkill) -> Unit,
+    onToggleSkill: (WebAutoSkill) -> Unit,
     onEnableAllSkills: () -> Unit,
     onInspectAllTools: () -> Unit,
     onToggleReader: (Boolean) -> Unit,
@@ -2147,24 +1410,29 @@ internal fun WebSettingsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ReaderGradientTile(icon = Icons.Rounded.Tune, size = 36.dp)
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Cài đặt trình đọc",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                    ),
-                    color = palette.TextPrimary,
-                )
-                Text(
-                    text = "Hiển thị, bộ lọc và 30 công cụ tự động",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.PrimaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = palette.Primary,
+                    modifier = Modifier.size(16.dp),
                 )
             }
+            Text(
+                text = "Cài đặt trình đọc",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                ),
+                color = palette.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
@@ -2281,15 +1549,15 @@ internal fun WebSettingsSheet(
 
         // 3. NHÓM 50 CÔNG CỤ & 6 SKILL TỰ ĐỘNG ĐỒNG BỘ
         ReaderSettingsSectionHeader(
-            title = "30 Công cụ & nhóm tự động",
-            badgeText = "${state.autoPolicy.activeSkillCount}/6 nhóm · ${state.autoPolicy.activeToolCount}/30",
+            title = "50 Công cụ & Skill tự động",
+            badgeText = "${state.autoPolicy.activeSkillCount}/6 Skill · ${state.autoPolicy.activeToolCount}/50",
             badgeActive = state.autoPolicy.activeSkillCount > 0,
         )
         ReaderSettingsGroupCard {
             state.skillSummaries.forEachIndexed { index, summary ->
                 ReaderSettingsSwitchRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Nhóm ${summary.skill.number}: ${summary.skill.title}",
+                    title = "Skill ${summary.skill.number}: ${summary.skill.title}",
                     subtitle = "${summary.activeToolCount}/${summary.totalToolCount} công cụ · ${summary.skill.summary}",
                     checked = summary.enabled,
                     onCheckedChange = { onToggleSkill(summary.skill) },
@@ -2301,21 +1569,21 @@ internal fun WebSettingsSheet(
             ReaderSettingsInsetDivider()
             ReaderSettingsActionRow(
                 icon = Icons.Rounded.Tune,
-                title = "Xem chi tiết 30 công cụ đồng bộ",
-                subtitle = if (state.autoPolicy.activeSkillCount < AutoCatalog.TOTAL_SKILLS) {
-                    "Bấm để xem hoặc kích hoạt đồng bộ lại cả 6 nhóm"
+                title = "Xem chi tiết 50 công cụ đồng bộ",
+                subtitle = if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
+                    "Bấm để xem hoặc kích hoạt đồng bộ lại cả 6 Skill"
                 } else {
-                    "Tất cả 6 nhóm & 30 công cụ đang phối hợp tự động"
+                    "Tất cả 6 Skill & 50 công cụ đang phối hợp tự động"
                 },
                 isDestructive = false,
                 onClick = onInspectAllTools,
             )
-            if (state.autoPolicy.activeSkillCount < AutoCatalog.TOTAL_SKILLS) {
+            if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
                 ReaderSettingsInsetDivider()
                 ReaderSettingsActionRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Kích hoạt lại toàn bộ 30 công cụ",
-                    subtitle = "Đồng bộ đủ 6 nhóm tự động dịch web",
+                    title = "Kích hoạt lại toàn bộ 50 công cụ",
+                    subtitle = "Đồng bộ đủ 6 nhóm Skill tự động dịch web",
                     isDestructive = false,
                     onClick = onEnableAllSkills,
                 )
@@ -2364,32 +1632,24 @@ private fun ReaderSettingsSectionHeader(
             .fillMaxWidth()
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 4.dp, height = 15.dp)
-                .clip(CircleShape)
-                .background(Brush.verticalGradient(listOf(palette.AccentStart, palette.AccentPink))),
-        )
         Text(
             text = title.uppercase(),
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp,
             ),
-            color = palette.TextPrimary,
-            modifier = Modifier.weight(1f),
+            color = palette.TextSecondary,
         )
         if (badgeText != null) {
             Surface(
-                shape = CircleShape,
-                color = if (badgeActive) palette.PrimaryContainer else palette.ChipBg,
-                border = BorderStroke(1.dp, palette.Divider),
+                shape = RoundedCornerShape(50),
+                color = if (badgeActive) palette.PrimaryContainer else palette.IconBg,
             ) {
                 Text(
                     text = badgeText,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = if (badgeActive) palette.Primary else palette.TextSecondary,
                 )
@@ -2403,48 +1663,17 @@ private fun ReaderSettingsGroupCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(22.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = shape,
-                ambientColor = palette.AccentStart.copy(alpha = 0.22f),
-                spotColor = palette.AccentEnd.copy(alpha = 0.16f),
-            )
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        palette.CardSurface,
-                        palette.AccentStart.copy(alpha = 0.10f),
-                        palette.CardSurface,
-                    ),
-                ),
-            )
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(palette.Highlight, Color.Transparent),
-                        startY = 0f,
-                        endY = 26.dp.toPx(),
-                    ),
-                )
-            }
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        palette.AccentStart.copy(alpha = 0.70f),
-                        palette.AccentEnd.copy(alpha = 0.45f),
-                        palette.CardBorder,
-                    ),
-                ),
-                shape,
-            ),
-        content = content,
-    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = palette.CardSurface,
+        border = BorderStroke(1.dp, palette.CardBorder),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -2466,20 +1695,17 @@ private fun ReaderSettingsSwitchRow(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(11.dp))
                 .background(
-                    if (checked) {
-                        Brush.linearGradient(listOf(palette.AccentStart, palette.AccentEnd))
-                    } else {
-                        SolidColor(palette.IconBg)
-                    },
+                    if (checked) palette.PrimaryContainer
+                    else palette.IconBg,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (checked) Color.White else palette.TextSecondary,
+                tint = if (checked) palette.Primary else palette.TextSecondary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -2598,19 +1824,8 @@ private fun ReaderSettingsActionRow(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (isDestructive) {
-                        SolidColor(containerColor)
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                palette.AccentStart.copy(alpha = 0.24f),
-                                palette.AccentEnd.copy(alpha = 0.18f),
-                            ),
-                        )
-                    },
-                ),
+                .clip(RoundedCornerShape(11.dp))
+                .background(containerColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -2704,10 +1919,11 @@ private fun injectReaderScripts(
     dark: Boolean,
 ) {
     val state = viewModel.state.value
-    view.evaluateJavascript(AutoTranslateScript.configScript(viewModel.autoConfig()), null)
-    view.evaluateJavascript(AutoTranslateScript.script, null)
+    val configJson = viewModel.domConfigJson()
+    view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
+    view.evaluateJavascript(blocker.imageBridgeScript, null)
     viewModel.primeScript(url)?.let { prime -> view.evaluateJavascript(prime, null) }
-    view.evaluateJavascript(AutoTranslateScript.watchScript(), null)
+    view.evaluateJavascript("window.__mtWatchScroll && window.__mtWatchScroll()", null)
     if (state.adBlockEnabled) {
         val css = JSONObject.quote(blocker.cssFor(url))
         view.evaluateJavascript(
@@ -2765,140 +1981,33 @@ private fun normalizeUrl(input: String): String? {
 }
 
 @Composable
-internal fun WebAutoSkillsCatalogDialog(
+private fun WebAutoSkillsCatalogDialog(
     state: WebReaderUiState,
-    onToggleSkill: (AutoSkill) -> Unit,
+    onToggleSkill: (WebAutoSkill) -> Unit,
     onEnableAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(Modifier.padding(horizontal = 16.dp)) {
-            WebAutoSkillsCatalogContent(
-                state = state,
-                onToggleSkill = onToggleSkill,
-                onEnableAll = onEnableAll,
-                onDismiss = onDismiss,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun WebAutoSkillsCatalogContent(
-    state: WebReaderUiState,
-    onToggleSkill: (AutoSkill) -> Unit,
-    onEnableAll: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val palette = readerSheetPalette()
     val policy = state.autoPolicy
     val activeSet = remember(policy.activeTools) { policy.activeTools.toSet() }
-    val shape = RoundedCornerShape(28.dp)
-    run {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = 20.dp,
-                    shape = shape,
-                    ambientColor = palette.AccentStart.copy(alpha = 0.40f),
-                    spotColor = palette.AccentEnd.copy(alpha = 0.35f),
-                )
-                .clip(shape)
-                .background(palette.Background)
-                .border(
-                    1.dp,
-                    Brush.linearGradient(
-                        listOf(
-                            palette.AccentStart.copy(alpha = 0.65f),
-                            palette.AccentEnd.copy(alpha = 0.50f),
-                            palette.Divider,
-                        ),
-                    ),
-                    shape,
-                )
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "50 Công cụ & 6 Skill tự động (${policy.activeToolCount}/50)",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ReaderGradientTile(icon = Icons.Rounded.AutoAwesome, size = 38.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "30 Công cụ & 6 nhóm tự động",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                        ),
-                        color = palette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${policy.activeToolCount}/30 công cụ · ${policy.activeSkillCount}/6 nhóm đang bật",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(palette.IconBg),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Đóng",
-                        tint = palette.TextPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CatalogStatTile(
-                    label = "Nhóm bật",
-                    value = "${policy.activeSkillCount}/6",
-                    modifier = Modifier.weight(1f),
+                Text(
+                    text = "6 nhóm Skill tự động phối hợp xuyên suốt từ lúc quét DOM, giải cứu ảnh lazy, vượt hotlink, chia dải bộ nhớ đến kiểm định bản dịch AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                CatalogStatTile(
-                    label = "Công cụ bật",
-                    value = "${policy.activeToolCount}/30",
-                    modifier = Modifier.weight(1f),
-                )
-                CatalogStatTile(
-                    label = "Trạng thái",
-                    value = if (state.translating) "Đang dịch" else "Chờ trang",
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (state.memoryPressureActive || state.rateLimitShieldActive) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.AccentStart.copy(alpha = 0.14f))
-                        .border(1.dp, palette.AccentStart.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = palette.AccentStart,
-                        modifier = Modifier.size(15.dp),
-                    )
+                if (state.memoryPressureActive || state.rateLimitShieldActive) {
                     Text(
                         text = buildString {
                             append("Trạng thái thích ứng: ")
@@ -2906,205 +2015,67 @@ internal fun WebAutoSkillsCatalogContent(
                             if (state.rateLimitShieldActive) append("Đang giới hạn luồng tải chống 429/403")
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.TextPrimary,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AutoCatalog.ALL_SKILLS.forEach { skill ->
-                    val skillTools = remember(skill) { AutoCatalog.toolsForSkill(skill) }
-                    CatalogSkillCard(
-                        skill = skill,
-                        tools = skillTools,
-                        activeSet = activeSet,
-                        enabled = skill in policy.enabledSkills,
-                        onToggle = { onToggleSkill(skill) },
-                    )
+                WebAutoTools.ALL_SKILLS.forEach { skill ->
+                    val skillTools = remember(skill) { WebAutoTools.toolsForSkill(skill) }
+                    val skillOn = skill in policy.enabledSkills
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .clickable { onToggleSkill(skill) }
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Skill ${skill.number}: ${skill.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (skillOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (skillOn) "Đang bật (${skillTools.count { it in activeSet }}/${skillTools.size})" else "Đang tắt",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = skill.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        skillTools.forEach { tool ->
+                            val enabled = tool in activeSet
+                            Text(
+                                text = "${if (enabled) "●" else "○"} #${tool.number} ${tool.title} — ${tool.description}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = if (enabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                },
+                            )
+                        }
+                    }
                 }
             }
-            if (policy.activeToolCount < AutoCatalog.TOTAL_TOOLS) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(Brush.horizontalGradient(listOf(palette.AccentStart, palette.AccentEnd)))
-                        .clickable(onClick = onEnableAll)
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Bật cả 30 công cụ",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Đóng") }
+        },
+        dismissButton = {
+            if (policy.activeToolCount < WebAutoTools.TOTAL_TOOLS) {
+                TextButton(onClick = onEnableAll) { Text("Bật cả 50 công cụ") }
             }
-        }
-    }
-}
-
-@Composable
-private fun CatalogStatTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(palette.ChipBg.copy(alpha = 0.7f))
-            .border(1.dp, palette.Divider, shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = value,
-            color = palette.TextPrimary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = label,
-            color = palette.TextSecondary,
-            fontSize = 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun CatalogSkillCard(
-    skill: AutoSkill,
-    tools: List<AutoTool>,
-    activeSet: Set<AutoTool>,
-    enabled: Boolean,
-    onToggle: () -> Unit,
-) {
-    val palette = readerSheetPalette()
-    val shape = RoundedCornerShape(18.dp)
-    val activeCount = tools.count { it in activeSet }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                if (enabled) {
-                    Brush.linearGradient(
-                        listOf(
-                            palette.AccentStart.copy(alpha = 0.16f),
-                            palette.AccentEnd.copy(alpha = 0.10f),
-                        ),
-                    )
-                } else {
-                    SolidColor(palette.CardSurface)
-                },
-            )
-            .border(
-                1.dp,
-                if (enabled) {
-                    Brush.linearGradient(
-                        listOf(
-                            palette.AccentStart.copy(alpha = 0.70f),
-                            palette.AccentEnd.copy(alpha = 0.55f),
-                        ),
-                    )
-                } else {
-                    SolidColor(palette.CardBorder)
-                },
-                shape,
-            )
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(
-                        if (enabled) {
-                            Brush.linearGradient(listOf(palette.AccentStart, palette.AccentEnd))
-                        } else {
-                            SolidColor(palette.IconBg)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "${skill.number}",
-                    color = if (enabled) Color.White else palette.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = skill.title,
-                    color = palette.TextPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "$activeCount/${tools.size} công cụ",
-                    color = palette.TextSecondary,
-                    fontSize = 11.sp,
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = if (enabled) palette.AccentStart.copy(alpha = 0.18f) else palette.IconBg,
-            ) {
-                Text(
-                    text = if (enabled) "Đang bật" else "Đang tắt",
-                    color = if (enabled) palette.AccentStart else palette.TextSecondary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            }
-        }
-        Text(
-            text = skill.summary,
-            color = palette.TextSecondary,
-            fontSize = 11.5.sp,
-            lineHeight = 15.sp,
-        )
-        tools.forEach { tool ->
-            val on = tool in activeSet
-            Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 5.dp)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (on) palette.AccentStart else palette.TextSecondary.copy(alpha = 0.35f),
-                        ),
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = "#${tool.number} ${tool.title} — ${tool.description}",
-                    color = if (on) palette.TextPrimary else palette.TextSecondary.copy(alpha = 0.7f),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                )
-            }
-        }
-    }
+        },
+    )
 }
