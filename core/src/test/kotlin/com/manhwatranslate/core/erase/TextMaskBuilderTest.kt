@@ -999,4 +999,74 @@ class TextMaskBuilderTest {
             "lettering inside the wall must be erased whole: ${report.erased} of ${report.letters}",
         )
     }
+
+    @Test
+    fun `tightly spaced black lines keep black ink and build a mask`() {
+        // A real bubble sets its lines a couple of pixels apart. The collar around one line then
+        // contains the next line's black strokes; treating those strokes as the ground or as a
+        // pattern rejected the real ink, the segmenter found no seed, and the whole bubble was
+        // left unerased.
+        val image = ArgbImage.filled(320, 220, Colors.opaque(252, 252, 252))
+        val ink = Colors.opaque(12, 12, 12)
+        val lines = ArrayList<TextLine>()
+        for (row in 0 until 3) {
+            val top = 40 + row * 30
+            val bottom = top + 28
+            val box = RectI(50, top, 270, bottom)
+            lines += TextLine(box, "HELLO")
+            for (stem in 0 until 8) {
+                val left = 58 + stem * 26
+                for (y in top + 2 until bottom - 2) {
+                    for (x in left until left + 7) image.set(x, y, ink)
+                }
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(50, 40, 270, 40 + 2 * 30 + 28),
+            lines = lines,
+            text = "HELLO HELLO HELLO",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(
+            Colors.luminance(mask.inkArgb) < 40f,
+            "black lettering was read as grey ground: #%08X".format(mask.inkArgb),
+        )
+        assertTrue(mask.at(60 - mask.left, 50 - mask.top), "the first line's glyph was not masked")
+        assertTrue(mask.at(60 - mask.left, 80 - mask.top), "the second line's glyph was not masked")
+    }
+
+    @Test
+    fun `punctuation outside the OCR box is masked with the line`() {
+        // OCR stopped at the last letter of "B-BOSS" and left the trailing dots outside its box.
+        // The mask search has to reach half a line height past the box or those dots survive under
+        // the translation.
+        val image = ArgbImage.filled(320, 160, Colors.opaque(252, 252, 252))
+        val ink = Colors.opaque(12, 12, 12)
+        for (stem in 0 until 5) {
+            val left = 64 + stem * 22
+            for (y in 64 until 96) {
+                for (x in left until left + 8) image.set(x, y, ink)
+            }
+        }
+        for (y in 90 until 98) {
+            for (x in 184 until 194) image.set(x, y, ink)
+        }
+        val box = RectI(60, 60, 180, 100)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "B-BOSS")),
+            text = "B-BOSS...",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(
+            mask.at(188 - mask.left, 94 - mask.top),
+            "the dots outside the OCR box were not masked",
+        )
+    }
 }

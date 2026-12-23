@@ -644,6 +644,8 @@ class TranslationPipeline(
                     detection.skipped,
                     options,
                     warnings,
+                    pageHeight = page.height,
+                    pageOffsetY = detection.contextTop,
                 )
                 cleaned.blit(
                     prepared.cleaned.crop(
@@ -885,7 +887,15 @@ class TranslationPipeline(
                 null
             }
             onProgress(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
-            val prepared = prepare(page, classified.kept, classified.skipped, options, warnings)
+            val prepared = prepare(
+                page,
+                classified.kept,
+                classified.skipped,
+                options,
+                warnings,
+                pageHeight = page.height,
+                pageOffsetY = 0,
+            )
 
             if (prepared.regions.isEmpty()) {
                 early?.cancel()
@@ -1844,7 +1854,7 @@ class TranslationPipeline(
         return coroutineScope {
             regions.map { region ->
                 val confidence = region.confidence
-                if (confidence == null || confidence >= LOW_CONFIDENCE) {
+                if (confidence == null || confidence >= LOW_CONFIDENCE || region.lines.size > 1) {
                     async { region }
                 } else {
                     async(Dispatchers.Default) {
@@ -2216,6 +2226,8 @@ class TranslationPipeline(
         skipped: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
+        pageHeight: Int = page.height,
+        pageOffsetY: Int = 0,
     ): PreparedPage {
         val working = page.copy()
         val profile = ComicProfiles.of(options.comicMode)
@@ -2267,6 +2279,18 @@ class TranslationPipeline(
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
                 // unreadable and looks like the app wrote across the artwork.
+                unerased += region
+                continue
+            }
+            // A dense mask on a background the flat/surface fit cannot explain is stylised cover
+            // lettering over artwork, not dialogue on paper. Painting it smears the artwork and
+            // leaves fragments of the original, so keep the artist's cover intact instead. The
+            // page-furniture band keeps this from refusing ordinary dialogue on a textured bubble.
+            val regionTop = region.box.top + pageOffsetY
+            val regionBottom = region.box.bottom + pageOffsetY
+            val pageFurniture = regionBottom <= pageHeight * 0.15f ||
+                regionTop >= pageHeight * 0.85f
+            if (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) {
                 unerased += region
                 continue
             }

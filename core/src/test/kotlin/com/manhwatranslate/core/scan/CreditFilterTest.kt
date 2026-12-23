@@ -31,6 +31,10 @@ class CreditFilterTest {
         assertTrue(CreditFilter.isPageCredit(region("OMEGASCANS"), pageWidth = 720, pageHeight = 14833))
         assertTrue(CreditFilter.isPageCredit(region("REAPERSCANS"), pageWidth = 720, pageHeight = 14833))
         assertTrue(CreditFilter.isPageCredit(region("discordgg/omegascans")))
+        // The bottom banner runs the domain together with the group name; OCR read it as one word.
+        assertTrue(CreditFilter.isPageCredit(region("ON OMEGASCANSORG"), pageWidth = 720, pageHeight = 14833))
+        // A mid-strip watermark loses its dot and reads as two lowercase words.
+        assertTrue(CreditFilter.isPageCredit(region("omegascans org"), pageWidth = 720, pageHeight = 14833))
     }
 
     @Test

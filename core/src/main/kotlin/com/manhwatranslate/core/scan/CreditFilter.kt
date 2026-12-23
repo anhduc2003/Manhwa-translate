@@ -64,6 +64,11 @@ object CreditFilter {
 
     private val PAGE_NUMBER = Regex("""^\d{1,3}$""")
 
+    /** Top-level domains a watermark writes after the group name, with or without its dot. */
+    private val DOMAIN_TAILS = setOf(
+        "com", "org", "net", "gg", "io", "me", "xyz", "tv", "co", "vn", "info", "site", "app",
+    )
+
     fun isPageCredit(
         region: TextRegion,
         pageWidth: Int = 0,
@@ -83,8 +88,13 @@ object CreditFilter {
         // A group names itself as one word — MEGASCANS, OMEGASCANS, REAPERSCANS — so the scan word
         // is also matched as a suffix. Without that, the banner at the top of a chapter was read as
         // dialogue and the group's own mark was erased and redrawn in the translation's face.
-        val scanWord = words.any { it in SCAN_WORDS || it.endsWith("scans") || it.endsWith("scan") }
+        val scanWord = words.any {
+            it in SCAN_WORDS || it.endsWith("scans") || it.endsWith("scan") || it.contains("scans")
+        }
         if (scanWord) {
+            // A watermark in the middle of a strip writes the group and its domain as two words
+            // when OCR loses the dot ("omegascans org"). It is still the group's mark, not dialogue.
+            if (words.size <= 3 && words.any { it in DOMAIN_TAILS }) return true
             val originalLetters = region.text.filter { it.isLetter() }
             val allCaps = originalLetters.isNotEmpty() && originalLetters.all { it.isUpperCase() }
             val nearEdge = pageHeight > 0 && (

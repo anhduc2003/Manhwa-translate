@@ -94,6 +94,16 @@ object SfxFilter {
         // a big shout inside a white bubble keeps its dialogue reading.
         val bubblePaper = surround.dominantShare >= PAPER_SHARE &&
             Colors.luminance(surround.dominantArgb) >= PAPER_LUMINANCE
+        // A lone digit read off a dark drawing is a highlight or a painted mark, not a bubble
+        // line: OCR turns a bright diagonal stroke on clothing into "1" or "2". Keeping it as
+        // dialogue paints a bar over the artwork and leaves the stroke half gone.
+        val digitOnly = region.text.any { it.isDigit() } && region.text.none { it.isLetter() }
+        if (digitOnly && region.box.width > region.box.height &&
+            !bubblePaper && Colors.luminance(surround.dominantArgb) < 140f
+        ) {
+            reasons += "số đơn trên nền tranh tối"
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
         val capsOnly = region.text.any { it.isLetter() } && region.text.none { it.isLowerCase() }
         val displayType = (letters <= 2 && relativeHeight > 0.06f) ||
             (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && capsOnly)
