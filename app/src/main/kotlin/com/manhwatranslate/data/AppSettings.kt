@@ -18,7 +18,7 @@ import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.pipeline.PipelineOptions
-import com.manhwatranslate.core.web.WebAutoSkill
+import com.manhwatranslate.web.auto.AutoSkill
 import com.manhwatranslate.core.render.RenderStyle
 import kotlinx.serialization.Serializable
 
@@ -76,7 +76,7 @@ data class AppSettings(
     val webBlockerSources: Set<String> = setOf("builtin", "easylist", "easyprivacy", "peterlowe"),
     val webAutoTranslate: Boolean = true,
     /** Names of the web auto skills the reader has left enabled. */
-    val webAutoSkills: Set<String> = WebAutoSkill.entries.map { it.name }.toSet(),
+    val webAutoSkills: Set<String> = AutoSkill.entries.map { it.name }.toSet(),
     val webReaderMode: Boolean = true,
     val webDesktopMode: Boolean = false,
     val webKeepAwake: Boolean = true,

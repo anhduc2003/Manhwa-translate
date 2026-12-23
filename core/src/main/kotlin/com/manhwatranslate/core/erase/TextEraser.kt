@@ -823,6 +823,32 @@ class TextEraser(
             null
         } ?: return 0
         if (rebuilt.width != crop.width || rebuilt.height != crop.height) return 0
+        // A generative fill can hallucinate a coloured caption box when the hole is large or the
+        // surrounding context is ambiguous. If the rebuilt pixels drift far from the paper the
+        // region was measured on, reject the model answer and let the geometric fill handle it.
+        val reference = mask.surface?.argbAt(mask.width / 2, mask.height / 2) ?: mask.backgroundArgb
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
+        var sampled = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (modelData[y * mask.width + x].toInt() == 0) continue
+                val pixel = rebuilt.get(local.left + x, local.top + y)
+                sumR += Colors.red(pixel)
+                sumG += Colors.green(pixel)
+                sumB += Colors.blue(pixel)
+                sampled++
+            }
+        }
+        if (sampled > 0) {
+            val mean = Colors.opaque(
+                (sumR / sampled).toInt(),
+                (sumG / sampled).toInt(),
+                (sumB / sampled).toInt(),
+            )
+            if (Colors.distance(mean, reference) > MODEL_COLOR_DRIFT_LIMIT) return 0
+        }
         var erased = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
@@ -1112,6 +1138,8 @@ class TextEraser(
         /** Ground jump that marks a single line sitting on a panel border. */
         const val PANEL_SHIFT = 70f
         const val MODEL_MARGIN_FLOOR = 2f
+        /** Colour distance at which a neural fill is treated as a hallucination, not artwork. */
+        const val MODEL_COLOR_DRIFT_LIMIT = 120f
         const val FLAT_PAPER_CONTRAST = 3.5f
         const val FLAT_PAPER_ERROR = 6f
         /** Tone travel under which the paper counts as one colour for the halo flattening. */

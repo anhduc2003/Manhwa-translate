@@ -134,16 +134,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.manhwatranslate.core.web.WebAutoSkill
-import com.manhwatranslate.core.web.WebAutoTool
-import com.manhwatranslate.core.web.WebAutoTools
+import com.manhwatranslate.web.auto.AutoCatalog
+import com.manhwatranslate.web.auto.AutoPageImage
+import com.manhwatranslate.web.auto.AutoSkill
+import com.manhwatranslate.web.auto.AutoTool
+import com.manhwatranslate.web.auto.AutoTranslateCoordinator
+import com.manhwatranslate.web.auto.AutoTranslateScript
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.theme.LocalAccents
 import com.manhwatranslate.ui.theme.Motion
 import com.manhwatranslate.web.AdBlocker
-import com.manhwatranslate.web.PageImage
 import com.manhwatranslate.web.ReaderStyle
-import com.manhwatranslate.web.WebImageBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -230,7 +231,7 @@ fun WebReaderScreen(
             val view = webView
             if (view != null) {
                 val generation = documentGeneration.intValue
-                val script = "window.__mtApply && window.__mtApply($index, ${JSONObject.quote(url)})"
+                val script = AutoTranslateScript.applyScript(index, url)
                 fun apply(attempt: Int) {
                     if (webView !== view || documentGeneration.intValue != generation) return
                     view.evaluateJavascript(script) { result ->
@@ -247,7 +248,7 @@ fun WebReaderScreen(
             }
         }
         viewModel.onApplyFailed = { index ->
-            webView?.evaluateJavascript("window.__mtFail && window.__mtFail($index)", null)
+            webView?.evaluateJavascript(AutoTranslateScript.failScript(index), null)
         }
     }
 
@@ -279,7 +280,7 @@ fun WebReaderScreen(
 
     LaunchedEffect(state.clearSignal) {
         if (state.clearSignal > 0) {
-            webView?.evaluateJavascript("window.__mtReset && window.__mtReset()", null)
+            webView?.evaluateJavascript(AutoTranslateScript.resetScript(), null)
         }
     }
 
@@ -323,10 +324,10 @@ fun WebReaderScreen(
         val now = System.currentTimeMillis()
         if (now - lastScanAt < SCAN_THROTTLE_MS) return
         lastScanAt = now
-        view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
+        view.evaluateJavascript(AutoTranslateScript.focusScript()) { raw ->
             val focused = unwrapJavascriptJson(raw)
             if (focused.startsWith("http")) viewModel.focusImage(focused)
-            view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { found ->
+            view.evaluateJavascript(AutoTranslateScript.scanScript()) { found ->
                 val images = parseScannedImages(found)
                 if (images.isNotEmpty()) {
                     viewModel.translatePageImages(images, view.url.orEmpty(), focus = true)
@@ -357,16 +358,16 @@ fun WebReaderScreen(
             viewModel.showMessage("Chưa có trang nào để dịch")
             return
         }
-        view.evaluateJavascript("typeof window.__mtScan === 'function'") { present ->
+        view.evaluateJavascript(AutoTranslateScript.presentScript()) { present ->
             if (present?.trim('"') == "true") {
                 // A press asks for the images the automatic pass gave up on as well.
-                view.evaluateJavascript("window.__mtScan(true)") { raw ->
+                view.evaluateJavascript(AutoTranslateScript.scanScript(true)) { raw ->
                     viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                 }
             } else {
                 injectReaderScripts(view, view.url.orEmpty(), viewModel, blocker, darkPage)
                 view.postDelayed({
-                    view.evaluateJavascript("window.__mtScan ? window.__mtScan(true) : '[]'") { raw ->
+                    view.evaluateJavascript(AutoTranslateScript.scanScript(true)) { raw ->
                         viewModel.translatePageImages(parseScannedImages(raw), view.url.orEmpty())
                     }
                 }, 300)
@@ -389,7 +390,7 @@ fun WebReaderScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(pageLoadTick, state.autoTranslate, autoPaused, state.enabledAutoSkills, lifecycleOwner) {
         if (pageLoadTick == 0 || autoPaused || !state.autoTranslate) return@LaunchedEffect
-        if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) return@LaunchedEffect
+        if (AutoSkill.PAGE_SCAN !in currentPolicy.enabledSkills) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
         // Let the page settle: the first strips and the site's own scripts land just after
         // onPageFinished, and scanning before that finds the wrong images.
@@ -401,7 +402,7 @@ fun WebReaderScreen(
         // seconds for as long as the app stayed alive, burning battery on a page nobody sees.
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
-                if (WebAutoSkill.DOM_HARVEST_SYNC !in currentPolicy.enabledSkills) break
+                if (AutoSkill.PAGE_SCAN !in currentPolicy.enabledSkills) break
                 visibleImage(view)?.let { src -> viewModel.focusImage(src) }
                 val found = scanImages(view)
                 if (found.isEmpty()) {
@@ -427,7 +428,7 @@ fun WebReaderScreen(
         val view = webView ?: return@LaunchedEffect
         delay(700)
         val pageUrl = view.url.orEmpty()
-        view.evaluateJavascript("window.__mtLinks ? window.__mtLinks() : '[]'") { raw ->
+        view.evaluateJavascript(AutoTranslateScript.linksScript()) { raw ->
             if (view.url.orEmpty() == pageUrl) {
                 viewModel.onPageLinks(unwrapJavascriptJson(raw), pageUrl)
             }
@@ -606,9 +607,9 @@ fun WebReaderScreen(
                                 request: WebResourceRequest,
                             ): WebResourceResponse? {
                                 val url = request.url
-                                if (url.host == WebImageBridge.LOCAL_HOST) {
+                                if (url.host == AutoTranslateCoordinator.LOCAL_HOST) {
                                     val token = url.lastPathSegment
-                                    val body = token?.let { viewModel.bridge.serve(it) }
+                                    val body = token?.let { viewModel.auto.serve(it) }
                                     return if (body == null) {
                                         emptyResponse()
                                     } else {
@@ -661,7 +662,7 @@ fun WebReaderScreen(
                                     viewModel.onLoadFinished()
                                     viewModel.onPageUrl(nextUrl)
                                     view.evaluateJavascript(
-                                        "window.__mtReset && window.__mtReset(); window.__mtReader = false;",
+                                        AutoTranslateScript.resetScript() + "; window.__mtReader = false;",
                                         null,
                                     )
                                     injectReaderScripts(view, nextUrl, viewModel, blocker, darkPage)
@@ -899,14 +900,14 @@ private fun subtitle(state: WebReaderUiState): String = when {
     state.totalImages > 0 && state.elapsedSeconds > 0 ->
         "Đã dịch ${state.translatedCount} ảnh · ${state.elapsedSeconds}s"
     state.totalImages > 0 -> "Đã dịch ${state.translatedCount} ảnh"
-    state.autoTranslate -> "${state.autoPolicy.activeSkillCount} Skill · ${state.autoPolicy.activeToolCount} công cụ"
+    state.autoTranslate -> "${state.autoPolicy.activeSkillCount} nhóm · ${state.autoPolicy.activeToolCount} công cụ"
     state.adBlockEnabled -> "Chặn quảng cáo: bật"
     else -> "Chặn quảng cáo: tắt"
 }
 
 private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
     state.translating -> state.activity.ifBlank {
-        "Đang chạy ${state.autoPolicy.activeSkillCount} Skill đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
+        "Đang chạy ${state.autoPolicy.activeSkillCount} nhóm đồng bộ (${state.autoPolicy.activeToolCount} công cụ)"
     }
     state.totalImages > 0 && state.autoTranslate ->
         "Đã dịch ${state.totalImages} ảnh · tự dò thêm khi cuộn"
@@ -914,9 +915,9 @@ private fun hint(state: WebReaderUiState, pageLoaded: Boolean): String = when {
         "Đã dịch xong · ${state.timing}"
     state.totalImages > 0 -> "Đã dịch xong · vuốt để đọc"
     pageLoaded && state.autoTranslate &&
-        WebAutoSkill.DOM_HARVEST_SYNC !in state.autoPolicy.enabledSkills ->
-        "Skill 1 đang tắt — bật lại để tự quét ảnh"
-    pageLoaded && state.autoTranslate -> "6 Skill tự động (${state.autoPolicy.activeToolCount}/50 công cụ) đang chờ trang"
+        AutoSkill.PAGE_SCAN !in state.autoPolicy.enabledSkills ->
+        "Nhóm 1 đang tắt — bật lại để tự quét ảnh"
+    pageLoaded && state.autoTranslate -> "6 nhóm tự động (${state.autoPolicy.activeToolCount}/30 công cụ) đang chờ trang"
     pageLoaded -> "Dịch mọi ảnh trong trang"
     else -> "Dán link rồi bấm Mở"
 }
@@ -931,15 +932,15 @@ private const val QUIET_SCANS_BEFORE_SLOWING = 10
 private const val SCAN_THROTTLE_MS = 120L
 
 /** Asks the page for the strips it has not handed over yet. */
-private suspend fun scanImages(view: WebView): List<PageImage> = suspendCancellableCoroutine { continuation ->
-    view.evaluateJavascript("window.__mtScan ? window.__mtScan() : '[]'") { raw ->
+private suspend fun scanImages(view: WebView): List<AutoPageImage> = suspendCancellableCoroutine { continuation ->
+    view.evaluateJavascript(AutoTranslateScript.scanScript()) { raw ->
         continuation.resume(parseScannedImages(raw))
     }
 }
 
 /** The source URL of the strip nearest the middle of the viewport, if the page reports one. */
 private suspend fun visibleImage(view: WebView): String? = suspendCancellableCoroutine { continuation ->
-    view.evaluateJavascript("window.__mtFocusImage ? window.__mtFocusImage() : ''") { raw ->
+    view.evaluateJavascript(AutoTranslateScript.focusScript()) { raw ->
         val value = unwrapJavascriptJson(raw)
         continuation.resume(value.takeIf { it.startsWith("http") })
     }
@@ -957,7 +958,7 @@ private fun unwrapJavascriptJson(raw: String?): String {
     }.getOrDefault("[]")
 }
 
-private fun parseScannedImages(raw: String?): List<PageImage> {
+private fun parseScannedImages(raw: String?): List<AutoPageImage> {
     if (raw.isNullOrBlank() || raw == "null") return emptyList()
     return runCatching {
         val value = JSONTokener(raw).nextValue()
@@ -969,7 +970,7 @@ private fun parseScannedImages(raw: String?): List<PageImage> {
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val src = item.optString("src").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            PageImage(
+            AutoPageImage(
                 index = item.optInt("i", index),
                 src = src,
                 width = item.optInt("w", 0),
@@ -2006,7 +2007,7 @@ private fun QuickToolsCard(state: WebReaderUiState, onClick: () -> Unit) {
     val palette = readerSheetPalette()
     val policy = state.autoPolicy
     val shape = RoundedCornerShape(20.dp)
-    val ratio = (policy.activeToolCount.toFloat() / WebAutoTools.TOTAL_TOOLS.coerceAtLeast(1))
+    val ratio = (policy.activeToolCount.toFloat() / AutoCatalog.TOTAL_TOOLS.coerceAtLeast(1))
         .coerceIn(0f, 1f)
     Column(
         modifier = Modifier
@@ -2041,7 +2042,7 @@ private fun QuickToolsCard(state: WebReaderUiState, onClick: () -> Unit) {
             ReaderGradientTile(icon = Icons.Rounded.AutoAwesome, size = 36.dp)
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "50 Công cụ & 6 Skill tự động",
+                    text = "30 Công cụ & 6 nhóm tự động",
                     color = palette.TextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -2049,7 +2050,7 @@ private fun QuickToolsCard(state: WebReaderUiState, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${policy.activeSkillCount}/6 Skill · ${policy.activeToolCount}/50 công cụ đang bật",
+                    text = "${policy.activeSkillCount}/6 nhóm · ${policy.activeToolCount}/30 công cụ đang bật",
                     color = palette.TextSecondary,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -2112,7 +2113,7 @@ internal fun WebSettingsSheet(
     onToggleAds: () -> Unit,
     onToggleSource: (String) -> Unit,
     onToggleAuto: (Boolean) -> Unit,
-    onToggleSkill: (WebAutoSkill) -> Unit,
+    onToggleSkill: (AutoSkill) -> Unit,
     onEnableAllSkills: () -> Unit,
     onInspectAllTools: () -> Unit,
     onToggleReader: (Boolean) -> Unit,
@@ -2157,7 +2158,7 @@ internal fun WebSettingsSheet(
                     color = palette.TextPrimary,
                 )
                 Text(
-                    text = "Hiển thị, bộ lọc và 50 công cụ tự động",
+                    text = "Hiển thị, bộ lọc và 30 công cụ tự động",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.TextSecondary,
                     maxLines = 1,
@@ -2280,15 +2281,15 @@ internal fun WebSettingsSheet(
 
         // 3. NHÓM 50 CÔNG CỤ & 6 SKILL TỰ ĐỘNG ĐỒNG BỘ
         ReaderSettingsSectionHeader(
-            title = "50 Công cụ & Skill tự động",
-            badgeText = "${state.autoPolicy.activeSkillCount}/6 Skill · ${state.autoPolicy.activeToolCount}/50",
+            title = "30 Công cụ & nhóm tự động",
+            badgeText = "${state.autoPolicy.activeSkillCount}/6 nhóm · ${state.autoPolicy.activeToolCount}/30",
             badgeActive = state.autoPolicy.activeSkillCount > 0,
         )
         ReaderSettingsGroupCard {
             state.skillSummaries.forEachIndexed { index, summary ->
                 ReaderSettingsSwitchRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Skill ${summary.skill.number}: ${summary.skill.title}",
+                    title = "Nhóm ${summary.skill.number}: ${summary.skill.title}",
                     subtitle = "${summary.activeToolCount}/${summary.totalToolCount} công cụ · ${summary.skill.summary}",
                     checked = summary.enabled,
                     onCheckedChange = { onToggleSkill(summary.skill) },
@@ -2300,21 +2301,21 @@ internal fun WebSettingsSheet(
             ReaderSettingsInsetDivider()
             ReaderSettingsActionRow(
                 icon = Icons.Rounded.Tune,
-                title = "Xem chi tiết 50 công cụ đồng bộ",
-                subtitle = if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
-                    "Bấm để xem hoặc kích hoạt đồng bộ lại cả 6 Skill"
+                title = "Xem chi tiết 30 công cụ đồng bộ",
+                subtitle = if (state.autoPolicy.activeSkillCount < AutoCatalog.TOTAL_SKILLS) {
+                    "Bấm để xem hoặc kích hoạt đồng bộ lại cả 6 nhóm"
                 } else {
-                    "Tất cả 6 Skill & 50 công cụ đang phối hợp tự động"
+                    "Tất cả 6 nhóm & 30 công cụ đang phối hợp tự động"
                 },
                 isDestructive = false,
                 onClick = onInspectAllTools,
             )
-            if (state.autoPolicy.activeSkillCount < WebAutoTools.TOTAL_SKILLS) {
+            if (state.autoPolicy.activeSkillCount < AutoCatalog.TOTAL_SKILLS) {
                 ReaderSettingsInsetDivider()
                 ReaderSettingsActionRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Kích hoạt lại toàn bộ 50 công cụ",
-                    subtitle = "Đồng bộ đủ 6 nhóm Skill tự động dịch web",
+                    title = "Kích hoạt lại toàn bộ 30 công cụ",
+                    subtitle = "Đồng bộ đủ 6 nhóm tự động dịch web",
                     isDestructive = false,
                     onClick = onEnableAllSkills,
                 )
@@ -2703,11 +2704,10 @@ private fun injectReaderScripts(
     dark: Boolean,
 ) {
     val state = viewModel.state.value
-    val configJson = viewModel.domConfigJson()
-    view.evaluateJavascript("window.__mtAutoConfig = $configJson;", null)
-    view.evaluateJavascript(blocker.imageBridgeScript, null)
+    view.evaluateJavascript(AutoTranslateScript.configScript(viewModel.autoConfig()), null)
+    view.evaluateJavascript(AutoTranslateScript.script, null)
     viewModel.primeScript(url)?.let { prime -> view.evaluateJavascript(prime, null) }
-    view.evaluateJavascript("window.__mtWatchScroll && window.__mtWatchScroll()", null)
+    view.evaluateJavascript(AutoTranslateScript.watchScript(), null)
     if (state.adBlockEnabled) {
         val css = JSONObject.quote(blocker.cssFor(url))
         view.evaluateJavascript(
@@ -2767,7 +2767,7 @@ private fun normalizeUrl(input: String): String? {
 @Composable
 internal fun WebAutoSkillsCatalogDialog(
     state: WebReaderUiState,
-    onToggleSkill: (WebAutoSkill) -> Unit,
+    onToggleSkill: (AutoSkill) -> Unit,
     onEnableAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2789,7 +2789,7 @@ internal fun WebAutoSkillsCatalogDialog(
 @Composable
 internal fun WebAutoSkillsCatalogContent(
     state: WebReaderUiState,
-    onToggleSkill: (WebAutoSkill) -> Unit,
+    onToggleSkill: (AutoSkill) -> Unit,
     onEnableAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2830,7 +2830,7 @@ internal fun WebAutoSkillsCatalogContent(
                 ReaderGradientTile(icon = Icons.Rounded.AutoAwesome, size = 38.dp)
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "50 Công cụ & 6 Skill tự động",
+                        text = "30 Công cụ & 6 nhóm tự động",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp,
@@ -2840,7 +2840,7 @@ internal fun WebAutoSkillsCatalogContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${policy.activeToolCount}/50 công cụ · ${policy.activeSkillCount}/6 Skill đang bật",
+                        text = "${policy.activeToolCount}/30 công cụ · ${policy.activeSkillCount}/6 nhóm đang bật",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.TextSecondary,
                         maxLines = 1,
@@ -2867,13 +2867,13 @@ internal fun WebAutoSkillsCatalogContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CatalogStatTile(
-                    label = "Skill bật",
+                    label = "Nhóm bật",
                     value = "${policy.activeSkillCount}/6",
                     modifier = Modifier.weight(1f),
                 )
                 CatalogStatTile(
                     label = "Công cụ bật",
-                    value = "${policy.activeToolCount}/50",
+                    value = "${policy.activeToolCount}/30",
                     modifier = Modifier.weight(1f),
                 )
                 CatalogStatTile(
@@ -2916,8 +2916,8 @@ internal fun WebAutoSkillsCatalogContent(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                WebAutoTools.ALL_SKILLS.forEach { skill ->
-                    val skillTools = remember(skill) { WebAutoTools.toolsForSkill(skill) }
+                AutoCatalog.ALL_SKILLS.forEach { skill ->
+                    val skillTools = remember(skill) { AutoCatalog.toolsForSkill(skill) }
                     CatalogSkillCard(
                         skill = skill,
                         tools = skillTools,
@@ -2927,7 +2927,7 @@ internal fun WebAutoSkillsCatalogContent(
                     )
                 }
             }
-            if (policy.activeToolCount < WebAutoTools.TOTAL_TOOLS) {
+            if (policy.activeToolCount < AutoCatalog.TOTAL_TOOLS) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2938,7 +2938,7 @@ internal fun WebAutoSkillsCatalogContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Bật cả 50 công cụ",
+                        text = "Bật cả 30 công cụ",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -2984,9 +2984,9 @@ private fun CatalogStatTile(
 
 @Composable
 private fun CatalogSkillCard(
-    skill: WebAutoSkill,
-    tools: List<WebAutoTool>,
-    activeSet: Set<WebAutoTool>,
+    skill: AutoSkill,
+    tools: List<AutoTool>,
+    activeSet: Set<AutoTool>,
     enabled: Boolean,
     onToggle: () -> Unit,
 ) {

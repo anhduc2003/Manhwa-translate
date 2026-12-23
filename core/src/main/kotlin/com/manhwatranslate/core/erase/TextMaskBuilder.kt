@@ -410,6 +410,9 @@ class TextMaskBuilder(
             height = height,
             paper = paper,
             surface = surface,
+            mask = mask,
+            primaryInk = primaryInk,
+            secondaryInk = secondaryInk,
         )
         return TextMask(
             left = bounds.left,
@@ -1347,25 +1350,40 @@ class TextMaskBuilder(
         height: Int,
         paper: Int,
         surface: BackgroundSurface?,
+        mask: ByteArray,
+        primaryInk: Int,
+        secondaryInk: Int,
     ): List<LineTint> {
         val lines = region.eraseBoxes.ifEmpty { listOf(region.box) }
         if (lines.size < 2) return emptyList()
         return lines.map { line ->
             val local = line.translated(-bounds.left, -bounds.top)
-            // The median of the line itself follows the bubble behind the letters. White lettering
-            // on a grey bubble and black lettering on white paper both leave the background as the
-            // majority; a strip outside the box can miss a tone that changes exactly at the line,
-            // and a dominant colour can follow whichever of the ink and paper has more pixels.
+            // Measure the ground behind the letters, not the letters themselves. A short line set
+            // in heavy ink can cover more than half of its own box, so a plain median of the box
+            // follows the ink and paints the erased line grey (or whatever colour the artwork
+            // around it has). Skip the mask and ink-coloured pixels, and sample a small margin
+            // around the line when the glyphs leave too few clean pixels inside the box.
             val red = ArrayList<Int>()
             val green = ArrayList<Int>()
             val blue = ArrayList<Int>()
-            for (y in local.top.coerceAtLeast(0) until local.bottom.coerceAtMost(height)) {
-                for (x in local.left.coerceAtLeast(0) until local.right.coerceAtMost(width)) {
-                    val pixel = pixels[y * width + x]
-                    red += Colors.red(pixel)
-                    green += Colors.green(pixel)
-                    blue += Colors.blue(pixel)
+            fun collect(left: Int, top: Int, right: Int, bottom: Int) {
+                for (y in top.coerceAtLeast(0) until bottom.coerceAtMost(height)) {
+                    for (x in left.coerceAtLeast(0) until right.coerceAtMost(width)) {
+                        val index = y * width + x
+                        if (mask[index].toInt() != 0) continue
+                        val pixel = pixels[index]
+                        if (Colors.distance(pixel, primaryInk) < 48f) continue
+                        if (secondaryInk != 0 && Colors.distance(pixel, secondaryInk) < 48f) continue
+                        red += Colors.red(pixel)
+                        green += Colors.green(pixel)
+                        blue += Colors.blue(pixel)
+                    }
                 }
+            }
+            collect(local.left, local.top, local.right, local.bottom)
+            if (red.size < maxOf(16, (local.width * local.height) / 20)) {
+                val pad = maxOf(2, local.height / 6)
+                collect(local.left - pad, local.top - pad, local.right + pad, local.bottom + pad)
             }
             val argb = if (red.isNotEmpty()) {
                 red.sort(); green.sort(); blue.sort()
