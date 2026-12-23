@@ -2354,6 +2354,7 @@ class TranslationPipeline(
                 restore(working, page, erased)
                 continue
             }
+            cleanPaperHalo(working, eraseMask, region.box)
             if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
             val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
             if (maskQuality.hasWarnings) {
@@ -2940,3 +2941,42 @@ class TranslationPipeline(
         return SourceLineColorMapper.map(sourceColors, targetLineCount)
     }
 }
+
+/**
+ * Removes the faint anti-aliased halo a flat bright bubble can leave around a glyph. Pixels
+ * inside the text box that are in the mask or touch it, are still close to the paper colour,
+ * and are nearly as bright as the paper are painted with the paper; a bubble outline or
+ * artwork beside the lettering is left alone.
+ */
+internal fun cleanPaperHalo(image: ArgbImage, mask: TextMask, box: RectI) {
+    if (mask.surfaceError > 18f) return
+    val paper = mask.backgroundArgb
+    val paperLum = Colors.luminance(paper)
+    if (paperLum < 200f) return
+    val left = maxOf(mask.left, box.left)
+    val top = maxOf(mask.top, box.top)
+    val right = minOf(mask.right, box.right)
+    val bottom = minOf(mask.bottom, box.bottom)
+    if (right <= left || bottom <= top) return
+    val changes = ArrayList<Int>()
+    for (y in top until bottom) {
+        for (x in left until right) {
+            val mx = x - mask.left
+            val my = y - mask.top
+            val inMask = mask.at(mx, my)
+            if (!inMask) {
+                val touches = (mx > 0 && mask.at(mx - 1, my)) ||
+                    (mx + 1 < mask.width && mask.at(mx + 1, my)) ||
+                    (my > 0 && mask.at(mx, my - 1)) ||
+                    (my + 1 < mask.height && mask.at(mx, my + 1))
+                if (!touches) continue
+            }
+            val pixel = image.get(x, y)
+            if (Colors.luminance(pixel) < paperLum - 40f) continue
+            if (Colors.distance(pixel, paper) > 52f) continue
+            changes.add(y * image.width + x)
+        }
+    }
+    for (index in changes) image.set(index % image.width, index / image.width, paper)
+}
+
