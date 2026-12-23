@@ -24,36 +24,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { preferences ->
-        preferences[SETTINGS_KEY]?.let(::decode) ?: AppSettings()
+        preferences[SETTINGS_KEY]?.let { raw ->
+            runCatching { json.decodeFromString(AppSettings.serializer(), raw) }.getOrNull()
+        } ?: AppSettings()
     }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.settingsDataStore.edit { preferences ->
-            val current = preferences[SETTINGS_KEY]?.let(::decode) ?: AppSettings()
+            val current = preferences[SETTINGS_KEY]?.let { raw ->
+                runCatching { json.decodeFromString(AppSettings.serializer(), raw) }.getOrNull()
+            } ?: AppSettings()
             preferences[SETTINGS_KEY] = json.encodeToString(AppSettings.serializer(), transform(current))
         }
-    }
-
-    /**
-     * Older builds stored the removed OCR providers and pack ids. Rewrite those values before
-     * decoding so a reader who had the old on-device/server OCR selected lands on the new EasyOCR
-     * engine instead of silently falling back to ML Kit, and keep the rest of their settings intact.
-     */
-    private fun decode(raw: String): AppSettings? {
-        val migrated = raw
-            .replace("\"PADDLE_ONNX\"", "\"EASY_OCR\"")
-            .replace("\"PADDLE_OCR\"", "\"EASY_OCR\"")
-        val parsed = runCatching {
-            json.decodeFromString(AppSettings.serializer(), migrated)
-        }.getOrNull() ?: return null
-        return parsed.copy(onnxOcrPackId = migratePackId(parsed.onnxOcrPackId))
-    }
-
-    private fun migratePackId(id: String): String = when (id) {
-        "small", "bundled_tiny" -> "latin"
-        "ch_v4" -> "chinese"
-        "latin", "english", "korean", "japanese", "chinese" -> id
-        else -> "latin"
     }
 
     suspend fun current(): AppSettings = settings.first()

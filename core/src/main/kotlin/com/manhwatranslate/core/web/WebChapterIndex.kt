@@ -60,13 +60,10 @@ object WebChapterIndex {
     )
     private val IMAGE_EXTENSION = Regex("""(?i)\.(?:jpe?g|png|webp|avif)(?:\?|$)""")
     private val REJECT_WORDS = Regex(
-        """(?i)(logo|avatar|icon|favicon|sprite|placeholder|loading|spinner|blank|spacer|banner|(?:^|[^a-z])ads?[-_/]|advert|emoji|badge|cover|thumbnail|thumb)""",
+        """(?i)(logo|avatar|icon|favicon|sprite|placeholder|loading|spinner|blank|spacer|banner|ads?[-_/]|advert|emoji|badge|cover|thumbnail|thumb)""",
     )
     private val COVER_FALLBACK_REJECT = Regex(
         """(?i)(logo|avatar|icon|favicon|sprite|placeholder|loading|spinner|blank|spacer|banner|ads?[-_/]|advert|emoji|badge)""",
-    )
-    private val DECORATIVE_HINT = Regex(
-        """(?i)(logo|avatar|icon|badge|emoji|profile|userpic|sprite|w-\[\d{1,2}px\]|h-\[\d{1,2}px\])""",
     )
 
     /** The canonical form two loads of the same chapter share. */
@@ -224,13 +221,6 @@ object WebChapterIndex {
             val width = attrs["width"]?.toIntOrNull() ?: 0
             val height = attrs["height"]?.toIntOrNull() ?: 0
             if (width in 1..120 || height in 1..120) continue
-            val hint = listOf(
-                attrs["class"].orEmpty(),
-                attrs["alt"].orEmpty(),
-                attrs["id"].orEmpty(),
-                attrs["aria-label"].orEmpty(),
-            ).joinToString(" ")
-            if (DECORATIVE_HINT.containsMatchIn(hint)) continue
             // One strip per <img>: a lazy page keeps a thumbnail in `src` and the real artwork in
             // a data attribute, and taking both would download (and translate) the same page
             // twice, once at thumbnail size.

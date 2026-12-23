@@ -2,9 +2,9 @@ package com.manhwatranslate.render
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Shader
 import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.PlateShape
@@ -13,8 +13,6 @@ import com.manhwatranslate.core.layout.TextLayout
 import com.manhwatranslate.core.render.PageCompositor
 import com.manhwatranslate.core.render.RenderItem
 import com.manhwatranslate.core.render.RenderPalette
-import com.manhwatranslate.core.render.RotationFit
-import com.manhwatranslate.core.render.TextDrawPlanner
 import com.manhwatranslate.core.render.TextPalette
 
 /**
@@ -23,47 +21,19 @@ import com.manhwatranslate.core.render.TextPalette
  */
 class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageCompositor {
 
-    /**
-     * A page-sized bitmap kept between renders.
-     *
-     * A page is tens of millions of pixels, and allocating one per render was a large part of the
-     * wait after every edit. The buffer is reused; it is only ever touched on the render thread.
-     */
-    private var scratch: Bitmap? = null
-
-    private fun scratchFor(width: Int, height: Int): Bitmap {
-        val current = scratch
-        if (current != null && !current.isRecycled && current.width == width && current.height == height) {
-            return current
-        }
-        current?.recycle()
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { scratch = it }
-    }
-
-    // A cancelled render keeps running to its end, so two of them can overlap on the shared
-    // buffer; the lock is what keeps the reused bitmap to one writer.
-    @Synchronized
     override fun compose(page: ArgbImage, items: List<RenderItem>): ArgbImage {
         if (items.isEmpty()) return page
-        val bitmap = scratchFor(page.width, page.height)
-        bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
-        val canvas = Canvas(bitmap)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-        for (item in items) drawItem(canvas, page, item, paint)
-        bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+        val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.setPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+            for (item in items) drawItem(canvas, page, item, paint)
+            bitmap.getPixels(page.pixels, 0, page.width, 0, 0, page.width, page.height)
+        } finally {
+            bitmap.recycle()
+        }
         return page
-    }
-
-    /**
-     * Draws one block onto a page bitmap the caller already holds.
-     *
-     * The editor redraws the block the reader is dragging straight onto the bitmap on screen, so
-     * the text follows the frame instead of waiting for a whole page to be composed.
-     */
-    fun drawOnto(bitmap: Bitmap, page: ArgbImage, item: RenderItem) {
-        if (bitmap.isRecycled || bitmap.width != page.width || bitmap.height != page.height) return
-        val canvas = Canvas(bitmap)
-        drawItem(canvas, page, item, Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG))
     }
 
     private fun drawItem(canvas: Canvas, page: ArgbImage, item: RenderItem, paint: Paint) {
@@ -80,7 +50,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             item.lettering,
             item.sourceTextSizePx,
         )
-        val layerAlpha = TextDrawPlanner.layerAlpha(style)
+        val layerAlpha = (style.opacity.coerceIn(0.05f, 1f) * 255).toInt()
         val useAlphaLayer = layerAlpha < 254
         if (useAlphaLayer) {
             canvas.saveLayerAlpha(null, layerAlpha)
@@ -91,17 +61,23 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             canvas.save()
             canvas.rotate(turned, layout.box.centerX.toFloat(), layout.box.centerY.toFloat())
         }
-        TextDrawPlanner.plate(item)?.let { plate ->
+        if (item.plateColorArgb != 0) {
             paint.reset()
             paint.isAntiAlias = true
             paint.style = Paint.Style.FILL
             paint.color = item.plateColorArgb
-            val rect = RectF(plate.left, plate.top, plate.right, plate.bottom)
-            when (plate.shape) {
-                PlateShape.RECTANGLE -> canvas.drawRect(rect, paint)
-                PlateShape.OVAL -> canvas.drawOval(rect, paint)
-                PlateShape.ROUNDED ->
-                    canvas.drawRoundRect(rect, plate.cornerRadiusPx, plate.cornerRadiusPx, paint)
+            val pad = if (item.platePaddingPx > 0f) item.platePaddingPx else maxOf(4f, layout.padding) * 0.4f
+            val l = layout.box.left - pad
+            val t = layout.box.top - pad
+            val r = layout.box.right + pad
+            val b = layout.box.bottom + pad
+            when (item.plateShape) {
+                PlateShape.RECTANGLE -> canvas.drawRect(l, t, r, b, paint)
+                PlateShape.OVAL -> canvas.drawOval(l, t, r, b, paint)
+                PlateShape.ROUNDED -> {
+                    val corner = minOf(layout.box.width, layout.box.height) * 0.22f
+                    canvas.drawRoundRect(l, t, r, b, corner, corner, paint)
+                }
             }
         }
         paint.reset()
@@ -115,9 +91,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         paint.textAlign = Paint.Align.LEFT
 
         val maxLineWidth = layout.lines.maxOfOrNull { paint.measureText(it) } ?: 0f
-        // Two squeezes compose: the planner pulls back a block the layout could not fit, and
-        // RotationFit pulls back one whose turned corners would leave the bubble it was fitted to.
-        val fitScale = TextDrawPlanner.fitScale(item, maxLineWidth) * RotationFit.scale(item, maxLineWidth)
+        val fitScale = layout.scaleToFit(maxLineWidth)
         if (fitScale < 0.999f) {
             canvas.save()
             canvas.scale(
@@ -128,8 +102,28 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             )
         }
 
-        // The shadow the palette decided on, with the source's own geometry when it measured one.
-        val shadow = TextDrawPlanner.shadow(item, palette)
+        val strokeFactor = if (item.explicitStrokeWidth || item.strokeWidthFactor > 0f) {
+            item.strokeWidthFactor
+        } else {
+            style.strokeWidthFactor
+        }
+        val outlineWeight = layout.textSizePx * strokeFactor
+        // A shadow comes from the measured second ink; a caller with no measurement keeps the style.
+        val measuredShadow = palette.shadowStyle
+        val shadowColour = if (measuredShadow != null) {
+            Color.argb(
+                255,
+                Color.red(measuredShadow.argb),
+                Color.green(measuredShadow.argb),
+                Color.blue(measuredShadow.argb),
+            )
+        } else {
+            palette.shadow
+        }
+        val shadowRadius = (item.shadowSpreadPx ?: measuredShadow?.spreadPx ?: (layout.textSizePx * 0.06f))
+            .coerceAtMost(layout.textSizePx * 0.6f)
+        val shadowDx = item.shadowOffsetX ?: measuredShadow?.offsetX ?: (layout.textSizePx * 0.03f)
+        val shadowDy = item.shadowOffsetY ?: measuredShadow?.offsetY ?: (layout.textSizePx * 0.05f)
         for ((index, line) in layout.lines.withIndex()) {
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
@@ -143,20 +137,20 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
                 canvas.rotate(lineTurn, left + width / 2f, baseline - layout.capHeightPx / 2f)
             }
 
-            if (shadow != null) {
+            if (shadowColour != Color.TRANSPARENT) {
                 paint.style = Paint.Style.FILL
                 paint.color = linePalette.text
-                paint.setShadowLayer(maxOf(1f, shadow.radiusPx), shadow.dx, shadow.dy, shadow.argb)
+                paint.setShadowLayer(maxOf(1f, shadowRadius), shadowDx, shadowDy, shadowColour)
                 canvas.drawText(line, left, baseline, paint)
                 paint.clearShadowLayer()
             }
 
             // The line's own palette decides whether it wears a ring at all: a source with no
             // outline, or one whose outline is a shade of its ink, is drawn as plain fill.
-            val ringWidth = TextDrawPlanner.ringWidthPx(item, linePalette)
-            if (ringWidth > 0.8f) {
+            val lineStroke = if (linePalette.stroke == 0) 0f else outlineWeight * linePalette.strokeScale
+            if (lineStroke > 0.4f) {
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = ringWidth
+                paint.strokeWidth = lineStroke * 2f
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.strokeCap = Paint.Cap.ROUND
                 paint.color = linePalette.stroke

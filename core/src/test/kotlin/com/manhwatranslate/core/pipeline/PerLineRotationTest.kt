@@ -44,9 +44,7 @@ class PerLineRotationTest {
     private fun page(): ArgbImage {
         val image = ArgbImage.filled(width, height, Colors.opaque(250, 250, 250))
         bar(image, 150.0, 90.0, 9.0)
-        // Inside the second box (170..215) rather than at its top edge: the estimator reads the ink
-        // of each line inside its own box, and a stroke hugging the edge is not measurable.
-        bar(image, 190.0, 192.0, -7.0)
+        bar(image, 190.0, 175.0, -7.0)
         return image
     }
 
@@ -54,14 +52,11 @@ class PerLineRotationTest {
         override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> {
             if (tile.rect.left != 0 || tile.rect.top != 0) return emptyList()
             val first = RectI(95, 70, 205, 110)
-            // Two lines a bubble apart, not two lines of one bubble: the gap is 60px on 45px
-            // lettering (1.33x). Raising the splitter's gap ratio must not turn this page into one
-            // region, or the test would stop measuring per-line rotation at all.
-            val second = RectI(135, 170, 245, 215)
+            val second = RectI(135, 150, 245, 195)
             return listOf(
                 TextRegion(
                     id = 0,
-                    box = RectI(95, 70, 245, 215),
+                    box = RectI(95, 70, 245, 195),
                     lines = listOf(TextLine(first, "MOT"), TextLine(second, "HAI")),
                     text = "MOT HAI",
                 ),
@@ -122,7 +117,7 @@ class PerLineRotationTest {
     fun `level lettering draws without per-line rotation`() {
         val image = ArgbImage.filled(width, height, Colors.opaque(250, 250, 250))
         bar(image, 150.0, 90.0, 0.0)
-        bar(image, 150.0, 192.0, 0.0)
+        bar(image, 150.0, 175.0, 0.0)
         val compositor = CapturingCompositor()
         val pipeline = TranslationPipeline(
             recognizer = TwoLineRecognizer,
@@ -154,7 +149,7 @@ class PerLineRotationTest {
     fun `slanted multi-line source maps its angle to every wrapped translated line`() {
         val image = ArgbImage.filled(width, height, Colors.opaque(250, 250, 250))
         bar(image, 150.0, 90.0, 8.0)
-        bar(image, 190.0, 192.0, 8.0)
+        bar(image, 190.0, 175.0, 8.0)
         val compositor = CapturingCompositor()
         val pipeline = TranslationPipeline(
             recognizer = TwoLineRecognizer,

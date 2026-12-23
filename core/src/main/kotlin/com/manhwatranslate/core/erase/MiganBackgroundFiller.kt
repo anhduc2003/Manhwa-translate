@@ -377,14 +377,8 @@ class MiganBackgroundFiller(
         val out = base.copyOf()
         val depth = depthMap(mask)
         val allowedDeviation = max(6f, ring.deviation * 1.6f)
-        // Both bands are read from cells the network actually answered. A window's mask stops where
-        // the network's weight does, so the accumulator holds zero there — and blurring those zeros
-        // into the band turns every uncovered cell into a black hole in the filter, which comes back
-        // as a bright ghost of the lettering wherever the windows did not reach.
-        val smoothedCoarse = coarseImage?.let {
-            blurCovered(it, BooleanArray(it.size) { index -> it[index] != 0 }, width, height)
-        }
-        val smoothedFine = blurCovered(modelImage, BooleanArray(modelImage.size) { modelImage[it] != 0 }, width, height)
+        val smoothedCoarse = coarseImage?.let { boxBlur(it, width, height, 2) }
+        val smoothedFine = boxBlur(modelImage, width, height, 2)
         val rimFade = max(1f, options.rimFadePx / scale)
 
         for (y in 0 until height) {
@@ -408,13 +402,7 @@ class MiganBackgroundFiller(
                 // The colour and the grain are gated separately: a network whose mean colour is
                 // wrong still has usable texture, but its colour must not tint the paper.
                 val confidence = (rim * devFactor * structFactor).coerceIn(0f, 1f)
-                // Which detail to believe is a separate question from which colour: a network that
-                // comes back smoother than the paper has lost its dots, and taking its flat answer
-                // over the paper's own grain is how a screentone bubble turns into an airbrushed one.
-                // The share follows how much texture the network actually has, so a smoothing answer
-                // keeps the grain the paper arrived with and a textured one carries its own.
-                val textureShare = (modelGradient / (ring.gradient + 1f)).coerceIn(0f, 1f)
-                val detail = (rim * structFactor * textureShare).coerceIn(0f, 1f)
+                val detail = (rim * structFactor).coerceIn(0f, 1f)
 
                 var r = modelPixel
                 if (coarseImage != null && smoothedCoarse != null) {
@@ -492,55 +480,6 @@ class MiganBackgroundFiller(
         }
         if (right < 0) return null
         return RectI(left, top, right + 1, bottom + 1)
-    }
-
-    /**
-     * Box mean that only counts the cells [covered] marks, so a band is never dragged toward the zero an
-     * unanswered cell holds. A cell with nothing covered around it keeps its own value.
-     */
-    private fun blurCovered(pixels: IntArray, covered: BooleanArray, width: Int, height: Int): IntArray {
-        val radius = 2
-        val horizontal = IntArray(pixels.size)
-        val horizontalCount = IntArray(pixels.size)
-        for (y in 0 until height) {
-            val row = y * width
-            for (x in 0 until width) {
-                var r = 0
-                var g = 0
-                var b = 0
-                var count = 0
-                for (nx in max(0, x - radius)..min(width - 1, x + radius)) {
-                    val index = row + nx
-                    if (!covered[index]) continue
-                    val pixel = pixels[index]
-                    r += Colors.red(pixel)
-                    g += Colors.green(pixel)
-                    b += Colors.blue(pixel)
-                    count++
-                }
-                horizontal[row + x] = if (count == 0) 0 else Colors.opaque(r / count, g / count, b / count)
-                horizontalCount[row + x] = count
-            }
-        }
-        val out = IntArray(pixels.size)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                var r = 0
-                var g = 0
-                var b = 0
-                var count = 0
-                for (ny in max(0, y - radius)..min(height - 1, y + radius)) {
-                    if (horizontalCount[ny * width + x] == 0) continue
-                    val pixel = horizontal[ny * width + x]
-                    r += Colors.red(pixel)
-                    g += Colors.green(pixel)
-                    b += Colors.blue(pixel)
-                    count++
-                }
-                out[y * width + x] = if (count == 0) pixels[y * width + x] else Colors.opaque(r / count, g / count, b / count)
-            }
-        }
-        return out
     }
 
     /** Separable box blur over packed ARGB, used for frequency separation and coarse blending. */

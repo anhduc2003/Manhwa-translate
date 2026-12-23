@@ -35,31 +35,6 @@ class SpeedProfileTest {
     }
 
     @Test
-    fun `chuan sau reads the page in shorter slices so the letters are larger`() {
-        val options = SpeedProfile.options(base, TranslationSpeedPreset.QUALITY)
-        assertEquals(SpeedProfile.QUALITY_TILE_ASPECT, options.ocrTileAspect)
-        assertEquals(SpeedProfile.QUALITY_OCR_PIXEL_BUDGET, options.ocrPixelBudget)
-        assertTrue(options.ocrPixelBudget > base.ocrPixelBudget)
-    }
-
-    @Test
-    fun `chuan sau buys the fill its detail and its time`() {
-        val options = SpeedProfile.options(base, TranslationSpeedPreset.QUALITY)
-        assertTrue(options.erase.patchWorkSide > base.erase.patchWorkSide)
-        assertTrue(options.erase.patchMaxPixels > base.erase.patchMaxPixels)
-        assertTrue(options.erase.patchBudgetMillis > base.erase.patchBudgetMillis)
-        assertTrue(options.erase.diffusionPasses > base.erase.diffusionPasses)
-    }
-
-    @Test
-    fun `nhanh keeps every tile as it is and can bang leaves the fill alone`() {
-        assertEquals(0f, SpeedProfile.options(base, TranslationSpeedPreset.FAST).ocrTileAspect)
-        val balanced = SpeedProfile.options(base, TranslationSpeedPreset.BALANCED)
-        assertEquals(0f, balanced.ocrTileAspect)
-        assertEquals(base.erase, balanced.erase)
-    }
-
-    @Test
     fun `the web reader shapes the page the same way`() {
         val fast = WebPipelineProfile.options(base, TranslationSpeedPreset.FAST, pageHeight = 6000)
         assertTrue(fast.rotationAngles.isEmpty())

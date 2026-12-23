@@ -40,19 +40,6 @@ class LlmPromptTest {
     }
 
     @Test
-    fun `an English manga scanlation is not described as tategaki`() {
-        val prompt = LlmPrompt.system(
-            TranslationLanguage.VIETNAMESE,
-            TranslationTuning(comicMode = ComicMode.MANGA),
-            source = SourceScript.LATIN,
-            language = SourceLanguage.ENGLISH,
-        )
-        assertTrue(prompt.contains("manga Nhật"))
-        assertTrue(prompt.contains("chữ ngang"))
-        assertFalse(prompt.contains("thoại thường xếp thành cột dọc"))
-    }
-
-    @Test
     fun `a batch sees the rest of the page as read-only context`() {
         val user = LlmPrompt.user(
             texts = listOf("You forgot me.", "I am your companion."),

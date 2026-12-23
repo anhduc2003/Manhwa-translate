@@ -161,9 +161,6 @@ class AndroidTextMeasurer(
         return bounds.height().toFloat()
     }
 
-    override fun descent(sizePx: Float, font: FontSpec): Float =
-        paint(sizePx, font).fontMetrics.descent
-
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (text.isEmpty() || maxWidth <= 0f) return 1
         val count = paint(sizePx, font).breakText(text, true, maxWidth, null)

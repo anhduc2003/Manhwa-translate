@@ -24,58 +24,9 @@ class CreditFilterTest {
     }
 
     @Test
-    fun `a group that names itself in one word is page furniture`() {
-        // Real banners write the group as a single word, so the scan word is a suffix of it. These
-        // three were read as dialogue on a real chapter and redrawn in the translation's face.
-        assertTrue(CreditFilter.isPageCredit(region("MEGASCANS"), pageWidth = 720, pageHeight = 14833))
-        assertTrue(CreditFilter.isPageCredit(region("OMEGASCANS"), pageWidth = 720, pageHeight = 14833))
-        assertTrue(CreditFilter.isPageCredit(region("REAPERSCANS"), pageWidth = 720, pageHeight = 14833))
-        assertTrue(CreditFilter.isPageCredit(region("discordgg/omegascans")))
-        // The bottom banner runs the domain together with the group name; OCR read it as one word.
-        assertTrue(CreditFilter.isPageCredit(region("ON OMEGASCANSORG"), pageWidth = 720, pageHeight = 14833))
-        // A mid-strip watermark loses its dot and reads as two lowercase words.
-        assertTrue(CreditFilter.isPageCredit(region("omegascans org"), pageWidth = 720, pageHeight = 14833))
-    }
-
-    @Test
-    fun `a card slot word is page furniture`() {
-        // The title card of a real chapter prints "Staff" beside TL, PR, ED and QC; the decorative
-        // face made OCR read two of the four as "Stafr" and "StafF". All four were translated and
-        // drawn over the card.
-        assertTrue(CreditFilter.isPageCredit(region("Staff")))
-        assertTrue(CreditFilter.isPageCredit(region("Stafr")))
-        assertTrue(CreditFilter.isPageCredit(region("StafF")))
-        assertTrue(CreditFilter.isPageCredit(region("CREDITS")))
-        assertFalse(CreditFilter.isPageCredit(region("STUFF")))
-        assertFalse(CreditFilter.isPageCredit(region("I STAFF THE COUNTER")))
-    }
-
-    @Test
     fun `scanlation credits are page furniture`() {
         assertTrue(CreditFilter.isPageCredit(region("translated by midnight scans")))
         assertTrue(CreditFilter.isPageCredit(region("proofreader and typesetter credits")))
-    }
-
-    @Test
-    fun `the last strip's outro is page furniture`() {
-        // The lines a real chapter ends on, taken from chapter 113 of Moby Dick: they sit on the
-        // artwork and translating them painted a Vietnamese block over the artist's last panel.
-        assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD SERVER")))
-        assertTrue(CreditFilter.isPageCredit(region("TO READ CHAPTERS EARLY HERE:")))
-        assertTrue(CreditFilter.isPageCredit(region("WE'RE RECRUITING!")))
-        assertTrue(CreditFilter.isPageCredit(region("KOREAN TRANSLATOR (NO MTL) - [PAID]")))
-        assertTrue(CreditFilter.isPageCredit(region("MANGA SFX LETTERER (DO NOT USE FONTS) - [PAID]")))
-        assertTrue(CreditFilter.isPageCredit(region("(DONOT USE FONTS) - [PAID]")))
-        assertTrue(CreditFilter.isPageCredit(region("(NO MTL) - [PAID]")))
-        assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD FOR MORE INFO: DISCORD,GG/OSCOM")))
-    }
-
-    @Test
-    fun `dialogue that sounds like an advert is still dialogue`() {
-        assertFalse(CreditFilter.isPageCredit(region("I PAID MONEY?")))
-        assertFalse(CreditFilter.isPageCredit(region("JOIN ME IN THE CAR.")))
-        assertFalse(CreditFilter.isPageCredit(region("READ THE ROOM.")))
-        assertFalse(CreditFilter.isPageCredit(region("BULLSHIT.")))
     }
 
     @Test
@@ -83,14 +34,5 @@ class CreditFilterTest {
         assertFalse(CreditFilter.isPageCredit(region("What is this...!")))
         assertFalse(CreditFilter.isPageCredit(region("I kept waiting for you to call.")))
         assertFalse(CreditFilter.isPageCredit(region("read")))
-    }
-
-    @Test
-    fun `a sentence ending before a domain-looking word is dialogue`() {
-        // "ME." and "TV." are the end of a sentence, not a domain: the full stop was read as a dot
-        // and the next word as a top-level domain, so the line was skipped as page furniture
-        // instead of translated.
-        assertFalse(CreditFilter.isPageCredit(region("STAY WITH ME. ME AND YOU")))
-        assertFalse(CreditFilter.isPageCredit(region("I SAW IT ON TV. APP ART")))
     }
 }

@@ -5,52 +5,13 @@ import com.manhwatranslate.core.layout.FontSpec
 import com.manhwatranslate.core.layout.LetteringStyle
 import kotlinx.serialization.Serializable
 
-/** One element of a recognised line, when the OCR backend reports them (ML Kit does). */
-@Serializable
-data class TextPart(
-    val box: RectI,
-    val text: String,
-)
-
 /** A single recognized text line inside a region. */
 @Serializable
 data class TextLine(
     val box: RectI,
     val text: String,
     val originalTextColorArgb: Int = 0,
-    /**
-     * Element boxes inside this line. They let the ruby filter tell small furigana set beside a
-     * kanji from the kanji itself instead of treating the whole column as one string.
-     */
-    val parts: List<TextPart> = emptyList(),
 )
-
-/** A furigana/ruby run that belongs to the artwork, not to the sentence being translated. */
-@Serializable
-data class RubySpan(
-    val box: RectI,
-    val text: String,
-)
-
-/** What a detected block is, after classification. */
-@Serializable
-enum class RegionKind {
-    DIALOGUE,
-    CAPTION,
-    SOUND_EFFECT,
-    CREDIT,
-    PAGE_NUMBER,
-    WATERMARK,
-    UI,
-}
-
-/** How the lettering in a block runs. */
-@Serializable
-enum class LetteringOrientation {
-    UNKNOWN,
-    HORIZONTAL,
-    VERTICAL,
-}
 
 /** A detected block of text (a speech bubble, a caption box, a sound effect). */
 @Serializable
@@ -87,13 +48,6 @@ data class TextRegion(
      */
     val strokeWidthFactor: Float = 0f,
     /**
-     * How heavy the original lettering is, as its stroke thickness over the line pitch it is set
-     * on. The page's median of this is what decides the weight every block is drawn at, because a
-     * chapter is set in one or two faces and a per-block threshold flips between them on
-     * measurement noise. Zero when the block was not measured.
-     */
-    val strokeRatio: Float = 0f,
-    /**
      * How the original lettering was drawn — fill colour, gradient, outline ring and drop shadow —
      * measured from the artwork. Null when the page did not say.
      */
@@ -105,20 +59,8 @@ data class TextRegion(
     val lineAnglesDegrees: List<Float> = emptyList(),
     /** Manual canvas editor overrides for typography, color, alignment, visibility, and lock. */
     val styleOverride: RegionStyleOverride? = null,
-    /** What the classifier decided this block is. */
-    val kind: RegionKind = RegionKind.DIALOGUE,
-    /** Whether the source lettering runs vertically or horizontally. */
-    val orientation: LetteringOrientation = LetteringOrientation.UNKNOWN,
-    /** Ruby/furigana found beside the main lettering; kept in the erase area, not translated. */
-    val ruby: List<RubySpan> = emptyList(),
-    /** A caption plate or bubble interior found around the lettering, when the page showed one. */
-    val plate: RectI? = null,
 ) {
     val lineBoxes: List<RectI> get() = lines.map { it.box }
-
-    /** Every pixel box the eraser must cover: the translated lines and the ruby beside them. */
-    val eraseBoxes: List<RectI>
-        get() = if (ruby.isEmpty()) lineBoxes else lineBoxes + ruby.map { it.box }
     val isBlank: Boolean get() = text.isBlank()
     val letterCount: Int get() = text.count { it.isLetterOrDigit() }
 
@@ -134,17 +76,7 @@ data class TextRegion(
 
     fun translated(dx: Int, dy: Int): TextRegion = copy(
         box = box.translated(dx, dy),
-        // Every box on the region moves with it: a plate left in the source coordinate space
-        // becomes the container the translation is laid out in, and the block is then drawn at
-        // the plate's old place — on the artwork, with nothing erased under it.
-        lines = lines.map { line ->
-            line.copy(
-                box = line.box.translated(dx, dy),
-                parts = line.parts.map { it.copy(box = it.box.translated(dx, dy)) },
-            )
-        },
-        ruby = ruby.map { it.copy(box = it.box.translated(dx, dy)) },
-        plate = plate?.translated(dx, dy),
+        lines = lines.map { it.copy(box = it.box.translated(dx, dy)) },
     )
 
     /** Rotation for one line of the block: its own measured angle, or none when it is level. */
@@ -187,8 +119,6 @@ data class PageProcessingResult(
      * the region's paper. Empty means every region's mask was free of page.
      */
     val pagePixelsInMask: Map<Int, Int> = emptyMap(),
-    /** The mode/profile the page resolved to, for diagnostics and a re-render. */
-    val comicPlan: ComicPagePlan? = null,
 )
 
 enum class PipelineStage {

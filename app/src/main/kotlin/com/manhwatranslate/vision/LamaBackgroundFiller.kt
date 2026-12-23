@@ -167,9 +167,7 @@ class LamaBackgroundFiller(
             }
         } ?: return null
 
-        // LaMa exports differ in range: some graphs answer 0..1, others 0..255. A value above 2
-        // can only be on the 0..255 scale, so it is used as is; everything else is scaled up.
-        if (output.any { it > 2f }) outputScale = 1f else outputScale = 255f
+        if (output.any { it > 2f }) outputScale = 255f else outputScale = 1f
         val rebuilt = ArgbImage(crop.width, crop.height, crop.pixels.copyOf())
         for (y in 0 until mask.height) {
             val dstY = mask.top + y

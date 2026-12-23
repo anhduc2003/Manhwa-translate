@@ -1,6 +1,5 @@
 package com.manhwatranslate.core.translate
 
-import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationLanguage
 
@@ -24,12 +23,6 @@ data class TranslationContext(
     val chapterTitle: String = "",
     /** Every workable line of this page, in reading order. */
     val sourceLines: List<String> = emptyList(),
-    /**
-     * The page's resolved kind, when the caller knows it. A page opened in AUTO can resolve to
-     * manga while the saved settings still say manhwa; the prompt then needs the page's kind, not
-     * the settings'.
-     */
-    val comicMode: ComicMode? = null,
 )
 
 /**

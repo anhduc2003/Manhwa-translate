@@ -38,20 +38,6 @@ jobs:
           path: .keystore/release.keystore
           key: android-release-keystore-v2
 
-      - name: Restore the signing key from the repository secret
-        if: hashFiles('.keystore/release.keystore') == ''
-        env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-        run: |
-          mkdir -p .keystore
-          if [ -s .keystore/release.keystore ]; then exit 0; fi
-          if [ -z "${KEYSTORE_B64:-}" ]; then
-            echo "::warning::The Actions cache has no release keystore and RELEASE_KEYSTORE_BASE64 is not set."
-            exit 0
-          fi
-          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > .keystore/release.keystore
-          echo "restored the release keystore from RELEASE_KEYSTORE_BASE64"
-
       - name: Create the signing key when bootstrapping
         id: signing-key
         env:
@@ -137,65 +123,36 @@ jobs:
           unzip -l "$APK" | grep -q "META-INF/CERT.RSA" \
             || { echo "::error::META-INF/CERT.RSA is missing from the APK."; exit 1; }
 
-      # Graphs the app fetches on first use, plus the bundled LaMa and EasyOCR Latin graphs.
-      # What this proves is that none of the fetched graphs came back into the archive, that the
-      # bundled assets are packaged, and that every pinned graph still serves exactly the bytes the
-      # code expects — a truncated upload produces plausible colour, fill or text on every page
-      # instead of an error, which is worse than a missing file.
+      # Four graphs the app fetches on first use, plus LaMa which now ships inside the APK. What
+      # this proves is that none of the fetched graphs came back into the archive, that the bundled
+      # LaMa asset is packaged, and that the release still serves exactly the bytes the code pins —
+      # a truncated upload produces plausible colour, fill or text on every page instead of an
+      # error, which is worse than a missing file.
       - name: Prove the fetched graphs are fetched, not bundled
         run: |
           APK=app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
           ls -l "$APK"
-          for ASSET in assets/onnx/colorizer-fp16.onnx assets/onnx/comic-detector.onnx \
-                       assets/inpaint/migan-core-fp16.onnx \
-                       assets/onnx/easyocr/english_g2.onnx assets/onnx/easyocr/korean_g2.onnx \
-                       assets/onnx/easyocr/japanese_g2.onnx assets/onnx/easyocr/zh_sim_g2.onnx; do
+          for ASSET in assets/onnx/colorizer-fp16.onnx assets/onnx/small_rec.onnx \
+                       assets/onnx/comic-detector.onnx assets/inpaint/migan-core-fp16.onnx; do
             if unzip -l "$APK" | grep -q "$ASSET"; then
               echo "::error::$ASSET is bundled again: that is megabytes in every download."
               exit 1
             fi
           done
-          for ASSET in assets/inpaint/lama-manga_fp16.onnx assets/onnx/ctd-seg-1024.onnx \
-                       assets/onnx/easyocr/latin_g2.onnx assets/onnx/easyocr/latin_g2.txt \
-                       assets/onnx/easyocr/english_g2.txt assets/onnx/easyocr/korean_g2.txt \
-                       assets/onnx/easyocr/japanese_g2.txt assets/onnx/easyocr/zh_sim_g2.txt; do
-            if ! unzip -l "$APK" | grep -q "$ASSET"; then
-              echo "::error::the bundled asset $ASSET is missing from the APK."
-              exit 1
-            fi
-          done
+          if ! unzip -l "$APK" | grep -q "assets/inpaint/lama-manga_fp16.onnx"; then
+            echo "::error::the bundled LaMa graph is missing from the APK."
+            exit 1
+          fi
           PINS=app/src/main/kotlin/com/manhwatranslate/vision/ModelRelease.kt
           BASE=$(sed -n 's/.*const val BASE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
           [ -n "$BASE" ] || { echo "::error::no model release base URL."; exit 1; }
-          for NAME in COLORIZER MIGAN COMIC_DETECTOR; do
+          for NAME in COLORIZER MIGAN COMIC_DETECTOR SMALL_REC; do
             FILE=$(sed -n "s/.*const val ${NAME}_FILE = \"\([^\"]*\)\".*/\1/p" "$PINS" | head -1)
             PINNED=$(sed -n "s/.*const val ${NAME}_BYTES = \([0-9_]*\)L.*/\1/p" "$PINS" | head -1 | tr -d '_')
             [ -n "$FILE" ] && [ -n "$PINNED" ] || { echo "::error::$NAME has no pin in ModelRelease.kt."; exit 1; }
             SERVED=$(curl -sIL "$BASE/$FILE" | tr -d '\r' | awk 'tolower($1) == "content-length:" {value=$2} END {print value}')
             echo "$NAME: $BASE/$FILE serves ${SERVED:-nothing}, the code expects $PINNED bytes"
             [ "$SERVED" = "$PINNED" ] || { echo "::error::$FILE is ${SERVED:-missing} on the release, expected $PINNED bytes."; exit 1; }
-          done
-          LATIN_FILE=$(sed -n 's/.*const val EASYOCR_LATIN_FILE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
-          LATIN_BYTES=$(sed -n 's/.*const val EASYOCR_LATIN_BYTES = \([0-9_]*\)L.*/\1/p' "$PINS" | head -1 | tr -d '_')
-          LATIN_SHA=$(sed -n 's/.*const val EASYOCR_LATIN_SHA256 = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
-          [ -n "$LATIN_FILE" ] && [ -n "$LATIN_BYTES" ] && [ -n "$LATIN_SHA" ] || {
-            echo "::error::EASYOCR_LATIN has no pin in ModelRelease.kt."
-            exit 1
-          }
-          ACTUAL_BYTES=$(stat -c %s "app/src/main/assets/onnx/easyocr/$LATIN_FILE")
-          ACTUAL_SHA=$(sha256sum "app/src/main/assets/onnx/easyocr/$LATIN_FILE" | awk '{print $1}')
-          echo "EASYOCR_LATIN: $LATIN_FILE is $ACTUAL_BYTES bytes, sha256 $ACTUAL_SHA"
-          [ "$ACTUAL_BYTES" = "$LATIN_BYTES" ] && [ "$ACTUAL_SHA" = "$LATIN_SHA" ] || {
-            echo "::error::bundled $LATIN_FILE does not match its ModelRelease.kt pin."
-            exit 1
-          }
-          for NAME in EASYOCR_ENGLISH EASYOCR_KOREAN EASYOCR_JAPANESE EASYOCR_CHINESE; do
-            URL=$(sed -n "s/.*const val ${NAME}_URL = \"\([^\"]*\)\".*/\1/p" "$PINS" | head -1)
-            PINNED=$(sed -n "s/.*const val ${NAME}_BYTES = \([0-9_]*\)L.*/\1/p" "$PINS" | head -1 | tr -d '_')
-            [ -n "$URL" ] && [ -n "$PINNED" ] || { echo "::error::$NAME has no pin in ModelRelease.kt."; exit 1; }
-            SERVED=$(curl -sIL "$URL" | tr -d '\r' | awk 'tolower($1) == "content-length:" {value=$2} END {print value}')
-            echo "$NAME: $URL serves ${SERVED:-nothing}, the code expects $PINNED bytes"
-            [ "$SERVED" = "$PINNED" ] || { echo "::error::$NAME is ${SERVED:-missing}, expected $PINNED bytes."; exit 1; }
           done
           LAMA_BASE=$(sed -n 's/.*const val LAMA_BASE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)
           LAMA_FILE=$(sed -n 's/.*const val LAMA_FILE = "\([^"]*\)".*/\1/p' "$PINS" | head -1)

@@ -7,18 +7,16 @@ import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.model.AccelerationMode
 import com.manhwatranslate.core.model.ComicMode
-import com.manhwatranslate.core.model.ComicModePreference
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
-import com.manhwatranslate.core.model.ThemeMode
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.model.TranslationTuning
 import com.manhwatranslate.core.pipeline.PipelineOptions
-import com.manhwatranslate.web.auto.AutoSkill
+import com.manhwatranslate.core.web.WebAutoSkill
 import com.manhwatranslate.core.render.RenderStyle
 import kotlinx.serialization.Serializable
 
@@ -26,17 +24,6 @@ import kotlinx.serialization.Serializable
 data class AppSettings(
     /** Manhwa/webtoon or Japanese manga; persisted so the reader can switch at any time. */
     val comicMode: ComicMode = ComicMode.MANHWA,
-    /** Whether the page may choose its own kind; a concrete value pins the mode. */
-    val comicModePreference: ComicModePreference = ComicModePreference.AUTO,
-    /**
-     * Light, dark or follow the phone. Dark is the default and also what an older settings blob
-     * decodes to, since the field did not exist when those were written.
-     */
-    val themeMode: ThemeMode = ThemeMode.DARK,
-    /** Lets the colorizer run on a manga page; off by default so the ink stays black and white. */
-    val colorizeManga: Boolean = false,
-    /** Translates lettering classified as a sound effect; off keeps those effects as artwork. */
-    val translateSfx: Boolean = false,
     val sourceScript: SourceScript = SourceScript.AUTO,
     /**
      * The language printed on the page. Auto reads it from the script and, for a Latin page, from
@@ -71,22 +58,26 @@ data class AppSettings(
     val maxLines: Int = 8,
     val boxExpansion: Float = 1.15f,
     val maxPagePixels: Int = 24_000_000,
-    val ocrProvider: OcrProviderType = OcrProviderType.EASY_OCR,
+    val ocrProvider: OcrProviderType = OcrProviderType.ML_KIT,
     val webBlockAds: Boolean = true,
     val webBlockerSources: Set<String> = setOf("builtin", "easylist", "easyprivacy", "peterlowe"),
     val webAutoTranslate: Boolean = true,
     /** Names of the web auto skills the reader has left enabled. */
-    val webAutoSkills: Set<String> = AutoSkill.entries.map { it.name }.toSet(),
+    val webAutoSkills: Set<String> = WebAutoSkill.entries.map { it.name }.toSet(),
     val webReaderMode: Boolean = true,
     val webDesktopMode: Boolean = false,
     val webKeepAwake: Boolean = true,
     /** Offers to translate the following chapter in the background once this one finishes. */
     val webPrefetchNextChapter: Boolean = true,
     val libreTranslateUrl: String = "",
+    val paddleOcrUrl: String = "http://192.168.1.10:8866",
+    val paddleOcrToken: String = "",
     val useTextDetector: Boolean = true,
     val accelerationMode: AccelerationMode = AccelerationMode.AUTO,
-    /** EasyOCR gen2 pack id: latin (bundled), english, korean, japanese or chinese. */
-    val onnxOcrPackId: String = "latin",
+    val onnxOcrPackId: String = "small",
+    val onnxOcrDetPath: String = "",
+    val onnxOcrRecPath: String = "",
+    val onnxOcrDictPath: String = "",
     val translationSpeed: TranslationSpeedPreset = TranslationSpeedPreset.BALANCED,
     val comicStyle: ComicTranslationStyle = ComicTranslationStyle.NATURAL_CASUAL,
     val uncensoredTranslation: Boolean = false,
@@ -118,23 +109,9 @@ data class AppSettings(
         }
         return saved.copy(
             comicMode = mode,
-            comicModePreference = mode.fixedPreference(),
             sourceLanguage = source,
             sourceScript = source.script,
         )
-    }
-
-    /** Switches between automatic page detection and one of the two concrete modes. */
-    fun withComicModePreference(preference: ComicModePreference): AppSettings {
-        val fixed = preference.fixedMode ?: return copy(
-            comicModePreference = preference,
-            // The concrete mode pinned the source script to Japanese when it was picked. Leaving
-            // that hint in place would make the detector treat every AUTO page as manga, so the
-            // release also releases the language the mode switch derived.
-            sourceLanguage = SourceLanguage.AUTO,
-            sourceScript = SourceScript.AUTO,
-        )
-        return switchComicMode(fixed).copy(comicModePreference = preference)
     }
 
     fun withSourceLanguage(language: SourceLanguage): AppSettings = copy(
@@ -201,14 +178,7 @@ data class AppSettings(
         // less on tilt and the manga pipeline instead adds a quarter-turn pass for tategaki.
         rotationAngles = if (comicMode.isManga) listOf(-10f, 10f) else listOf(-20f, 20f),
         detectMissedText = useTextDetector,
-        comicModePreference = comicModePreference,
-        colorizeManga = colorizeManga,
-        translateSfx = translateSfx,
         script = when {
-            // In auto mode the page decides the kind, so a script pinned by the last concrete mode
-            // would make a manhwa page go through the Japanese model. An explicit language still
-            // wins; only an untouched "auto" source is loosened.
-            comicModePreference == ComicModePreference.AUTO && sourceLanguage.isAuto -> SourceScript.AUTO
             comicMode.isManga && sourceScript.isAuto -> SourceScript.JAPANESE
             else -> sourceScript
         },
@@ -222,10 +192,4 @@ data class AppSettings(
         sfxSensitivity = sfxSensitivity,
         matchBackgroundColor = matchBackgroundColor,
     )
-}
-
-/** The concrete preference that pins this mode. */
-private fun ComicMode.fixedPreference(): ComicModePreference = when (this) {
-    ComicMode.MANHWA -> ComicModePreference.MANHWA
-    ComicMode.MANGA -> ComicModePreference.MANGA
 }

@@ -12,14 +12,10 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
-import com.manhwatranslate.core.model.TextPart
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.OcrGeometry
-import com.manhwatranslate.core.scan.OcrReadings
-import com.manhwatranslate.core.scan.OcrResolution
-import com.manhwatranslate.core.scan.OcrTileEnhancer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -32,15 +28,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * ML Kit on-device OCR. One recognizer per writing system; in auto mode every model runs and the
- * results are merged by [OcrReadings], which weighs each model's own confidence against how much
- * of its text belongs to the script it was asked to read.
- *
- * The engine reports a confidence per recognised element, and this backend is where it becomes
- * useful: the pipeline re-reads a bubble it was unsure of from that bubble's own padded crop, and
- * merges four models' answers with something better than "which text looked plausible". A tile
- * whose lettering lost its contrast to re-encoding is repaired by [OcrTileEnhancer] first, and the
- * upscale itself is sized by [OcrResolution], the same arithmetic the pipeline cuts tiles with.
+ * ML Kit on-device OCR. One recognizer per writing system; in auto mode every model runs and
+ * the results are merged, keeping whichever model read a given bubble most plausibly.
  */
 class MlKitTextRecognizer : TileRecognizer {
 
@@ -74,23 +63,18 @@ class MlKitTextRecognizer : TileRecognizer {
         script: SourceScript,
         maxPixels: Int,
     ): List<TextRegion> {
-        val scale = OcrResolution.scale(tile.image.width, tile.image.height, maxPixels)
-        // A page that has been re-encoded a few times comes back with its lettering a few levels
-        // off its paper, and the detector then reads one flat tone. The enhancer measures that
-        // distance and puts it back for the tiles that lost it; a tile that already spans the range
-        // is handed over unchanged. It runs before the upscale so the enlarged bitmap carries the
-        // separation instead of an interpolation of a hundred shades of grey.
-        val prepared = OcrTileEnhancer.enhance(tile.image).image
-        val source = prepared.toBitmap()
-        val bitmap = if (scale <= 1.01f) {
-            source
-        } else {
-            Bitmap.createScaledBitmap(
-                source,
-                OcrResolution.scaledWidth(source.width, scale),
-                OcrResolution.scaledHeight(source.height, scale),
-                true,
-            ).also { scaled -> if (scaled !== source) source.recycle() }
+        val scale = recognizeScale(tile.image.width, tile.image.height, maxPixels)
+        val bitmap = tile.image.toBitmap().let { original ->
+            if (scale <= 1.01f) {
+                original
+            } else {
+                Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * scale).toInt(),
+                    (original.height * scale).toInt(),
+                    true,
+                ).also { original.recycle() }
+            }
         }
         return try {
             val models = if (script.isAuto) listOf(SourceScript.LATIN, SourceScript.KOREAN, SourceScript.CHINESE, SourceScript.JAPANESE)
@@ -104,10 +88,21 @@ class MlKitTextRecognizer : TileRecognizer {
                 }.awaitAll()
             }
             val mapped = perModel.map { model -> model.map { it.movedToPage(scale, tile) } }
-            if (models.size == 1) mapped.first() else OcrReadings.merge(mapped)
+            if (models.size == 1) mapped.first() else merge(mapped)
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /**
+     * Narrow webtoon pages carry lettering that ML Kit reads better a little larger, so tiles are
+     * upscaled before recognition and the boxes are scaled back afterwards.
+     */
+    private fun recognizeScale(tileWidth: Int, tileHeight: Int, maxPixels: Int): Float {
+        val byWidth = if (tileWidth >= 1180) 1f else (1180f / tileWidth.toFloat()).coerceIn(1f, 1.75f)
+        val pixels = (tileWidth.toFloat() * tileHeight.toFloat()).coerceAtLeast(1f)
+        val byMemory = kotlin.math.sqrt(maxPixels.coerceAtLeast(1) / pixels).coerceIn(1f, 1.75f)
+        return minOf(byWidth, byMemory)
     }
 
     private companion object {
@@ -116,15 +111,7 @@ class MlKitTextRecognizer : TileRecognizer {
 
     private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {
         fun toPage(box: RectI) = OcrGeometry.toPage(box, scale, tile.rect.left, tile.rect.top)
-        return copy(
-            box = toPage(box),
-            lines = lines.map { line ->
-                line.copy(
-                    box = toPage(line.box),
-                    parts = line.parts.map { part -> part.copy(box = toPage(part.box)) },
-                )
-            },
-        )
+        return copy(box = toPage(box), lines = lines.map { it.copy(box = toPage(it.box)) })
     }
 
     private suspend fun recognizeWith(
@@ -139,18 +126,7 @@ class MlKitTextRecognizer : TileRecognizer {
             if (block.text.isBlank()) continue
             val lineShapes = block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
-                val parts = line.elements.mapNotNull { element ->
-                    val partBox = element.boundingBox ?: return@mapNotNull null
-                    TextPart(
-                        box = RectI(partBox.left, partBox.top, partBox.right, partBox.bottom),
-                        text = element.text,
-                    )
-                }
-                TextLine(
-                    box = RectI(box.left, box.top, box.right, box.bottom),
-                    text = line.text,
-                    parts = parts,
-                ) to lineShape(line)
+                TextLine(box = RectI(box.left, box.top, box.right, box.bottom), text = line.text) to lineShape(line)
             }.filter { it.first.text.isNotBlank() }
             val lines = lineShapes.map { it.first }
             if (lines.isEmpty()) continue
@@ -175,52 +151,13 @@ class MlKitTextRecognizer : TileRecognizer {
                 lines = lines,
                 text = block.text,
                 script = script,
-                confidence = readingConfidence(block),
+                confidence = null,
                 rotationDegrees = rotation,
                 uprightWidthPx = upright?.first ?: 0,
                 uprightHeightPx = upright?.second ?: 0,
             )
         }
         return regions
-    }
-
-    /**
-     * How sure ML Kit is of a block, as the letter-weighted mean of its elements' own confidence.
-     *
-     * The engine reports a confidence per recognised element and per line, and until now this
-     * backend threw it away, so every ML Kit region looked perfectly certain to the pipeline: the
-     * pass that re-reads an unsure bubble from its own padded crop never ran, and a tile read by
-     * four models had nothing but a script check to choose between their answers. Weighting by the
-     * elements' letters rather than averaging the lines stops a one-letter fragment from deciding
-     * a twelve-letter caption, and a line with no elements falls back to the line's own number.
-     * Null means the engine gave no confidence at all, which is not the same as being unsure.
-     */
-    private fun readingConfidence(block: Text.TextBlock): Float? {
-        var weighted = 0f
-        var letters = 0
-        for (line in block.lines) {
-            var lineWeighted = 0f
-            var lineLetters = 0
-            for (element in line.elements) {
-                val count = element.text.count { it.isLetter() }
-                if (count == 0) continue
-                val confidence = element.confidence.takeIf { it.isFinite() && it > 0f } ?: continue
-                lineWeighted += confidence.coerceAtMost(1f) * count
-                lineLetters += count
-            }
-            if (lineLetters > 0) {
-                weighted += lineWeighted
-                letters += lineLetters
-                continue
-            }
-            val count = line.text.count { it.isLetter() }
-            if (count == 0) continue
-            val confidence = line.confidence.takeIf { it.isFinite() && it > 0f } ?: continue
-            weighted += confidence.coerceAtMost(1f) * count
-            letters += count
-        }
-        if (letters == 0) return null
-        return weighted / letters
     }
 
     private data class LineShape(
@@ -274,6 +211,44 @@ class MlKitTextRecognizer : TileRecognizer {
             .coerceAtLeast(1f)
             .roundToInt()
         return width.coerceAtLeast(1) to height.roundToInt().coerceAtLeast(1)
+    }
+
+    /** Keeps the most plausible reading for each bubble across the four OCR models. */
+    private fun merge(perModel: List<List<TextRegion>>): List<TextRegion> {
+        val scored = perModel.flatten()
+            .map { region -> region to plausibility(region.text, region.script) }
+            .filter { it.second > 0.15f }
+            .sortedByDescending { it.second }
+
+        val accepted = ArrayList<TextRegion>()
+        for ((region, _) in scored) {
+            val overlaps = accepted.any { existing ->
+                existing.box.iou(region.box) > 0.35f ||
+                    existing.box.coverageBy(region.box) > 0.7f ||
+                    region.box.coverageBy(existing.box) > 0.7f
+            }
+            if (!overlaps) accepted += region
+        }
+        return accepted
+    }
+
+    private fun plausibility(text: String, script: SourceScript): Float {
+        val letters = text.count { it.isLetter() }
+        if (letters == 0) return 0f
+        var matching = 0
+        for (char in text) {
+            if (!char.isLetter()) continue
+            val code = char.code
+            val matches = when (script) {
+                SourceScript.KOREAN -> code in 0xAC00..0xD7AF || code in 0x1100..0x11FF
+                SourceScript.CHINESE -> code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF
+                SourceScript.JAPANESE -> code in 0x3040..0x30FF || code in 0x4E00..0x9FFF
+                SourceScript.LATIN -> code < 0x250
+                SourceScript.AUTO -> true
+            }
+            if (matches) matching++
+        }
+        return matching.toFloat() / letters
     }
 
     private fun recognizerFor(script: SourceScript): TextRecognizer = when (script) {

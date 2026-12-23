@@ -4,7 +4,6 @@ import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.image.Colors
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
-import kotlin.math.roundToInt
 
 /**
  * Cuts a region that actually holds two bubbles stacked on top of each other.
@@ -28,12 +27,8 @@ object RegionSplitter {
         val outlineCoverage: Float = 0.5f,
         /** Bubble paper is this light on average; lettering on dark artwork is never split. */
         val paperLuminance: Float = 150f,
-        /**
-         * A gap wider than this share of the line height starts a new bubble without a stroke.
-         * It has to stay at or above the grouper's own ratio: a lower one cut at the very gap the
-         * grouper had just accepted, so one bubble went back to one region per line.
-         */
-        val maxGapRatio: Float = 1.2f,
+        /** A gap wider than this share of the line height starts a new bubble without a stroke. */
+        val maxGapRatio: Float = 0.85f,
         /** Gaps narrower than this many pixels never split, whatever the line height. */
         val minGapPx: Int = 10,
         /** Trimmed from both lines so their own glyphs never read as an outline. */
@@ -74,13 +69,6 @@ object RegionSplitter {
         for (index in 1 until lines.size) {
             val upper = lines[index - 1]
             val lower = lines[index]
-            // OCR boxes of tightly set lines can overlap vertically. Two separate bubbles never
-            // do, and testing a negative gap reads the lettering of one line as the other's
-            // background, cutting one bubble into fragments.
-            if (upper.box.bottom > lower.box.top) {
-                current += lower
-                continue
-            }
             val gap = lower.box.top - upper.box.bottom
             if (gap > threshold ||
                 crossesOutline(image, upper, lower, options) ||
@@ -151,32 +139,25 @@ object RegionSplitter {
         if (idx == 0) return false
         val sorted = values.copyOf(idx).apply { sort() }
         val paperLum = sorted[idx / 2]
-        // A bubble edge is one stroke running across the gap. Counting dark pixels instead also
-        // counted the accents and tails that reach into a tightly set bubble's line gap, and cut a
-        // single bubble into one fragment per line; the run has to be contiguous to be a stroke.
-        val needed = maxOf(8, (span * options.outlineCoverage).roundToInt())
-        val darkEdge = paperLum >= options.paperLuminance
-        var row = 0
-        while (row + span <= idx) {
-            var run = 0
-            var longest = 0
-            for (x in row until row + span) {
-                val luminance = values[x]
-                val border = if (darkEdge) {
-                    luminance < options.outlineLuminance
-                } else {
-                    // Dark bubble or dark UI window: a glowing/contrasting frame line cuts across.
-                    kotlin.math.abs(luminance - paperLum) >= 55f
+        val needed = span * options.outlineCoverage
+
+        if (paperLum >= options.paperLuminance) {
+            for (y in top until bottom) {
+                var dark = 0
+                for (x in left until right) {
+                    if (Colors.luminance(image.get(x, y)) < options.outlineLuminance) dark++
                 }
-                if (border) {
-                    run++
-                    if (run > longest) longest = run
-                } else {
-                    run = 0
-                }
+                if (dark >= needed) return true
             }
-            if (longest >= needed) return true
-            row += span
+        } else {
+            // Dark bubble or dark UI window: split when a glowing/contrasting frame line cuts across.
+            for (y in top until bottom) {
+                var edge = 0
+                for (x in left until right) {
+                    if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paperLum) >= 55f) edge++
+                }
+                if (edge >= needed) return true
+            }
         }
         return false
     }

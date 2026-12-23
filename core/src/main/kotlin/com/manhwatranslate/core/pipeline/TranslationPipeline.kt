@@ -6,10 +6,8 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
 import com.manhwatranslate.core.erase.EraseQualityInspector
-import com.manhwatranslate.core.erase.HarmonicFill
 import com.manhwatranslate.core.erase.ImageQualityInspector
 import com.manhwatranslate.core.erase.InkColorEstimator
-import com.manhwatranslate.core.erase.StylizedLetteringMask
 import com.manhwatranslate.core.erase.TextEraser
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.erase.TextMaskBuilder
@@ -24,23 +22,15 @@ import com.manhwatranslate.core.layout.FontFamilyKind
 import com.manhwatranslate.core.layout.FontMode
 import com.manhwatranslate.core.layout.FontTracking
 import com.manhwatranslate.core.layout.FontSpec
-import com.manhwatranslate.core.layout.FontWeightLevel
 import com.manhwatranslate.core.layout.LayoutStyle
 import com.manhwatranslate.core.layout.LetteringStyle
 import com.manhwatranslate.core.layout.LetteringStyler
 import com.manhwatranslate.core.layout.ManhwaFonts
 import com.manhwatranslate.core.layout.SourceLetteringEstimator
-import com.manhwatranslate.core.layout.TextAlignment
-import com.manhwatranslate.core.layout.TextContainer
 import com.manhwatranslate.core.layout.TextLayoutEngine
 import com.manhwatranslate.core.layout.TextMeasurer
 import com.manhwatranslate.core.model.ComicMode
-import com.manhwatranslate.core.model.ComicModePreference
-import com.manhwatranslate.core.model.ComicPagePlan
-import com.manhwatranslate.core.model.ComicProfiles
-import com.manhwatranslate.core.model.LetteringOrientation
 import com.manhwatranslate.core.model.PageProcessingResult
-import com.manhwatranslate.core.model.RegionKind
 import com.manhwatranslate.core.model.PipelineProgress
 import com.manhwatranslate.core.model.PipelineStage
 import com.manhwatranslate.core.model.RegionTranslation
@@ -53,20 +43,14 @@ import com.manhwatranslate.core.render.RenderStyle
 import com.manhwatranslate.core.render.SourceLineColorMapper
 import com.manhwatranslate.core.image.ImageRotation
 import com.manhwatranslate.core.image.rotated
-import com.manhwatranslate.core.scan.BubbleContourSplitter
-import com.manhwatranslate.core.scan.CaptionPlateDetector
-import com.manhwatranslate.core.scan.ComicModeDetector
 import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
-import com.manhwatranslate.core.scan.OcrResolution
-import com.manhwatranslate.core.scan.PanelGridDetector
-import com.manhwatranslate.core.scan.RegionClassifier
-import com.manhwatranslate.core.scan.RegionBoxExtender
 import com.manhwatranslate.core.scan.RegionGrouper
 import com.manhwatranslate.core.scan.RegionMerger
 import com.manhwatranslate.core.scan.RegionSplitter
-import com.manhwatranslate.core.scan.RubyFilter
+import com.manhwatranslate.core.scan.CreditFilter
+import com.manhwatranslate.core.scan.SfxFilter
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.core.scan.TextDetector
 import com.manhwatranslate.core.scan.TextProposalRefiner
@@ -111,23 +95,8 @@ data class PipelineOptions(
     val script: SourceScript = SourceScript.AUTO,
     /** Chooses the reading model: horizontal webtoon panels or Japanese right-to-left columns. */
     val comicMode: ComicMode = ComicMode.MANHWA,
-    /**
-     * Lets the page pick its own mode when the reader chose "auto". Null keeps [comicMode] fixed,
-     * which is what callers that have already resolved a page use.
-     */
-    val comicModePreference: ComicModePreference? = null,
-    /** Allows a manga page to be colorized; off by default because manga is drawn in ink. */
-    val colorizeManga: Boolean = false,
-    /** Translates sound effects that are inside a clean bubble; effects drawn on art stay. */
-    val translateSfx: Boolean = false,
     val target: TranslationLanguage = TranslationLanguage.VIETNAMESE,
     val eraseMode: EraseMode = EraseMode.AUTO,
-    /**
-     * Fill parameters for this page: the patch search's resolution, the masks it may take on, and
-     * the time each fill may spend. [eraseMode] and [matchBackgroundColor] still decide which fill
-     * is asked for; everything else about how carefully it is done lives here.
-     */
-    val erase: EraseOptions = EraseOptions(),
     val render: RenderStyle = RenderStyle(),
     val minLetterCount: Int = 1,
     /**
@@ -159,21 +128,8 @@ data class PipelineOptions(
      * each tile faster without changing the resolution of the rendered page.
      */
     val ocrPixelBudget: Int = 2_200_000,
-    /**
-     * How many times taller than wide an OCR tile may be before it is read in shorter slices. A
-     * recogniser works on an input of a fixed size, so a 1800-pixel-tall strip makes every letter
-     * small on it while a 1000-pixel-tall slice of the same page makes the same letter a third
-     * larger. Every extra slice is another recogniser call, and 0 keeps the tile as configured.
-     */
-    val ocrTileAspect: Float = 0f,
     /** Maximum OCR tiles processed concurrently. Lower values reduce peak RAM on mid-range phones. */
     val maxConcurrentOcrTiles: Int = 2,
-    /**
-     * Keeps every block inside its own region box, which is the frame the canvas editor draws.
-     * The page's measured bubble or caption plate can be wider than the OCR box; in the editor
-     * that reads as translated text spilling out of the frame the reader is looking at.
-     */
-    val forceRegionBoxContainer: Boolean = false,
 ) {
     /** [maxConcurrentOcrTiles] as every OCR fan-out applies it: clamped to a workable 1..4. */
     val ocrTileConcurrency: Int get() = maxConcurrentOcrTiles.coerceIn(1, 4)
@@ -182,13 +138,8 @@ data class PipelineOptions(
 /**
  * How much larger than the measured original a translation may be drawn. A little room keeps a
  * short translation from looking squeezed, while still letting a whisper stay a whisper.
- *
- * It is a ceiling, not a target: the layout takes the largest size that fits, so a quarter of
- * allowance was drawn on every block that had room for it, and a page whose lettering was set at
- * 24px came out at 30px. Eight percent is enough to keep a two-word line from looking cramped
- * without turning the page's lettering into a different size than the artist drew.
  */
-private const val ORIGINAL_SIZE_ALLOWANCE = 1.08f
+private const val ORIGINAL_SIZE_ALLOWANCE = 1.24f
 
 private const val LOW_CONFIDENCE = 0.7f
 
@@ -215,107 +166,28 @@ private const val FALLBACK_REACH_LIMIT = 0.45f
 private const val CONTRAST_FALLBACK_LEFTOVER = 0.50f
 
 /**
- * How much of the source lettering a fitted container has to accept. A container that cannot hold
- * most of the lettering is not the bubble — a wall was missed, or ink that should have been erased
- * was read as one — and the box is used instead. It is measured over the union of the line boxes,
- * so a bubble drawn close around a short line, or around a turned strip whose region box is only
- * the corner of it, counts as holding all of the ink rather than a fraction of a guess.
+ * How much of the source lettering box a fitted container has to accept. A container that cannot
+ * hold most of the box it was fitted around is not the bubble — a wall was missed, or ink that
+ * should have been erased was read as one — and the box is used instead.
  */
-private const val MIN_CONTAINER_COVERAGE = 0.35f
+private const val MIN_CONTAINER_COVERAGE = 0.70f
 
 /**
- * How much larger than its lettering a detected bubble interior may be before it stops being that
- * lettering's container. A phone screen row or a panel behind a caption can enclose the text and
- * pass the outline test, but laying a short line out across the whole screen makes every message
- * collide with the next one; the lettering's own box is the bound known to belong to this line.
- *
- * The ratio alone reads a turned block wrong: its axis-aligned box is the corner of the strip the
- * letters run along, so the interior of a tilted caption comes back three to five times its box
- * with the lettering fully inside it. The pixel slack covers the other end — a two-word line in a
- * small bubble is many times its own box by any ratio, and still that bubble is its container.
+ * How much larger than the lettering's own box a detected bubble interior may be before it stops
+ * being that lettering's container. A phone screen row or a panel behind a caption can enclose the
+ * text and pass the outline test, but laying a short line out across the whole screen makes every
+ * message collide with the next one; the source box is the bound known to belong to this line.
  */
-private const val MAX_CONTAINER_DIMENSION_GROWTH = 4.0f
-private const val CONTAINER_SLACK_PX = 96f
-
-/**
- * How much larger than its lettering a measured plate may be and still be that lettering's
- * container. A plate detector walking out from the text inside a flat background runs to the edge
- * of the page, and that strip is not the caption's box: it is the paper around it.
- */
-private const val MAX_PLATE_DIMENSION_GROWTH = 2.6f
-
-/**
- * Where a mask stops: the bubble the segmenter measured around the lettering, or the plate the
- * region was found on when no closed container was read.
- *
- * A plate is a colour fit, and on a flat background it runs to the edge of the page; a mask clipped
- * to it keeps a band of the bubble's wall and of the artwork beside it, and the fill then paints
- * that band flat. The frame's interior is the area the outline encloses — the artist's own bound.
- * An interior open to the edge of the crop is a bound local to that crop and not the container, so
- * it is never used here.
- */
-internal fun maskClipBounds(mask: TextMask, plateBounds: RectI?): RectI? {
-    val frame = mask.frame
-    if (frame != null && !frame.openToEdge) {
-        val interior = frame.interiorBounds
-        if (interior != null) return interior.translated(mask.left, mask.top)
-    }
-    return plateBounds
-}
-
-/**
- * Letters that hang below the baseline. Mirrors the rule the estimator uses to tell a line that
- * fills its em box from a line of capitals; kept here so the ring is only taken back off a box
- * that the ring alone made taller.
- */
-private const val LETTERS_BELOW_BASELINE = "gjpqy,;()[]{}|ạẹịọụỳỵỷỹ"
-
-/** How far a box may exceed the fill plus the ring and still be the ring's own box. */
-private const val RING_IN_BOX_HEADROOM = 1.15f
-
-/**
- * Stroke-to-pitch ratios that separate the page's lettering weights.
- *
- * The mask measures a stroke as twice the mean distance from an ink pixel to the nearest
- * background pixel, which includes the anti-aliased edge and so reads about a third wider than the
- * drawn stem. On a real chapter a light italic face measured 0.10 to 0.17 across its lines and a
- * heavy display face 0.20 and up, so the line between regular and bold sits above the light face's
- * whole range rather than inside it.
- */
-private const val PAGE_REGULAR_STROKE = 0.16f
-private const val PAGE_BLACK_STROKE = 0.30f
-
-/** How far a block's own stroke ratio has to sit from the page's before its weight moves a step. */
-private const val PAGE_HEAVIER_STEP = 1.35f
-private const val PAGE_LIGHTER_STEP = 0.75f
-
-/** Lines a hand-drawn frame may take. A narrow frame on a long line needs more than a bubble. */
-private const val MANUAL_FRAME_MAX_LINES = 20
-
-/** Size a hand-drawn frame uses when neither the reader nor the page measured one. */
-private const val DEFAULT_MANUAL_FRAME_SIZE = 22f
-
-/** Colour distance at which a pixel counts as the fill of the lettering. */
-private const val FILL_COLOUR_TOLERANCE = 26
-
-/** Clearance kept from the box when no bubble was measured, as a share of its smaller side. */
-private const val CONTAINER_PADDING_SHARE = 0.06f
-private const val MIN_CONTAINER_PADDING = 3f
+private const val MAX_CONTAINER_AREA_GROWTH = 4L
+private const val MAX_CONTAINER_DIMENSION_GROWTH = 2.6f
 private const val REREAD_MIN_PADDING = 8
 
 /**
- * How far a block's own measurement may sit from the page's typical size before it is treated as a
- * measurement error rather than a block drawn at that size.
- *
- * The block's own measurement is what the translation is drawn at: a page sets its dialogue at one
- * size and its whispers and shouts at others, and pulling every block to the page's median is what
- * made a 18px whisper come out at 24px and a 46px shout at 29px. What the page's size is still for
- * is a block whose measurement is missing, and a block whose measurement is far outside the band —
- * a box the scan stage grew over two lines reads twice the lettering, and that is the box being
- * wrong, not the artist drawing one bubble twice as large as its neighbours.
+ * How far a bubble's size may be pulled toward the page's typical size. Bubbles of similar
+ * lettering end up the same size, but a whisper or a shout keeps its own scale.
  */
-private const val PAGE_SIZE_OUTLIER_LOW = 0.5f
-private const val PAGE_SIZE_OUTLIER_HIGH = 2f
+private const val PAGE_SIZE_PULL_MIN = 0.9f
+private const val PAGE_SIZE_PULL_MAX = 1.22f
 private const val SEAM_RENDER_OVERLAP_PX = 80
 
 /**
@@ -369,13 +241,7 @@ class TranslationPipeline(
     private var activeRecognizer: TileRecognizer = recognizer
     @Volatile
     private var pageScript: SourceScript? = null
-    @Volatile
-    private var activePlan: ComicPagePlan? = null
     private val scriptLock = Any()
-
-    /** The plan of the page being processed, or a safe concrete default outside a page run. */
-    private val plan: ComicPagePlan
-        get() = activePlan ?: ComicModeDetector.planFor(ComicMode.MANHWA)
     private val aggressiveMaskOptions = TextMaskBuilder.Options(
         linePadding = 6,
         globalTolerance = 26f,
@@ -407,17 +273,9 @@ class TranslationPipeline(
         onProgress: (PipelineProgress) -> Unit = {},
     ): PageProcessingResult {
         pageScript = null
-        val pagePlan = ComicModeDetector.resolve(
-            page = page,
-            preference = options.comicModePreference,
-            fallback = options.comicMode,
-            scriptHint = options.script,
-        )
-        activePlan = pagePlan
-        val effective = options.copy(comicMode = pagePlan.mode)
-        val bands = planBands(page, effective)
+        val bands = planBands(page, options)
         if (bands.size > 1) {
-            return processBands(page, bands, effective, onTranslating, onDetected, onProgress, translationContext)
+            return processBands(page, bands, options, onTranslating, onDetected, onProgress, translationContext)
         }
         return processBand(
             page = page,
@@ -425,7 +283,7 @@ class TranslationPipeline(
             bandBottom = page.height,
             contextTop = 0,
             contextBottom = page.height,
-            options = effective,
+            options = options,
             onTranslating = onTranslating,
             onDetected = onDetected,
             progressBase = 0f,
@@ -592,7 +450,7 @@ class TranslationPipeline(
             }
             scoped(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
             val detected = detect(slice, options, warnings, scoped, coreTop, coreBottom, contextTop)
-            val classified = classifyRegions(slice, detected, options, warnings, page.height)
+            val classified = classifyRegions(slice, detected, options, warnings)
             val numbered = classified.kept.map { it.copy(id = nextId++) }
             detections += BandDetection(
                 band = band,
@@ -646,8 +504,6 @@ class TranslationPipeline(
                     detection.skipped,
                     options,
                     warnings,
-                    pageHeight = page.height,
-                    pageOffsetY = detection.contextTop,
                 )
                 cleaned.blit(
                     prepared.cleaned.crop(
@@ -726,7 +582,6 @@ class TranslationPipeline(
                     warnings = warnings.distinct(),
                     elapsedMillis = System.currentTimeMillis() - started,
                     pagePixelsInMask = pagePixelsInMask,
-                    comicPlan = plan,
                 )
             }
 
@@ -808,7 +663,6 @@ class TranslationPipeline(
                 warnings = warnings.distinct(),
                 elapsedMillis = System.currentTimeMillis() - started,
                 pagePixelsInMask = pagePixelsInMask,
-                comicPlan = plan,
             )
         }
     }
@@ -873,7 +727,7 @@ class TranslationPipeline(
         onProgress(PipelineProgress.of(PipelineStage.PREPARING, 0.02f, "Chuẩn bị trang"))
 
         val detected = detect(page, options, warnings, onProgress, coreTop, coreBottom, pageOffsetY)
-        val classified = classifyRegions(page, detected, options, warnings, page.height)
+        val classified = classifyRegions(page, detected, options, warnings)
         return coroutineScope {
             val early = if (overlapTranslationWithErase && classified.kept.isNotEmpty()) {
                 async(Dispatchers.Default) {
@@ -889,15 +743,7 @@ class TranslationPipeline(
                 null
             }
             onProgress(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
-            val prepared = prepare(
-                page,
-                classified.kept,
-                classified.skipped,
-                options,
-                warnings,
-                pageHeight = page.height,
-                pageOffsetY = 0,
-            )
+            val prepared = prepare(page, classified.kept, classified.skipped, options, warnings)
 
             if (prepared.regions.isEmpty()) {
                 early?.cancel()
@@ -919,7 +765,6 @@ class TranslationPipeline(
                     unerased = prepared.unerased,
                     warnings = warnings,
                     elapsedMillis = System.currentTimeMillis() - started,
-                    comicPlan = plan,
                 )
             }
 
@@ -960,7 +805,6 @@ class TranslationPipeline(
                 warnings = warnings,
                 elapsedMillis = System.currentTimeMillis() - started,
                 pagePixelsInMask = prepared.pagePixelsInMask,
-                comicPlan = plan,
             )
         }
     }
@@ -977,7 +821,6 @@ class TranslationPipeline(
         target = options.target,
         minLetterCount = options.minLetterCount,
         context = translationContext,
-        comicMode = options.comicMode,
         onProgress = { fraction ->
             if (reportProgress) {
                 onProgress(
@@ -1030,14 +873,7 @@ class TranslationPipeline(
         val faces = LinkedHashMap<Int, String?>()
         val fontSizes = LinkedHashMap<Int, Float>()
         val items = planItems(cleaned, regions, translations, options, faces, fontSizes)
-        return PageRender(
-            image = compositor.compose(cleaned.copy(), items),
-            faces = faces,
-            fontSizes = fontSizes,
-            items = items,
-            pageLetteringPx = medianLetteringPx(regions),
-            pageStrokeRatio = medianStrokeRatio(regions),
-        )
+        return PageRender(image = compositor.compose(cleaned.copy(), items), faces = faces, fontSizes = fontSizes)
     }
 
     fun layoutFor(
@@ -1052,24 +888,12 @@ class TranslationPipeline(
         options: PipelineOptions,
         cleaned: ArgbImage?,
         pageLetteringPx: Float? = null,
-        pageStrokeRatio: Float? = null,
     ): com.manhwatranslate.core.layout.TextLayout {
         val style = options.render
         val override = region.styleOverride
         val baseBox = region.uprightBox()
-        // What the container has to hold is the ink, not the region: the region box is the reader's
-        // guess at the whole block, and on a turned line it is the corner of the strip the letters
-        // run along. Measuring coverage against that box let a page-wide panel pass as the bubble
-        // (it holds all of the box) and rejected a real bubble drawn tight around a short line.
-        val inkBox = letteringBox(region, baseBox)
-        // A frame the reader drew by hand is the space the text is set in. The bubble the page
-        // shows is not: it is wider than the frame the reader just narrowed, so the block kept the
-        // old width, did not re-wrap, and spilled over the frame. The editor also asks for the
-        // region box even before a resize so the purple OCR frame and the text always agree.
-        val manualFrame = override?.frameIsContainer == true
-        val boxIsContainer = manualFrame || options.forceRegionBoxContainer
         val expanded = expandedBox(baseBox, options.boxExpansion)
-        val measured = if (cleaned != null && !boxIsContainer) {
+        val measured = if (cleaned != null) {
             BubbleLayoutAnalyzer.interior(cleaned, baseBox, expanded, region.rotationDegrees)
         } else {
             null
@@ -1080,76 +904,34 @@ class TranslationPipeline(
         // a bubble whose outline the eraser took a stretch of, that rectangle sets the translation
         // over the outline and onto the artwork beside it. The source lettering's own box is the
         // last place known to be inside, so a fallback lays out there instead of in the grown one.
-        // A container that cannot hold most of the lettering is not the bubble: ink that survived
-        // the fill, or artwork beside the letters, was read as a wall, and drawing in it squeezes
-        // the translation into a sliver of the space the lettering occupied.
-        val detected = measured?.takeIf { it.holdsLettering(inkBox) }
-        // A measured plate is a flat container the page states outright, and a caption may be a
-        // white box on artwork with no bubble walls at all. It is only the container when it
-        // actually surrounds the lettering: a plate measured in another coordinate space (a band
-        // rendered from a shifted slice) or latched onto a patch of artwork is not this block's
-        // bubble, and drawing inside it puts the text somewhere else on the page. A plate that
-        // swells past a couple of times the lettering is such a band, not a pad around it — the
-        // page-wide strip read on a flat background is the plate, not the caption's own box.
-        val plateBox = if (boxIsContainer) null else {
-            region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
-        }
-        val plate = plateBox?.takeIf { it.surroundsWithin(inkBox, MAX_PLATE_DIMENSION_GROWTH) }
-        // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
-        // the interior is where the walls are, and a caption plate measured across the whole page
-        // would otherwise set a two-line message on the far side of the artwork.
-        val container = when {
-            boxIsContainer -> containerForBox(baseBox, widthBoundPadding = manualFrame)
-            detected != null -> detected
-            plate != null -> {
-                val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
-                TextContainer.rectangle(
-                    box = plate.expanded(-pad.toInt()).let { inset ->
-                        if (inset.width > 0 && inset.height > 0) inset else plate
-                    },
-                    paddingPx = pad,
-                )
-            }
-            else -> containerForBox(baseBox)
-        }
+        // A container that cannot hold most of the box it was fitted around is not the bubble: ink
+        // that survived the fill, or artwork beside the letters, was read as a wall, and drawing in
+        // it squeezes the translation into a sliver of the space the lettering occupied.
+        val container = measured?.takeIf {
+            it.foundOutline && it.coverageOf(baseBox) >= MIN_CONTAINER_COVERAGE &&
+                it.bounds.width.toLong() * it.bounds.height <=
+                baseBox.width.toLong() * baseBox.height * MAX_CONTAINER_AREA_GROWTH &&
+                it.bounds.width <= baseBox.width * MAX_CONTAINER_DIMENSION_GROWTH &&
+                it.bounds.height <= baseBox.height * MAX_CONTAINER_DIMENSION_GROWTH
+        } ?: com.manhwatranslate.core.layout.TextContainer.rectangle(baseBox)
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
-        val profile = ComicProfiles.of(options.comicMode)
-        val font = fontFor(region, style, pageStrokeRatio)
+        val font = fontFor(region, style)
         // A translator can return a character the face it was matched to has no glyph for — an
         // ellipsis in a shout line, an em dash in a caption. Settle the text on what the face can
         // draw before it is measured, so the width the layout works out is the width it draws.
         val face = override?.customAssetPath
             ?: ManhwaFonts.assetFor(font.family, font.weight, font.italic)
             ?: style.facePath
-        // The bundled dialogue faces draw lowercase as small capitals, so a Vietnamese sentence
-        // came out looking shouted and filled the bubble with capitals. A sentence-cased line is
-        // drawn in the pack's lowercase face instead; a genuinely all-caps line and a face the
-        // reader pinned keep what they had.
-        val pinnedFace = override?.customAssetPath != null || style.fontMode == FontMode.CUSTOM
-        val drawFace = if (pinnedFace) face else ManhwaFonts.sentenceCaseFace(face, text)
-        val drawFont = if (drawFace != face) {
-            // The swap changes the file, not the style the page was matched to. The pack's lowercase
-            // dialogue face ships in one weight, so a bold original is drawn bold by the renderer's
-            // own emboldening; forcing the weight back to regular here is what made every
-            // sentence-cased line read thinner than the lettering it replaced, however heavy the
-            // original was measured to be.
-            val swapped = font.copy(customFacePath = drawFace)
-            swapped.copy(tracking = override?.letterSpacingEm ?: FontTracking.em(measurer, swapped))
-        } else {
-            font
-        }
-        val drawable = faceCoverage.fit(drawFace, text)
+        val drawable = faceCoverage.fit(face, text)
         // The size the original lettering was measured at, not the size that fills the bubble. A page
         // reference (the typical measured size) keeps every bubble on one size; a bubble only shrinks
         // when its own text does not fit.
         val ownSize = region.originalTextSizePx.takeIf { it > 0f }
-        val measuredSize = when {
-            ownSize == null -> pageLetteringPx
-            pageLetteringPx == null -> ownSize
-            ownSize > pageLetteringPx * PAGE_SIZE_OUTLIER_HIGH -> pageLetteringPx * PAGE_SIZE_OUTLIER_HIGH
-            ownSize < pageLetteringPx * PAGE_SIZE_OUTLIER_LOW -> pageLetteringPx * PAGE_SIZE_OUTLIER_LOW
-            else -> ownSize
+        val measuredSize = if (pageLetteringPx != null && ownSize != null) {
+            pageLetteringPx.coerceIn(ownSize * PAGE_SIZE_PULL_MIN, ownSize * PAGE_SIZE_PULL_MAX)
+        } else {
+            pageLetteringPx ?: ownSize
         }
         val originalSize = if (options.render.autoSizeFromOriginal) {
             (measuredSize ?: (baseBox.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f) *
@@ -1158,19 +940,8 @@ class TranslationPipeline(
             Float.MAX_VALUE
         }
         val explicitSize = override?.fontSizePx?.takeIf { it > 0f }
-        // A hand-drawn frame keeps the size the block is set at and takes as many lines as the
-        // frame's width needs. Letting the engine shrink the text to hold the source's line count
-        // is what squeezed a block the reader had just narrowed instead of re-wrapping it. A
-        // frame with neither a pinned size nor a measured source size still needs a stable size,
-        // otherwise dragging its height changes the font size along with it.
-        val fallbackFrameSize = DEFAULT_MANUAL_FRAME_SIZE.coerceIn(
-            style.minTextSizePx,
-            maxOf(style.minTextSizePx, style.maxTextSizePx),
-        )
-        val frameSize = if (manualFrame) explicitSize ?: ownSize ?: fallbackFrameSize else null
-        val minSize = frameSize ?: explicitSize ?: (maxOf(style.minTextSizePx, profile.minTextSizePx) *
-            style.textSizeScale.coerceAtLeast(0.2f))
-        val maxSize = frameSize ?: explicitSize ?: (
+        val minSize = explicitSize ?: (style.minTextSizePx * style.textSizeScale.coerceAtLeast(0.2f))
+        val maxSize = explicitSize ?: (
             minOf(style.maxTextSizePx, maxOf(style.minTextSizePx, minOf(targetBox.height.toFloat(), originalSize))) *
                 style.textSizeScale.coerceAtLeast(0.2f)
             )
@@ -1179,64 +950,24 @@ class TranslationPipeline(
         val layoutStyle = LayoutStyle(
             minTextSizePx = minSize,
             maxTextSizePx = maxSize,
-            // A hand-drawn frame keeps one line spacing. The source pitch is measured from the
-            // region's own line boxes, and a resize scales those boxes, so reading it back made
-            // the spacing change every time the frame was dragged.
-            lineSpacing = override?.lineSpacing ?: if (manualFrame || sourceLinePitch(region) <= 0f) {
+            lineSpacing = override?.lineSpacing ?: if (sourceLinePitch(region) > 0f) {
                 style.lineSpacing
             } else {
                 typography.lineSpacing
             },
-            maxLines = if (manualFrame) MANUAL_FRAME_MAX_LINES else minOf(style.maxLines, profile.maxPreferredLines),
-            // The frame keeps the block's size, so the search may not trade size for fewer lines:
-            // without this a narrow frame answered with one tiny line instead of four readable ones.
-            minTextSizeRatio = if (manualFrame) 1f else LayoutStyle.DEFAULT_MIN_TEXT_SIZE_RATIO,
-            font = drawFont,
+            maxLines = style.maxLines,
+            font = font,
             strokeWidthFactor = effectiveStroke,
-            preferredLines = if (manualFrame) 0 else preferredLinesFor(region, text, container, options, profile),
-            // A frame the reader drew is a text box: its lines are centred in it unless the
-            // reader picked an alignment. The inferred alignment describes the source lettering,
-            // which the frame no longer follows.
-            alignment = override?.alignment ?: if (manualFrame) TextAlignment.CENTER else typography.alignment,
-            sourceLinePitchPx = if (manualFrame || override?.lineSpacing != null) 0f else sourceLinePitch(region),
+            preferredLines = if (isVerticalCjk(region)) 1 else region.lines.size,
+            alignment = override?.alignment ?: typography.alignment,
+            sourceLinePitchPx = if (override?.lineSpacing != null) 0f else sourceLinePitch(region),
             sourceTextSizePx = ownSize ?: 0f,
-            preferredSizePx = explicitSize ?: measuredSize ?: (frameSize ?: 0f),
-            // The reader's frame is a text box: its block centres in the box it drew, not on the
-            // source lettering's own band, which would drift or stay pinned while the frame grows.
-            capBandCenterYPx = if (manualFrame) null else capBandCenterY(region),
+            preferredSizePx = explicitSize ?: (measuredSize ?: 0f),
+            capBandCenterYPx = capBandCenterY(region),
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
-        // The reader's frame is the last word on the block's size, so a block that still overflows
-        // it is drawn as it is rather than pulled back to a size the reader did not ask for.
-        return layout.copy(facePath = drawFace, fitScaleAllowed = !manualFrame)
-    }
-
-    /**
-     * How many lines the translation should aim for.
-     *
-     * A Japanese bubble is tall and narrow: its source columns are not the shape of a horizontal
-     * Vietnamese sentence, and forcing one line (the old rule) left the layout engine only one to
-     * four lines to try. The estimate follows the bubble width and the translation length instead,
-     * then lets the layout engine score around it.
-     */
-    private fun preferredLinesFor(
-        region: TextRegion,
-        text: String,
-        container: TextContainer,
-        options: PipelineOptions,
-        profile: com.manhwatranslate.core.model.ComicProfile,
-    ): Int {
-        if (text.isBlank()) return 1
-        val sourceLines = region.lines.size.coerceAtLeast(1)
-        if (!options.comicMode.isManga || !isVerticalCjk(region)) {
-            return minOf(sourceLines, profile.maxPreferredLines)
-        }
-        val width = container.maxWidth.coerceAtLeast(1f)
-        val glyphWidth = maxOf(4.5f, minOf(profile.minTextSizePx, options.render.maxTextSizePx) * 0.58f)
-        val perLine = maxOf(4, (width / glyphWidth).toInt())
-        val estimated = (text.length + perLine - 1) / perLine
-        return maxOf(2, minOf(profile.maxPreferredLines, maxOf(sourceLines + 1, estimated)))
+        return layout.copy(facePath = face)
     }
 
     /**
@@ -1275,7 +1006,7 @@ class TranslationPipeline(
         return if (center > box.top && center < box.bottom) center else null
     }
 
-    private fun fontFor(region: TextRegion, style: RenderStyle, pageStrokeRatio: Float?): FontSpec {
+    private fun fontFor(region: TextRegion, style: RenderStyle): FontSpec {
         val estimated = region.font
         val override = region.styleOverride
         val customPath = override?.customAssetPath
@@ -1293,75 +1024,13 @@ class TranslationPipeline(
         }
         val font = FontSpec(
             family = family,
-            weight = override?.fontWeight ?: style.fontWeightOverride
-                ?: pageWeight(region.strokeRatio, pageStrokeRatio)
-                ?: estimated.weight,
+            weight = override?.fontWeight ?: style.fontWeightOverride ?: estimated.weight,
             italic = override?.italic ?: estimated.italic,
             customFacePath = customPath,
         )
         val defaultTracking = FontTracking.em(measurer, font)
         return font.copy(tracking = override?.letterSpacingEm ?: defaultTracking)
     }
-
-    /**
-     * The container for a block whose bubble could not be measured.
-     *
-     * The rectangle is the OCR box, which hugs the original letters and in a real bubble ends at,
-     * or a few pixels inside, the wall. Drawing a translation that is a little wider than the
-     * original in that rectangle exactly lets the last line touch the outline, so the box is inset
-     * before it is used as a container. The inset is small on purpose: it must not squeeze a tight
-     * bubble whose original lettering already filled it.
-     */
-    private fun containerForBox(
-        box: com.manhwatranslate.core.geometry.RectI,
-        widthBoundPadding: Boolean = false,
-    ): TextContainer {
-        // A hand-drawn frame's padding follows its width only. Reading the height into it made
-        // dragging the frame taller narrow the text column, re-wrap the block and jump the frame
-        // height back and forth while the finger was still moving.
-        val pad = if (widthBoundPadding) {
-            maxOf(MIN_CONTAINER_PADDING, box.width.coerceAtLeast(0) * CONTAINER_PADDING_SHARE)
-        } else {
-            maxOf(
-                MIN_CONTAINER_PADDING,
-                minOf(box.width.coerceAtLeast(0), box.height.coerceAtLeast(0)) * CONTAINER_PADDING_SHARE,
-            )
-        }
-        return TextContainer.rectangle(box, paddingPx = pad)
-    }
-
-    /**
-     * The ink's own extent on the page: the union of the line boxes the reader found, or the
-     * region's box with the page tilt undone when it found no lines. Judging a container by this
-     * instead of the region box keeps the question "does it hold the lettering" about the letters.
-     */
-    private fun letteringBox(
-        region: TextRegion,
-        baseBox: com.manhwatranslate.core.geometry.RectI,
-    ): com.manhwatranslate.core.geometry.RectI {
-        val lines = region.lineBoxes
-        if (lines.isEmpty()) return baseBox
-        return lines.drop(1).fold(lines.first()) { acc, box -> acc.union(box) }
-    }
-
-    /** Whether a measured bubble interior can hold [inkBox] without becoming another place on the page. */
-    private fun TextContainer.holdsLettering(inkBox: com.manhwatranslate.core.geometry.RectI): Boolean {
-        // The analyzer hands back the box it was asked about when it read no walls at all. That
-        // box is the region grown by the reader's expansion, and laying out in it is the mistake
-        // this whole choice exists to avoid.
-        if (!foundOutline) return false
-        if (inkBox.width <= 0 || inkBox.height <= 0) return false
-        if (coverageOf(inkBox) < MIN_CONTAINER_COVERAGE) return false
-        return bounds.width <= inkBox.width * MAX_CONTAINER_DIMENSION_GROWTH + CONTAINER_SLACK_PX &&
-            bounds.height <= inkBox.height * MAX_CONTAINER_DIMENSION_GROWTH + CONTAINER_SLACK_PX
-    }
-
-    /** Whether a plate surrounds [inkBox] and stays close enough to it to be the box itself. */
-    private fun com.manhwatranslate.core.geometry.RectI.surroundsWithin(
-        inkBox: com.manhwatranslate.core.geometry.RectI,
-        growth: Float,
-    ): Boolean = contains(inkBox) &&
-        width <= inkBox.width * growth && height <= inkBox.height * growth
 
     private fun expandedBox(
         box: com.manhwatranslate.core.geometry.RectI,
@@ -1389,15 +1058,7 @@ class TranslationPipeline(
         pageOffsetY: Int,
         lettering: List<RectI>?,
     ): List<TextRegion> {
-        // A tile is cut twice: the tiler keeps a slice of page small enough to hold at once, and
-        // the resolution cut keeps it short enough that the recogniser gives each letter the
-        // pixels it wants. The second cut only runs when the caller asked for it, because it
-        // trades recogniser calls for glyph size.
         val tiles = ImageTiler.split(page, tileHeight, options.tileOverlap)
-            .flatMap { tile ->
-                OcrResolution.slices(tile, options.ocrPixelBudget, options.ocrTileAspect, options.tileOverlap)
-            }
-            .mapIndexed { index, tile -> if (tile.index == index) tile else tile.copy(index = index) }
         if (tiles.isEmpty()) return emptyList()
         val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -1427,13 +1088,7 @@ class TranslationPipeline(
             val mapped = ArrayList<TextRegion>(found.size + 4)
             mapped += if (pageOffsetY == 0) found else found.map { it.translated(0, -pageOffsetY) }
             val mayBeSlanted = lettering == null || lettering.any { it.intersects(tile.rect) }
-            // A tile with two upright bubbles and one tilted caption already has its level boxes,
-            // so counting them is not enough to know the tile is level: a slanted line reads as a
-            // tall rectangle with its text in it, and the turned pass is what measures its angle.
-            val slanted = found.any { looksSlanted(turned, it) }
-            if ((found.size < TILTED_PASS_MIN_LEVEL_BOXES || slanted) && mayBeSlanted &&
-                options.rotationAngles.isNotEmpty()
-            ) {
+            if (found.size < TILTED_PASS_MIN_LEVEL_BOXES && mayBeSlanted && options.rotationAngles.isNotEmpty()) {
                 mapped += readTilted(tile, options, pageOffsetY)
             }
             // Japanese manga is set in columns that some ML Kit builds only read after the page is
@@ -1457,16 +1112,12 @@ class TranslationPipeline(
             return mapped
         }
 
-        // If script is still AUTO and pageScript not yet locked, scan the first tiles sequentially
+        // If script is still AUTO and pageScript not yet locked, scan the first tile sequentially
         // to lock pageScript once so all subsequent tiles only run a single language recognizer.
-        // The probe is bounded: on a strip whose opening tiles are banners or artwork, waiting for
-        // a lock through the whole page would serialise every OCR pass, which is slower than the
-        // per-tile language detection the lock is meant to avoid.
         val perTileResults = ArrayList<List<TextRegion>>(tiles.size)
         var startIndex = 0
         if (options.script.isAuto && pageScript == null) {
-            val probes = minOf(tiles.size, AUTO_SCRIPT_PROBE_TILES)
-            for (i in 0 until probes) {
+            for (i in tiles.indices) {
                 val res = processOneTile(tiles[i])
                 perTileResults += res
                 startIndex = i + 1
@@ -1487,100 +1138,6 @@ class TranslationPipeline(
         }
         val raw = perTileResults.flatten()
         return dedupe(raw)
-    }
-
-    /**
-     * Whether a level reading is in fact a turned line: its box is tall for a line of text, and the
-     * ink inside it starts further right (or left) the further down the box it is read.
-     *
-     * A recogniser that expects a straight baseline still finds a slanted line, because a detector
-     * that runs a mask over the strokes does not care about the angle. What comes back is the
-     * axis-aligned corner of it — 2 to 3 times the glyph height — with the text read and
-     * `rotationDegrees = 0`. Without this test the tilted pass was skipped on every tile that had
-     * already read two boxes, so a page of tilted bubbles was never measured for its angle and the
-     * translation was drawn level over a slanted bubble (inventory DET-06).
-     *
-     * Only a single-line region is judged: a centre-aligned block of several lines also starts its
-     * rows at different x, and that is the layout's business, not a slant.
-     */
-    private fun looksSlanted(tile: ImageTile, region: TextRegion): Boolean {
-        if (region.lines.size > 1) return false
-        val box = region.box
-        if (box.width <= 0 || box.height <= 0) return false
-        if (box.height < box.width * SLANTED_BOX_SHAPE) return false
-        val local = box.translated(-tile.rect.left, -tile.rect.top)
-            .clamped(tile.image.width, tile.image.height) ?: return false
-        if (local.width < 24 || local.height < 16) return false
-        val slope = kotlin.math.abs(inkSlant(tile.image, local))
-        // A column of vertical text has its axis near 90 degrees: that is the vertical reader's
-        // business, not a slant, and its tangent runs away from the range a slant can take.
-        return slope >= SLANTED_LINE_SLOPE && slope <= SLANTED_LINE_MAX
-    }
-
-    /**
-     * The direction the ink spreads: the tangent of its principal axis, or 0 when the box reads as
-     * level.
-     *
-     * Reading the ink row by row was the first attempt and it measured the shape's corners rather
-     * than its angle: the first rows of a turned band clip one corner of it, so their middles sweep
-     * sideways far faster than the band itself. The axis of the whole ink cloud is the band, however
-     * thick the strokes and however the corners fall. The paper is the box's own median luminance,
-     * so the reading works on a white bubble and on a dark panel alike.
-     */
-    private fun inkSlant(image: ArgbImage, box: RectI): Float {
-        val luminances = ArrayList<Float>(box.width * box.height / 4 + 1)
-        var y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
-                luminances += Colors.luminance(image.get(x, y))
-                x += 2
-            }
-            y += 2
-        }
-        if (luminances.isEmpty()) return 0f
-        luminances.sort()
-        val paper = luminances[luminances.size / 2]
-        var count = 0L
-        var sumX = 0.0
-        var sumY = 0.0
-        y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
-                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
-                    count++
-                    sumX += x
-                    sumY += y
-                }
-                x++
-            }
-            y++
-        }
-        if (count < 24) return 0f
-        val meanX = sumX / count
-        val meanY = sumY / count
-        var sxx = 0.0
-        var syy = 0.0
-        var sxy = 0.0
-        y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
-                if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
-                    val dx = x - meanX
-                    val dy = y - meanY
-                    sxx += dx * dx
-                    syy += dy * dy
-                    sxy += dx * dy
-                }
-                x++
-            }
-            y++
-        }
-        if (sxx <= 0.0 && syy <= 0.0) return 0f
-        val angle = 0.5 * kotlin.math.atan2(2.0 * sxy, sxx - syy)
-        return kotlin.math.tan(angle).toFloat()
     }
 
     /**
@@ -1616,12 +1173,7 @@ class TranslationPipeline(
             for (region in regions) {
                 val box = rotation.toSource(region.box)
                 if (box.width < 8 || box.height < 8) continue
-                val lines = region.lines.map { line ->
-                    line.copy(
-                        box = rotation.toSource(line.box),
-                        parts = line.parts.map { part -> part.copy(box = rotation.toSource(part.box)) },
-                    )
-                }
+                val lines = region.lines.map { it.copy(box = rotation.toSource(it.box)) }
                 val mapped = region.copy(
                     box = box,
                     lines = lines,
@@ -1664,16 +1216,7 @@ class TranslationPipeline(
                     region.letterCount >= maxOf(6, other.letterCount * 4)
                 val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
                     region.letterCount > other.letterCount
-                // The level pass read the same line as a tall rectangle. The turned pass carries
-                // its angle and the lettering's upright size, which is what the layout and the
-                // compositor need, so it wins even when both read the same number of letters.
-                // One line only: the turned pass also merges a pile of upright lines into one
-                // block of several, and that block is not a better reading of any single one.
-                val replacesLevelRead = isTilted && other.rotationDegrees == 0f &&
-                    region.lines.size <= 1 &&
-                    other.box.height >= other.box.width * SLANTED_BOX_SHAPE &&
-                    region.letterCount >= other.letterCount
-                if (replaceLevelFragment || fullerSameOrientation || replacesLevelRead) {
+                if (replaceLevelFragment || fullerSameOrientation) {
                     kept[index] = region
                 }
                 break
@@ -1681,17 +1224,6 @@ class TranslationPipeline(
             if (!duplicate) kept += region
         }
         return kept
-    }
-
-    private fun overlapShare(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
-        val left = maxOf(a.left, b.left)
-        val top = maxOf(a.top, b.top)
-        val right = minOf(a.right, b.right)
-        val bottom = minOf(a.bottom, b.bottom)
-        if (right <= left || bottom <= top) return 0f
-        val intersection = (right - left).toFloat() * (bottom - top).toFloat()
-        val smallest = minOf(a.width.toFloat() * a.height.toFloat(), b.width.toFloat() * b.height.toFloat())
-        return if (smallest <= 0f) 0f else intersection / smallest
     }
 
     private fun overlaps(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
@@ -1787,60 +1319,26 @@ class TranslationPipeline(
             refined
         }
         val reread = rereadLowConfidence(page, withMissed, options)
-        val profile = ComicProfiles.of(options.comicMode)
-        val panels = if (profile.panelLayout) PanelGridDetector.detect(page) else emptyList()
-        val panelCuts = panels.map { it.top }.distinct().sorted()
+        val manga = options.comicMode.isManga
         val joined = RegionGrouper.group(
             page,
             reread,
-            grouperOptions.copy(verticalColumns = profile.verticalColumns, horizontalCuts = panelCuts),
+            grouperOptions.copy(verticalColumns = manga),
         )
-        // Two balloons can overlap until their outlines hide the seam; the outer notch still tells
-        // them apart, and translating the union as one sentence puts two speakers in one bubble.
-        val balloons = if (profile.verticalColumns) BubbleContourSplitter.split(page, joined) else joined
         val split = RegionSplitter.split(
             page,
-            balloons,
-            splitterOptions.copy(verticalColumns = profile.verticalColumns),
+            joined,
+            splitterOptions.copy(verticalColumns = manga),
         )
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
                 center >= coreTop && center < coreBottom
             }
-        // Furigana is filtered before the reading order is fixed: a ruby run that OCR returned as
-        // its own tiny line would otherwise be ordered as a line of dialogue.
-        val withFragments = if (profile.rubyFilter) RubyFilter.absorbFragments(split) else split
-        val withoutRuby = if (profile.rubyFilter) {
-            withFragments.map { RubyFilter.refine(it) }.filter { it.text.isNotBlank() }
-        } else {
-            withFragments
-        }
-        // A tight OCR box can stop before the last glyph of a column or caption. Grow it over the
-        // page's own ink before the plate is measured, so the eraser and the editor both cover the
-        // whole lettering block instead of leaving a tail under the translation.
-        val extended = withoutRuby.map { RegionBoxExtender.extend(page, it) }
-        val ordered = BubbleLayoutAnalyzer.sortPanelReadingOrder(
+        val grouped = BubbleLayoutAnalyzer.sortPanelReadingOrder(
             page,
-            extended,
-            rightToLeft = profile.rightToLeft,
-            panels = panels,
+            split,
+            rightToLeft = manga,
         )
-        // A plate/bubble is measured on the original page, where its outline is still visible. It
-        // is the container the later erase and layout stages use; the tight OCR box is only a hint.
-        val grouped = if (profile.plateDetection) {
-            ordered.map { region ->
-                val plate = CaptionPlateDetector.detect(page, region.box)
-                if (plate == null || !plate.box.contains(region.box) ||
-                    plate.box.area < region.box.area * 1.08f
-                ) {
-                    region
-                } else {
-                    region.copy(plate = plate.box)
-                }
-            }
-        } else {
-            ordered
-        }
         onProgress(
             PipelineProgress.of(
                 PipelineStage.DETECTING,
@@ -1867,7 +1365,7 @@ class TranslationPipeline(
         return coroutineScope {
             regions.map { region ->
                 val confidence = region.confidence
-                if (confidence == null || confidence >= LOW_CONFIDENCE || region.lines.size > 1) {
+                if (confidence == null || confidence >= LOW_CONFIDENCE) {
                     async { region }
                 } else {
                     async(Dispatchers.Default) {
@@ -1886,39 +1384,12 @@ class TranslationPipeline(
                             val best = reread.filter { it.letterCount > 0 }.maxByOrNull { it.confidence ?: 0f }
                                 ?: return@withPermit region
                             if ((best.confidence ?: 0f) <= confidence) return@withPermit region
-                            if (!fitsReread(region, best)) return@withPermit region
-                            // The recognizer already reports page coordinates: it was handed a
-                            // tile anchored at this crop, and every backend adds that origin to
-                            // its own boxes. Translating them again would move the whole region by
-                            // the crop's position, so the page would be erased where the text is
-                            // not and the translation drawn beside it.
-                            best.copy(id = region.id)
+                            best.translated(rect.left, rect.top).copy(id = region.id)
                         }
                     }
                 }
             }.awaitAll()
         }
-    }
-
-    /**
-     * Whether a re-read still describes the lettering it was asked about.
-     *
-     * The crop is the region plus half its height, so the recognizer may legitimately return a box
-     * a little wider or taller than the first read. A box far larger than the region is different
-     * text: the padded crop reached the next balloon or the caption under it, and accepting that
-     * answer would replace one line with several speakers' words.
-     */
-    private fun fitsReread(region: TextRegion, reread: TextRegion): Boolean {
-        val maxWidth = (region.box.width * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
-        val maxHeight = (region.box.height * REREAD_MAX_GROWTH).toInt() + REREAD_GROWTH_PAD
-        if (reread.box.width > maxWidth || reread.box.height > maxHeight) return false
-        // A second look at a crop is allowed to fix letters, not to lose words. The crop is padded,
-        // so a recogniser that answers with half of what the first pass read has read the half it
-        // could see and dropped the rest; that is more confident than the first pass and worse for
-        // the reader (inventory OCR-07). Short readings are exempt: comparing one letter against
-        // two is noise, not a loss.
-        if (region.letterCount < REREAD_LETTER_COUNT_FLOOR) return true
-        return reread.letterCount * 2 >= region.letterCount
     }
 
     private fun detectProposals(page: ArgbImage, warnings: MutableList<String>): List<RectI>? {
@@ -1991,21 +1462,8 @@ class TranslationPipeline(
          * A level pass that already finds this many boxes in a tile means the tile holds upright
          * lettering; the two tilted OCR passes would only repeat it, so they are skipped. A tile
          * below this count might hold a slanted line the level pass cannot see and still gets them.
-         * A tile above it is still read again when one of its boxes looks slanted.
          */
         const val TILTED_PASS_MIN_LEVEL_BOXES = 2
-
-        /** A single line of text is rarely this tall relative to its width; a turned one always is. */
-        private const val SLANTED_BOX_SHAPE = 0.28f
-
-        /** Ink that moves this far sideways per row of text is a turned line, not a wobbly one. */
-        private const val SLANTED_LINE_SLOPE = 0.12f
-
-        /** Steepest slope still read as a slant; past it the ink is a column, not a tilted line. */
-        private const val SLANTED_LINE_MAX = 1.8f
-
-        /** Luminance distance from the box's own paper at which a pixel is lettering. */
-        private const val INK_FROM_PAPER = 48f
 
         /**
          * A tile with only a few letters can be a sound effect written in another alphabet, so the
@@ -2015,24 +1473,6 @@ class TranslationPipeline(
 
         /** Shortest tile the retry pass may use, so the recognizer always gains resolution. */
         const val MIN_RETRY_TILE_HEIGHT = 400
-
-        /**
-         * Tiles read one at a time while an AUTO page's script is still unknown. A strip whose
-         * first tiles hold no dialogue must not serialise the whole chapter's OCR waiting for a
-         * lock that may never come.
-         */
-        const val AUTO_SCRIPT_PROBE_TILES = 2
-
-        /**
-         * How much larger than the region a low-confidence re-read may be and still describe the
-         * same lettering. The padded crop allows a little growth; a much larger box is the next
-         * balloon, not a better reading of this one.
-         */
-        const val REREAD_MAX_GROWTH = 1.6f
-        const val REREAD_GROWTH_PAD = 8
-
-        /** Letters under which a re-read is not compared by how much of the text it kept. */
-        const val REREAD_LETTER_COUNT_FLOOR = 4
 
         const val EXTRA_PADDING = 12
         const val MIN_EXTRA_SIDE = 16
@@ -2072,17 +1512,9 @@ class TranslationPipeline(
         working: ArgbImage,
         regions: List<TextRegion>,
         warnings: MutableList<String>,
-        options: PipelineOptions,
+        style: RenderStyle,
     ) {
         val engine = colorizer ?: return
-        if (options.comicMode.isManga && !options.colorizeManga) {
-            // Manga is meant to stay ink on paper. The colorizer used to run on every grayscale
-            // page as soon as its 66 MB graph had downloaded, which silently recoloured the art.
-            lastColorize = null
-            lastPaletteStability = null
-            return
-        }
-        val style = options.render
         // Most webtoon pages are already in colour. Measuring that first keeps the stage from
         // copying a full page only to hand the copy back untouched.
         val gate = engine.gate(working)
@@ -2124,48 +1556,20 @@ class TranslationPipeline(
         detected: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
-        pageHeight: Int = 0,
     ): ClassifiedRegions {
         val skipped = ArrayList<TextRegion>()
         val kept = ArrayList<TextRegion>()
-        val profile = ComicProfiles.of(options.comicMode)
         for (region in detected) {
-            val kind = RegionClassifier.classify(
-                page,
-                region,
-                options.comicMode,
-                options.sfxSensitivity,
-                pageHeight = pageHeight,
-            )
-            val annotated = region.copy(kind = kind)
+            val analysis = SfxFilter.analyze(page, region, page.width, options.sfxSensitivity)
             when {
-                kind == RegionKind.CREDIT || kind == RegionKind.PAGE_NUMBER ||
-                    kind == RegionKind.WATERMARK -> skipped += annotated
-                kind == RegionKind.SOUND_EFFECT && (!profile.keepSoundEffects || !options.translateSfx) ->
-                    skipped += annotated
-                else -> kept += annotated
+                CreditFilter.isPageCredit(region) -> skipped += region
+                analysis.isSoundEffect -> skipped += region
+                else -> kept += region
             }
         }
-        val creditSkipped = skipped.filter {
-            it.kind == RegionKind.CREDIT || it.kind == RegionKind.PAGE_NUMBER ||
-                it.kind == RegionKind.WATERMARK
+        if (skipped.isNotEmpty()) {
+            warnings += "Bỏ qua ${skipped.size} vùng hiệu ứng âm thanh"
         }
-        if (creditSkipped.isNotEmpty()) {
-            val overlapping = kept.filter { region ->
-                creditSkipped.any { credit -> overlapShare(region.box, credit.box) >= 0.30f }
-            }
-            if (overlapping.isNotEmpty()) {
-                kept.removeAll(overlapping.toSet())
-                skipped += overlapping.map { region -> region.copy(kind = RegionKind.CREDIT) }
-            }
-        }
-        val sfx = skipped.count { it.kind == RegionKind.SOUND_EFFECT }
-        val credits = skipped.count {
-            it.kind == RegionKind.CREDIT || it.kind == RegionKind.PAGE_NUMBER ||
-                it.kind == RegionKind.WATERMARK
-        }
-        if (sfx > 0) warnings += "Bỏ qua $sfx vùng hiệu ứng âm thanh"
-        if (credits > 0) warnings += "Bỏ qua $credits vùng credit/số trang/watermark"
         return ClassifiedRegions(kept, skipped)
     }
 
@@ -2182,13 +1586,12 @@ class TranslationPipeline(
         originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
         originalTextColorArgb = mask.inkArgb,
         strokeWidthFactor = lettering?.strokeWidthFactor ?: 0f,
-        strokeRatio = lettering?.strokeRatio ?: region.strokeRatio,
         lettering = lettering?.style,
         lineAnglesDegrees = lettering?.lineRotations ?: emptyList(),
     )
 
     private fun lineArea(region: TextRegion): Int {
-        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
         return boxes.sumOf { it.width.coerceAtLeast(1) * it.height.coerceAtLeast(1) }
     }
 
@@ -2209,7 +1612,7 @@ class TranslationPipeline(
         val paper = mask.backgroundArgb
         if (paper == 0) return 0f
         val paperLum = Colors.luminance(paper)
-        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
         var strong = 0
         var remaining = 0
         for (line in boxes) {
@@ -2252,55 +1655,17 @@ class TranslationPipeline(
         skipped: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
-        pageHeight: Int = page.height,
-        pageOffsetY: Int = 0,
     ): PreparedPage {
         val working = page.copy()
-        val profile = ComicProfiles.of(options.comicMode)
-        // Manga is ink on paper, not a gradient: AUTO's patch/neural branches can copy screentone
-        // into a white bubble, so the profile gives the reader a solid, measured fill unless they
-        // explicitly asked for another mode.
-        val eraseMode = if (options.eraseMode == EraseMode.AUTO && profile.preferredEraseMode != null) {
-            profile.preferredEraseMode
-        } else {
-            options.eraseMode
-        }
         val eraser = TextEraser(
-            options.erase.copy(mode = eraseMode, matchBackground = options.matchBackgroundColor),
+            EraseOptions(mode = options.eraseMode, matchBackground = options.matchBackgroundColor),
             filler = backgroundFiller,
         )
         val measured = ArrayList<TextRegion>(kept.size)
         val unerased = ArrayList<TextRegion>()
         val pagePixels = LinkedHashMap<Int, Int>()
         for (region in kept) {
-            val eraseBounds = if (profile.bubbleBoundedErase) {
-                region.plate?.union(region.box)
-            } else {
-                null
-            }
-            // OCR can stop a line short of the bubble wall, leaving the last glyphs outside every
-            // line box. The plate is measured paper, so its interior is safe to include in the
-            // mask search; without this the tail stays on the page below the translation.
-            val coverage = (eraseBounds ?: region.box).let { base ->
-                val shrink = maxOf(6, minOf(base.width, base.height) / 12)
-                base.expanded(-shrink)
-                    .union(region.box)
-                    .takeIf { it.width > 0 && it.height > 0 }
-            }
-            // The bubble the page shows bounds the mask better than the plate does. A plate is a
-            // colour fit, and on a flat background it runs to the edge of the page; clipping the
-            // mask to it keeps a band of the bubble wall, which the fill then paints over — the
-            // outline the artist drew goes missing along the edge of the translation. The segmenter
-            // measures the outline and the area it encloses, so the clip follows that when the
-            // container is closed; an interior open to the edge of the crop is a local bound of
-            // that crop and not the container, and is left out of the decision.
-            fun clipped(mask: TextMask): TextMask =
-                maskClipBounds(mask, eraseBounds)?.let { mask.clippedTo(it) } ?: mask
-            // The tight line mask is what measures the source lettering's size, weight and shadow.
-            // The plate-wide mask is only for erasing: it catches glyphs OCR left outside the line
-            // boxes without letting their shadow change the typography of the translation.
-            var styleMask = maskBuilder.build(page, region)?.let { clipped(it) }
-            var mask = maskBuilder.build(page, region, coverage = coverage)?.let { clipped(it) } ?: styleMask
+            var mask = maskBuilder.build(page, region)
             if (mask == null) {
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
@@ -2308,74 +1673,13 @@ class TranslationPipeline(
                 unerased += region
                 continue
             }
-            // A dense mask on a background the flat/surface fit cannot explain is stylised cover
-            // lettering over artwork, not dialogue on paper. Painting it smears the artwork and
-            // leaves fragments of the original, so keep the artist's cover intact instead. The
-            // page-furniture band keeps this from refusing ordinary dialogue on a textured bubble.
-            val regionTop = region.box.top + pageOffsetY
-            val regionBottom = region.box.bottom + pageOffsetY
-            val pageFurniture = regionBottom <= pageHeight * 0.15f ||
-                regionTop >= pageHeight * 0.85f
-            var stylizedMask = false
-            if (region.box.height > page.width * 0.15f &&
-                mask.coverage() > 0.60f && mask.surfaceError > 30f
-            ) {
-                val built = StylizedLetteringMask.build(page, region)
-                if (built == null) {
-                    unerased += region
-                    continue
-                }
-                mask = built
-                stylizedMask = true
-            }
-            if (!stylizedMask && (
-                (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) ||
-                    (pageFurniture && mask.surfaceError > 30f && region.letterCount <= 4)
-                )
-            ) {
-                unerased += region
-                continue
-            }
-            // A fallback or a refused region puts its rectangle back from the page. Two OCR
-            // regions can overlap around the same bubble (a block and one of its lines), so
-            // restoring the original page here would also put back text another region already
-            // erased. Keep the pre-region state of the area this region may touch and restore
-            // from that instead.
-            val backupBase = (eraseBounds ?: region.box).union(maskRect(mask))
-                .expanded(128)
-                .clamped(page.width, page.height)
-            val beforeRegion = backupBase?.let { working.crop(it) }
-            fun restoreRegion(rect: RectI) {
-                val clamped = rect.clamped(page.width, page.height) ?: return
-                val base = backupBase
-                if (base == null || beforeRegion == null) {
-                    restore(working, page, clamped)
-                    return
-                }
-                val left = maxOf(clamped.left, base.left)
-                val top = maxOf(clamped.top, base.top)
-                val right = minOf(clamped.right, base.right)
-                val bottom = minOf(clamped.bottom, base.bottom)
-                if (right > left && bottom > top) {
-                    val local = RectI(
-                        left - base.left,
-                        top - base.top,
-                        right - base.left,
-                        bottom - base.top,
-                    )
-                    working.blit(beforeRegion.crop(local), left, top)
-                }
-            }
+            var styleMask = mask
             var eraseMask = mask
-            var lettering = estimateLettering(page, region, styleMask ?: mask, options)
-            var updated = measuredRegion(page, region, styleMask ?: mask, lettering)
+            var lettering = estimateLettering(page, region, styleMask, options)
+            var updated = measuredRegion(page, region, styleMask, lettering)
             var usedContrastFallback = false
             var erased = maskRect(eraseMask)
-            if (stylizedMask) {
-                fillStylizedBackground(working, eraseMask, region.box)
-            } else {
-                eraser.erase(working, eraseMask)
-            }
+            eraser.erase(working, eraseMask)
 
             // A tilted UI panel or painted caption can make the normal colour fit mark a broad
             // background band and still leave half the words behind. When the mask reaches past its
@@ -2383,24 +1687,22 @@ class TranslationPipeline(
             // is the second opinion: it reads light/dark per line and keeps only glyph-shaped marks.
             val leftover = lineInkLeftover(page, working, region, mask)
             val reachBefore = maskReachOutsideBox(mask, region.box)
-            if (!stylizedMask && (
-                    (reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
-                        leftover > CONTRAST_FALLBACK_LEFTOVER
-                    )
+            if ((reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
+                leftover > CONTRAST_FALLBACK_LEFTOVER
             ) {
-                val fallback = maskBuilder.buildLineContrastFallback(page, region)?.let { clipped(it) }
+                val fallback = maskBuilder.buildLineContrastFallback(page, region)
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
-                    restoreRegion(erased.union(maskRect(fallback)))
+                    restore(working, page, erased.union(maskRect(fallback)))
                     styleMask = fallback
-                    eraseMask = clipped(fallbackFillMask(region, fallback, page))
-                    lettering = estimateLettering(page, region, fallback, options)
+                    eraseMask = fallbackFillMask(region, fallback, page)
+                    lettering = estimateLettering(page, region, styleMask, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
-                    updated = measuredRegion(page, region, fallback, lettering)
+                    updated = measuredRegion(page, region, styleMask, lettering)
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
                     val fillEraser = if (backgroundFiller != null) {
                         TextEraser(
-                            options.erase.copy(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
+                            EraseOptions(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
                             filler = backgroundFiller,
                         )
                     } else {
@@ -2409,32 +1711,28 @@ class TranslationPipeline(
                     fillEraser.erase(working, eraseMask)
                 }
             }
-            if (!stylizedMask && residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
-                val retry = maskBuilder.build(page, region, aggressiveMaskOptions, coverage)?.let { clipped(it) }
+            if (residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
+                val retry = maskBuilder.build(page, region, aggressiveMaskOptions)
                 if (retry != null) {
                     eraser.erase(working, retry)
                     erased = erased.union(maskRect(retry))
                 }
             }
-            val reach = maskReachOutsideBox(eraseMask, coverage ?: region.box)
+            val reach = maskReachOutsideBox(eraseMask, region.box)
             if (reach > MAX_MASK_REACH_BOXES && !usedContrastFallback) {
                 // What was read as lettering spreads far past its own box, so it is the background
                 // rather than text: the page keeps the drawing and the region is reported, instead
                 // of one colour being laid over structure the artist put there.
                 unerased += region
-                restoreRegion(erased)
+                restore(working, page, erased)
                 continue
             }
             if (residualInkRatio(working, eraseMask) > UNERASED_RESIDUAL_LIMIT) {
                 // The fill could not lift the lettering, so the page is put back exactly as the
                 // artist drew it and the region is reported instead of being written over.
                 unerased += region
-                restoreRegion(erased)
+                restore(working, page, erased)
                 continue
-            }
-            if (!stylizedMask) {
-                cleanPaperHalo(working, eraseMask, region.box)
-                cleanBubbleSpecks(working, eraseMask, mask)
             }
             if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
             val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
@@ -2460,85 +1758,8 @@ class TranslationPipeline(
         if (eraser.budgetSkips > 0) {
             warnings += "Ngân sách tô nền đã hết: ${eraser.budgetSkips} vùng dùng nền hình học"
         }
-        applyColorize(working, measured, warnings, options)
+        applyColorize(working, measured, warnings, options.render)
         return PreparedPage(measured, skipped, working, pagePixels, unerased)
-    }
-
-    /**
-     * The region as the lettering's ink, with the ring the page drew around it taken back off.
-     *
-     * A line of lettering with an outline is detected as one band — fill plus ring — so its OCR box
-     * is the ring's outer edge. Measured as ink, that box is taller than the letters by the ring on
-     * both sides. Half the ring comes off each side, and the style rides along so the estimator can
-     * see what was measured.
-     *
-     * Only for a line with something below its baseline: such a line fills its em box, so the ring
-     * is the only thing the detection box adds on top of the lettering. A line of capitals is the
-     * cap height alone, and the estimator's own factor for those boxes was measured with the ring
-     * still on them — taking it off there needs that factor re-measured first, and is left to the
-     * layout seam (see the Wave 3 report).
-     */
-    private fun withoutRing(region: TextRegion, page: ArgbImage, style: LetteringStyle): TextRegion {
-        val ring = style.outlineWidthPx
-            .takeIf { it > 0f && region.text.any { letter -> letter.lowercaseChar() in LETTERS_BELOW_BASELINE } }
-            ?.takeIf { ringFitsInsideBox(region, page, style, it) }
-            ?: return region.copy(lettering = style)
-        val inset = kotlin.math.round(ring / 2f).toInt().coerceAtLeast(1)
-        val body = region.box.expanded(-inset)
-        if (body.width <= 0 || body.height <= 0) return region.copy(lettering = style)
-        val lines = region.lines.map { line ->
-            val shrunk = line.box.expanded(-inset)
-            if (shrunk.width > 0 && shrunk.height > 0) line.copy(box = shrunk) else line
-        }
-        return region.copy(box = body, lines = lines, lettering = style)
-    }
-
-    /**
-     * Whether the ring was measured inside the detection box rather than left outside it.
-     *
-     * A detector that ran out to the ring's outer edge reports a box holding the fill and the ring
-     * both; one that stopped at the fill's edge reports a box holding the fill alone, and the ring
-     * is then outside it — cutting the ring off such a box takes away lettering, not padding. The
-     * fill's own rows are read off the page to tell the two apart.
-     */
-    private fun ringFitsInsideBox(
-        region: TextRegion,
-        page: ArgbImage,
-        style: LetteringStyle,
-        ring: Float,
-    ): Boolean {
-        val box = region.lines.firstOrNull()?.box ?: region.box
-        val clamped = box.clamped(page.width, page.height) ?: return false
-        if (clamped.width <= 0 || clamped.height <= 0) return false
-        val fill = style.ink
-        val fillRows = maxOf(
-            inkRowsIn(page, clamped, fill),
-            style.gradient?.stops?.maxOfOrNull { inkRowsIn(page, clamped, it.argb) } ?: 0,
-        )
-        if (fillRows <= 0) return false
-        return fillRows + ring <= clamped.height * RING_IN_BOX_HEADROOM
-    }
-
-    /** Rows of [box] that carry the colour [argb], within a small distance of it. */
-    private fun inkRowsIn(page: ArgbImage, box: RectI, argb: Int): Int {
-        if (argb == 0) return 0
-        val red = Colors.red(argb)
-        val green = Colors.green(argb)
-        val blue = Colors.blue(argb)
-        var rows = 0
-        for (y in box.top until box.bottom) {
-            var hits = 0
-            for (x in box.left until box.right) {
-                val pixel = page.get(x, y)
-                if (kotlin.math.abs(Colors.red(pixel) - red) > FILL_COLOUR_TOLERANCE) continue
-                if (kotlin.math.abs(Colors.green(pixel) - green) > FILL_COLOUR_TOLERANCE) continue
-                if (kotlin.math.abs(Colors.blue(pixel) - blue) > FILL_COLOUR_TOLERANCE) continue
-                hits++
-                if (hits >= 2) break
-            }
-            if (hits >= 2) rows++
-        }
-        return rows
     }
 
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
@@ -2552,7 +1773,7 @@ class TranslationPipeline(
      * wider one, so colours and faces are not read from the panel behind the words.
      */
     private fun fallbackFillMask(region: TextRegion, mask: TextMask, page: ArgbImage): TextMask {
-        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
+        val boxes = region.lineBoxes.ifEmpty { listOf(region.box) }
             .mapNotNull { it.expanded(3).clamped(page.width, page.height) }
         if (boxes.isEmpty()) return mask
         val union = boxes.drop(1).fold(boxes.first()) { acc, rect -> acc.union(rect) }
@@ -2727,7 +1948,6 @@ class TranslationPipeline(
         val font: FontSpec,
         val sizePx: Float,
         val strokeWidthFactor: Float,
-        val strokeRatio: Float,
         val style: LetteringStyle,
         val lineRotations: List<Float>,
     )
@@ -2747,15 +1967,8 @@ class TranslationPipeline(
             FontMode.MONOSPACE -> FontFamilyKind.MONOSPACE
             FontMode.CUSTOM -> FontFamilyKind.CUSTOM
         }
-        // The style is measured over the text itself, not over the whole erased box: the bubble's
-        // own border and tail are artwork, not lettering. It comes before the size because the ring
-        // it measures is drawn outside the fill, and the OCR box was drawn around both: reading a
-        // size from that box counts the ring as lettering and draws every outlined line bigger than
-        // its original. Taking the ring back off the line boxes leaves the ink to be measured.
-        val style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) })
-        val inkRegion = withoutRing(region, page, style)
         val result = FontEstimator.estimate(
-            region = inkRegion,
+            region = region,
             metrics = mask.metrics,
             preferredFamily = preferred,
             maxSizePx = options.render.maxTextSizePx,
@@ -2764,6 +1977,10 @@ class TranslationPipeline(
         val font = result.font
             .copy(weight = options.render.fontWeightOverride ?: result.font.weight)
             .let { it.copy(tracking = FontTracking.em(measurer, it)) }
+        // The style is measured over the text itself, not over the whole erased box: the bubble's
+        // own border and tail are artwork, not lettering. It comes first because the ring it
+        // measured is what decides how thick the translation's own ring is drawn.
+        val style = LetteringStyler.measure(page, mask, region.lines.map { it.box }.reduceOrNull { a, b -> a.union(b) })
         val stroke = SourceLetteringEstimator.strokeFactor(
             metrics = mask.metrics,
             estimatedSizePx = result.estimatedTextSizePx,
@@ -2774,7 +1991,6 @@ class TranslationPipeline(
             font = font,
             sizePx = result.estimatedTextSizePx,
             strokeWidthFactor = stroke,
-            strokeRatio = result.strokeRatio,
             style = style,
             lineRotations = SourceLetteringEstimator.lineRotations(mask, region),
         )
@@ -2822,11 +2038,6 @@ class TranslationPipeline(
         val image: ArgbImage,
         val faces: Map<Int, String?>,
         val fontSizes: Map<Int, Float> = emptyMap(),
-        /** The blocks this page was drawn with, so one of them can be re-planned on its own. */
-        val items: List<RenderItem> = emptyList(),
-        /** The page's own lettering size and weight, which a single-block re-plan has to reuse. */
-        val pageLetteringPx: Float? = null,
-        val pageStrokeRatio: Float? = null,
     )
 
     /**
@@ -2853,44 +2064,11 @@ class TranslationPipeline(
         val byId = translations.associateBy { it.regionId }
         val items = ArrayList<RenderItem>(regions.size)
         val pageLetteringPx = pageLetteringPxOverride ?: medianLetteringPx(regions)
-        val pageStrokeRatio = medianStrokeRatio(regions)
         val orderedRegions = regions.sortedBy { it.styleOverride?.zOrder ?: 0 }
         for (region in orderedRegions) {
-            val item = planItem(
-                cleaned = cleaned,
-                region = region,
-                translation = byId[region.id],
-                options = options,
-                pageLetteringPx = pageLetteringPx,
-                pageStrokeRatio = pageStrokeRatio,
-                faces = faces,
-                fontSizes = fontSizes,
-            ) ?: continue
-            items += item
-        }
-        return items
-    }
-
-    /**
-     * One block of a page, planned exactly as [planItems] would plan it.
-     *
-     * The editor redraws a single block when the reader drags its frame, and it has to draw the
-     * same size and face the page's own pass would: the page's lettering size and weight are
-     * passed in from the last full render instead of being re-measured from one block.
-     */
-    fun planItem(
-        cleaned: ArgbImage?,
-        region: TextRegion,
-        translation: RegionTranslation?,
-        options: PipelineOptions,
-        pageLetteringPx: Float?,
-        pageStrokeRatio: Float?,
-        faces: MutableMap<Int, String?>? = null,
-        fontSizes: MutableMap<Int, Float>? = null,
-    ): RenderItem? {
-        run {
             val override = region.styleOverride
-            if (override?.hidden == true) return null
+            if (override?.hidden == true) continue
+            val translation = byId[region.id]
             val text = when {
                 translation == null -> if (options.keepOriginalWhenFailed) region.text else ""
                 translation.status == com.manhwatranslate.core.model.TranslationStatus.SKIPPED &&
@@ -2899,8 +2077,8 @@ class TranslationPipeline(
                     !options.keepOriginalWhenFailed -> ""
                 else -> translation.translatedText
             }
-            if (text.isBlank()) return null
-            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx, pageStrokeRatio)
+            if (text.isBlank()) continue
+            val layout = layoutFor(region, text, options, cleaned, pageLetteringPx)
             faces?.put(region.id, layout.facePath)
             fontSizes?.put(region.id, layout.textSizePx)
             val effectiveStyle = if (override == null) {
@@ -2931,7 +2109,7 @@ class TranslationPipeline(
                 override?.shadowColorArgb != null -> region.lettering?.copy(shadow = null)
                 else -> region.lettering
             }
-            return RenderItem(
+            items += RenderItem(
                 layout = layout,
                 style = effectiveStyle,
                 rotationDegrees = region.rotationDegrees,
@@ -2950,50 +2128,12 @@ class TranslationPipeline(
                 shadowSpreadPx = override?.shadowSpreadPx,
             )
         }
+        return items
     }
 
     private fun medianLetteringPx(regions: List<TextRegion>): Float? {
         val sizes = regions.map { it.originalTextSizePx }.filter { it > 0f }.sorted()
         return sizes.getOrNull(sizes.size / 2)
-    }
-
-    /** The page's own lettering weight: the median stroke-to-pitch ratio of its blocks. */
-    private fun medianStrokeRatio(regions: List<TextRegion>): Float? {
-        val ratios = regions.map { it.strokeRatio }.filter { it > 0f }.sorted()
-        return ratios.getOrNull(ratios.size / 2)
-    }
-
-    /**
-     * The weight a block is drawn at, decided for the page rather than for the block.
-     *
-     * A chapter is set in one or two lettering faces, so the page's median stroke ratio is what
-     * says whether its dialogue is light or heavy; a per-block threshold on the same measurement
-     * flips between regular and bold from one bubble to the next, because the measurement moves by
-     * a third of itself between lines of the same face. A block that is clearly heavier or lighter
-     * than the page — a shout in a heavy face, a whispered note in a light one — still moves one
-     * step away from it.
-     */
-    private fun pageWeight(own: Float, page: Float?): FontWeightLevel? {
-        if (page == null || page <= 0f || own <= 0f) return null
-        val base = when {
-            page < PAGE_REGULAR_STROKE -> FontWeightLevel.REGULAR
-            page < PAGE_BLACK_STROKE -> FontWeightLevel.BOLD
-            else -> FontWeightLevel.BLACK
-        }
-        val relative = own / page
-        return when {
-            relative >= PAGE_HEAVIER_STEP -> when (base) {
-                FontWeightLevel.REGULAR -> FontWeightLevel.BOLD
-                FontWeightLevel.BOLD -> FontWeightLevel.BLACK
-                else -> FontWeightLevel.BLACK
-            }
-            relative <= PAGE_LIGHTER_STEP -> when (base) {
-                FontWeightLevel.BLACK -> FontWeightLevel.BOLD
-                FontWeightLevel.BOLD -> FontWeightLevel.REGULAR
-                else -> FontWeightLevel.REGULAR
-            }
-            else -> base
-        }
     }
 
     private fun sourceLineRotations(sourceAngles: List<Float>, targetLineCount: Int): List<Float> {
@@ -3022,443 +2162,3 @@ class TranslationPipeline(
         return SourceLineColorMapper.map(sourceColors, targetLineCount)
     }
 }
-
-/**
- * Rebuilds the painted background behind stylized display lettering that was erased from
- * artwork: a smoothed boundary patch supplies the colour gradient while the harmonic fill of the
- * dilated glyph mask carries bokeh/sparkle detail, and the outer band feathers into the artwork.
- */
-internal fun fillStylizedBackground(image: ArgbImage, mask: TextMask, box: RectI) {
-    // The title sits inside a clean border. A Coons patch built from four smoothed boundary bands
-    // gives the low-frequency colour of the painted gradient without repeating the lettering
-    // silhouette; a harmonic fill on the dilated glyph mask carries the original bokeh/sparkle
-    // detail through the patch. Swapping the patch's low frequency onto the harmonic detail keeps
-    // circles continuous and matches the surrounding background on every side.
-    val fillRect = box.expanded(FILL_MARGIN).clamped(image.width, image.height) ?: return
-    val left = fillRect.left
-    val top = fillRect.top
-    val width = fillRect.width
-    val height = fillRect.height
-    if (width < 8 || height < 8) return
-    val right = left + width
-    val bottom = top + height
-
-    fun rowsBand(from: Int, to: Int, insideFrom: Int, insideTo: Int): IntRange {
-        val clampedFrom = from.coerceIn(0, image.height)
-        val clampedTo = to.coerceIn(0, image.height)
-        if (clampedTo - clampedFrom >= 2) return clampedFrom until clampedTo
-        val fallbackFrom = insideFrom.coerceIn(0, image.height)
-        val fallbackTo = insideTo.coerceIn(0, image.height)
-        return fallbackFrom until fallbackTo
-    }
-    fun colsBand(from: Int, to: Int, insideFrom: Int, insideTo: Int): IntRange {
-        val clampedFrom = from.coerceIn(0, image.width)
-        val clampedTo = to.coerceIn(0, image.width)
-        if (clampedTo - clampedFrom >= 2) return clampedFrom until clampedTo
-        val fallbackFrom = insideFrom.coerceIn(0, image.width)
-        val fallbackTo = insideTo.coerceIn(0, image.width)
-        return fallbackFrom until fallbackTo
-    }
-
-    val topRows = rowsBand(top - 20, top - 4, top + 4, top + 20)
-    val bottomRows = rowsBand(bottom + 4, bottom + 20, bottom - 20, bottom - 4)
-    val leftCols = colsBand(left - 18, left - 4, left + 4, left + 18)
-    val rightCols = colsBand(right + 4, right + 18, right - 18, right - 4)
-    if (topRows.isEmpty() || bottomRows.isEmpty() || leftCols.isEmpty() || rightCols.isEmpty()) return
-
-    val topProfile = smoothProfile(
-        medianProfile(sampleRows(image, left, width, topRows), radius = 24),
-        radius = 36,
-    )
-    val bottomProfile = smoothProfile(
-        medianProfile(sampleRows(image, left, width, bottomRows), radius = 24),
-        radius = 36,
-    )
-    val leftProfile = smoothProfile(
-        medianProfile(sampleCols(image, top, height, leftCols), radius = 12),
-        radius = 20,
-    )
-    val rightProfile = smoothProfile(
-        medianProfile(sampleCols(image, top, height, rightCols), radius = 12),
-        radius = 20,
-    )
-
-    val topLeftR = (topProfile[0] + leftProfile[0]) * 0.5f
-    val topLeftG = (topProfile[1] + leftProfile[1]) * 0.5f
-    val topLeftB = (topProfile[2] + leftProfile[2]) * 0.5f
-    val topRightIndex = (width - 1) * 3
-    val topRightR = (topProfile[topRightIndex] + rightProfile[0]) * 0.5f
-    val topRightG = (topProfile[topRightIndex + 1] + rightProfile[1]) * 0.5f
-    val topRightB = (topProfile[topRightIndex + 2] + rightProfile[2]) * 0.5f
-    val bottomLeftIndex = (height - 1) * 3
-    val bottomLeftR = (bottomProfile[0] + leftProfile[bottomLeftIndex]) * 0.5f
-    val bottomLeftG = (bottomProfile[1] + leftProfile[bottomLeftIndex + 1]) * 0.5f
-    val bottomLeftB = (bottomProfile[2] + leftProfile[bottomLeftIndex + 2]) * 0.5f
-    val bottomRightR = (bottomProfile[topRightIndex] + rightProfile[bottomLeftIndex]) * 0.5f
-    val bottomRightG = (bottomProfile[topRightIndex + 1] + rightProfile[bottomLeftIndex + 1]) * 0.5f
-    val bottomRightB = (bottomProfile[topRightIndex + 2] + rightProfile[bottomLeftIndex + 2]) * 0.5f
-
-    val harmonicMask = TextMask(
-        left = mask.left,
-        top = mask.top,
-        width = mask.width,
-        height = mask.height,
-        data = mask.data,
-        backgroundArgb = mask.backgroundArgb,
-        backgroundContrast = 0f,
-        inkArgb = 0,
-        surfaceError = 0f,
-    )
-    val harmonic = HarmonicFill.reconstruct(image, harmonicMask, passes = 10)
-
-    val blurRadius = 28
-    val pad = blurRadius + 2
-    val localRect = RectI(left - pad, top - pad, right + pad, bottom + pad)
-        .clamped(image.width, image.height) ?: return
-    val localWidth = localRect.width
-    val localHeight = localRect.height
-    if (localWidth.toLong() * localHeight > MAX_STYLIZED_FILL_PIXELS) return
-    val lowFrequencyPatch = FloatArray(localWidth * localHeight * 3)
-    val harmonicDetail = FloatArray(localWidth * localHeight * 3)
-    for (ly in 0 until localHeight) {
-        val pageY = localRect.top + ly
-        for (lx in 0 until localWidth) {
-            val pageX = localRect.left + lx
-            val pixel = image.get(pageX, pageY)
-            val index = (ly * localWidth + lx) * 3
-            val r = Colors.red(pixel).toFloat()
-            val g = Colors.green(pixel).toFloat()
-            val b = Colors.blue(pixel).toFloat()
-            lowFrequencyPatch[index] = r
-            lowFrequencyPatch[index + 1] = g
-            lowFrequencyPatch[index + 2] = b
-            val inMask = pageX >= mask.left && pageX < mask.right &&
-                pageY >= mask.top && pageY < mask.bottom &&
-                mask.data[(pageY - mask.top) * mask.width + (pageX - mask.left)].toInt() != 0
-            if (inMask) {
-                val filled = harmonic[(pageY - mask.top) * mask.width + (pageX - mask.left)]
-                harmonicDetail[index] = Colors.red(filled).toFloat()
-                harmonicDetail[index + 1] = Colors.green(filled).toFloat()
-                harmonicDetail[index + 2] = Colors.blue(filled).toFloat()
-            } else {
-                harmonicDetail[index] = r
-                harmonicDetail[index + 1] = g
-                harmonicDetail[index + 2] = b
-            }
-        }
-    }
-
-    val feather = minOf(FILL_FEATHER, width / 4, height / 4).coerceAtLeast(1)
-    val maxX = (width - 1).toFloat()
-    val maxY = (height - 1).toFloat()
-    for (y in 0 until height) {
-        val v = y / maxY
-        val pageY = top + y
-        val ly = pageY - localRect.top
-        for (x in 0 until width) {
-            val u = x / maxX
-            val pageX = left + x
-            val tIndex = x * 3
-            val lIndex = y * 3
-            val tR = topProfile[tIndex]
-            val tG = topProfile[tIndex + 1]
-            val tB = topProfile[tIndex + 2]
-            val bR = bottomProfile[tIndex]
-            val bG = bottomProfile[tIndex + 1]
-            val bB = bottomProfile[tIndex + 2]
-            val lR = leftProfile[lIndex]
-            val lG = leftProfile[lIndex + 1]
-            val lB = leftProfile[lIndex + 2]
-            val rR = rightProfile[lIndex]
-            val rG = rightProfile[lIndex + 1]
-            val rB = rightProfile[lIndex + 2]
-            val cornerWeight = (1f - u) * (1f - v)
-            val topRightWeight = u * (1f - v)
-            val bottomLeftWeight = (1f - u) * v
-            val bottomRightWeight = u * v
-            val patchR = (1f - v) * tR + v * bR + (1f - u) * lR + u * rR -
-                (cornerWeight * topLeftR + topRightWeight * topRightR +
-                    bottomLeftWeight * bottomLeftR + bottomRightWeight * bottomRightR)
-            val patchG = (1f - v) * tG + v * bG + (1f - u) * lG + u * rG -
-                (cornerWeight * topLeftG + topRightWeight * topRightG +
-                    bottomLeftWeight * bottomLeftG + bottomRightWeight * bottomRightG)
-            val patchB = (1f - v) * tB + v * bB + (1f - u) * lB + u * rB -
-                (cornerWeight * topLeftB + topRightWeight * topRightB +
-                    bottomLeftWeight * bottomLeftB + bottomRightWeight * bottomRightB)
-            val original = image.get(pageX, pageY)
-            val depth = minOf(x, width - 1 - x, y, height - 1 - y)
-            val alpha = if (depth < feather) (depth + 0.5f) / feather else 1f
-            val outR = Colors.red(original) + (patchR - Colors.red(original)) * alpha
-            val outG = Colors.green(original) + (patchG - Colors.green(original)) * alpha
-            val outB = Colors.blue(original) + (patchB - Colors.blue(original)) * alpha
-            val index = ((ly) * localWidth + (pageX - localRect.left)) * 3
-            lowFrequencyPatch[index] = outR
-            lowFrequencyPatch[index + 1] = outG
-            lowFrequencyPatch[index + 2] = outB
-        }
-    }
-
-    val blurredPatch = boxBlur(lowFrequencyPatch, localWidth, localHeight, blurRadius)
-    val blurredHarmonic = boxBlur(harmonicDetail, localWidth, localHeight, blurRadius)
-    for (y in 0 until height) {
-        val pageY = top + y
-        val ly = pageY - localRect.top
-        for (x in 0 until width) {
-            val pageX = left + x
-            val depth = minOf(x, width - 1 - x, y, height - 1 - y)
-            if (depth < 2) continue
-            val index = (ly * localWidth + (pageX - localRect.left)) * 3
-            val r = (blurredPatch[index] + harmonicDetail[index] - blurredHarmonic[index]).toInt().coerceIn(0, 255)
-            val g = (blurredPatch[index + 1] + harmonicDetail[index + 1] - blurredHarmonic[index + 1]).toInt().coerceIn(0, 255)
-            val b = (blurredPatch[index + 2] + harmonicDetail[index + 2] - blurredHarmonic[index + 2]).toInt().coerceIn(0, 255)
-            val original = image.get(pageX, pageY)
-            image.set(pageX, pageY, Colors.pack(Colors.alpha(original), r, g, b))
-        }
-    }
-}
-
-private const val FILL_MARGIN = 10
-private const val FILL_FEATHER = 6
-private const val MAX_STYLIZED_FILL_PIXELS = 1_500_000L
-
-private fun boxBlur(source: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
-    var current = source.copyOf()
-    var scratch = FloatArray(source.size)
-    val window = (2 * radius + 1).toFloat()
-    repeat(3) {
-        for (y in 0 until height) {
-            val row = y * width
-            for (channel in 0 until 3) {
-                var sum = 0f
-                for (dx in -radius..radius) {
-                    val xx = dx.coerceIn(0, width - 1)
-                    sum += current[(row + xx) * 3 + channel]
-                }
-                for (x in 0 until width) {
-                    scratch[(row + x) * 3 + channel] = sum / window
-                    val remove = (x - radius).coerceIn(0, width - 1)
-                    val add = (x + radius + 1).coerceIn(0, width - 1)
-                    sum += current[(row + add) * 3 + channel] - current[(row + remove) * 3 + channel]
-                }
-            }
-        }
-        for (x in 0 until width) {
-            for (channel in 0 until 3) {
-                var sum = 0f
-                for (dy in -radius..radius) {
-                    val yy = dy.coerceIn(0, height - 1)
-                    sum += scratch[(yy * width + x) * 3 + channel]
-                }
-                for (y in 0 until height) {
-                    current[(y * width + x) * 3 + channel] = sum / window
-                    val remove = (y - radius).coerceIn(0, height - 1)
-                    val add = (y + radius + 1).coerceIn(0, height - 1)
-                    sum += scratch[(add * width + x) * 3 + channel] - scratch[(remove * width + x) * 3 + channel]
-                }
-            }
-        }
-    }
-    return current
-}
-
-private fun sampleRows(image: ArgbImage, left: Int, width: Int, rows: IntRange): FloatArray {
-    val profile = FloatArray(width * 3)
-    val count = rows.last - rows.first + 1
-    for (x in 0 until width) {
-        var r = 0L
-        var g = 0L
-        var b = 0L
-        for (y in rows) {
-            val pixel = image.get(left + x, y)
-            r += Colors.red(pixel)
-            g += Colors.green(pixel)
-            b += Colors.blue(pixel)
-        }
-        val index = x * 3
-        profile[index] = r.toFloat() / count
-        profile[index + 1] = g.toFloat() / count
-        profile[index + 2] = b.toFloat() / count
-    }
-    return profile
-}
-
-private fun sampleCols(image: ArgbImage, top: Int, height: Int, cols: IntRange): FloatArray {
-    val profile = FloatArray(height * 3)
-    val count = cols.last - cols.first + 1
-    for (y in 0 until height) {
-        var r = 0L
-        var g = 0L
-        var b = 0L
-        for (x in cols) {
-            val pixel = image.get(x, top + y)
-            r += Colors.red(pixel)
-            g += Colors.green(pixel)
-            b += Colors.blue(pixel)
-        }
-        val index = y * 3
-        profile[index] = r.toFloat() / count
-        profile[index + 1] = g.toFloat() / count
-        profile[index + 2] = b.toFloat() / count
-    }
-    return profile
-}
-
-private fun medianProfile(profile: FloatArray, radius: Int): FloatArray {
-    val count = profile.size / 3
-    if (count <= 1 || radius <= 0) return profile
-    val r = minOf(radius, count - 1)
-    val window = FloatArray(2 * r + 1)
-    val out = FloatArray(profile.size)
-    for (i in 0 until count) {
-        for (channel in 0 until 3) {
-            for (d in -r..r) {
-                val j = (i + d).coerceIn(0, count - 1)
-                window[d + r] = profile[j * 3 + channel]
-            }
-            window.sort()
-            out[i * 3 + channel] = window[r]
-        }
-    }
-    return out
-}
-
-private fun smoothProfile(profile: FloatArray, radius: Int): FloatArray {
-    val count = profile.size / 3
-    if (count <= 1 || radius <= 0) return profile
-    val out = FloatArray(profile.size)
-    for (i in 0 until count) {
-        var r = 0f
-        var g = 0f
-        var b = 0f
-        var weight = 0f
-        for (d in -radius..radius) {
-            val j = (i + d).coerceIn(0, count - 1)
-            val w = (radius + 1 - kotlin.math.abs(d)).toFloat()
-            val index = j * 3
-            r += profile[index] * w
-            g += profile[index + 1] * w
-            b += profile[index + 2] * w
-            weight += w
-        }
-        val index = i * 3
-        out[index] = r / weight
-        out[index + 1] = g / weight
-        out[index + 2] = b / weight
-    }
-    return out
-}
-
-/**
- * Removes the tiny opaque fragments a mask left behind inside a closed, flat paper bubble
- * (a clipped word tail, a dot of a line OCR dropped). Only small isolated marks close to the
- * measured ink are painted back to paper; drawings and the bubble's own outline are kept.
- */
-internal fun cleanBubbleSpecks(image: ArgbImage, mask: TextMask, frameMask: TextMask) {
-    if (mask.surfaceError > 24f) return
-    val frame = frameMask.frame ?: return
-    if (frame.openToEdge) return
-    val paper = mask.backgroundArgb
-    if (Colors.luminance(paper) < 200f) return
-    val ink = mask.inkArgb
-    if (ink == 0 || Colors.distance(ink, paper) < 70f) return
-    val width = frameMask.width
-    val height = frameMask.height
-    val interior = frame.interior
-    val backgroundAt = { x: Int, y: Int ->
-        mask.surface?.argbAt(x - mask.left, y - mask.top) ?: paper
-    }
-    val mark = BooleanArray(width * height)
-    for (y in 0 until height) {
-        val row = y * width
-        val pageY = frameMask.top + y
-        for (x in 0 until width) {
-            val index = row + x
-            if (interior[index].toInt() == 0) continue
-            val pageX = frameMask.left + x
-            val pixel = image.get(pageX, pageY)
-            val background = backgroundAt(pageX, pageY)
-            if (Colors.distance(pixel, background) <= 48f) continue
-            if (Colors.luminance(pixel) >= Colors.luminance(background) - 38f) continue
-            if (Colors.distance(pixel, ink) >= Colors.distance(pixel, background) * 0.9f) continue
-            mark[index] = true
-        }
-    }
-    val seen = BooleanArray(width * height)
-    val queue = IntArray(width * height)
-    val component = IntArray(width * height)
-    for (start in mark.indices) {
-        if (!mark[start] || seen[start]) continue
-        var head = 0
-        var tail = 0
-        queue[tail++] = start
-        seen[start] = true
-        while (head < tail) {
-            val index = queue[head++]
-            component[head - 1] = index
-            val x = index % width
-            val y = index / width
-            if (x > 0 && mark[index - 1] && !seen[index - 1]) {
-                seen[index - 1] = true
-                queue[tail++] = index - 1
-            }
-            if (x + 1 < width && mark[index + 1] && !seen[index + 1]) {
-                seen[index + 1] = true
-                queue[tail++] = index + 1
-            }
-            if (y > 0 && mark[index - width] && !seen[index - width]) {
-                seen[index - width] = true
-                queue[tail++] = index - width
-            }
-            if (y + 1 < height && mark[index + width] && !seen[index + width]) {
-                seen[index + width] = true
-                queue[tail++] = index + width
-            }
-        }
-        if (tail > 320) continue
-        for (k in 0 until tail) {
-            val index = component[k]
-            val pageX = frameMask.left + index % width
-            val pageY = frameMask.top + index / width
-            image.set(pageX, pageY, backgroundAt(pageX, pageY))
-        }
-    }
-}
-
-/**
- * Removes the faint anti-aliased halo a flat bright bubble can leave around a glyph. Pixels
- * inside the text box that are in the mask or touch it, are still close to the paper colour,
- * and are nearly as bright as the paper are painted with the paper; a bubble outline or
- * artwork beside the lettering is left alone.
- */
-internal fun cleanPaperHalo(image: ArgbImage, mask: TextMask, box: RectI) {
-    if (mask.surfaceError > 18f) return
-    val paper = mask.backgroundArgb
-    val paperLum = Colors.luminance(paper)
-    if (paperLum < 200f) return
-    val left = maxOf(mask.left, box.left)
-    val top = maxOf(mask.top, box.top)
-    val right = minOf(mask.right, box.right)
-    val bottom = minOf(mask.bottom, box.bottom)
-    if (right <= left || bottom <= top) return
-    val changes = ArrayList<Int>()
-    for (y in top until bottom) {
-        for (x in left until right) {
-            val mx = x - mask.left
-            val my = y - mask.top
-            val inMask = mask.at(mx, my)
-            if (!inMask) {
-                val touches = (mx > 0 && mask.at(mx - 1, my)) ||
-                    (mx + 1 < mask.width && mask.at(mx + 1, my)) ||
-                    (my > 0 && mask.at(mx, my - 1)) ||
-                    (my + 1 < mask.height && mask.at(mx, my + 1))
-                if (!touches) continue
-            }
-            val pixel = image.get(x, y)
-            if (Colors.luminance(pixel) < paperLum - 40f) continue
-            if (Colors.distance(pixel, paper) > 52f) continue
-            changes.add(y * image.width + x)
-        }
-    }
-    for (index in changes) image.set(index % image.width, index / image.width, paper)
-}
-

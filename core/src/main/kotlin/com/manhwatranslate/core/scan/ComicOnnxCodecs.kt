@@ -154,19 +154,14 @@ object CtdSegCodec {
 
     /**
      * Scales [image] so its longest side is at most [maxSide] and rounds both dimensions to a
-     * multiple of 64, packing NCHW RGB floats in `[0, 1]`.
-     *
-     * The CTD-1024 graph upsamples its encoder stages by a factor of 32 and concatenates them
-     * with the decoder stage one level up: an input whose height or width is an odd multiple of
-     * 32 (32·(2k+1)) makes those two feature maps disagree by one cell and the graph fails to
-     * run. Rounding to 64 keeps every level aligned, and the graph accepts any such size.
+     * multiple of 32, packing NCHW RGB floats in `[0, 1]`.
      */
     fun packInput(image: ArgbImage, maxSide: Int = MAX_SIDE): PackedInput {
         val ratio = minOf(1f, maxSide.toFloat() / maxOf(image.width, image.height).toFloat())
-        val rawW = (image.width * ratio).roundToInt().coerceAtLeast(64)
-        val rawH = (image.height * ratio).roundToInt().coerceAtLeast(64)
-        val targetW = ((rawW + 32) / 64 * 64).coerceAtLeast(64)
-        val targetH = ((rawH + 32) / 64 * 64).coerceAtLeast(64)
+        val rawW = (image.width * ratio).roundToInt().coerceAtLeast(32)
+        val rawH = (image.height * ratio).roundToInt().coerceAtLeast(32)
+        val targetW = ((rawW + 16) / 32 * 32).coerceAtLeast(32)
+        val targetH = ((rawH + 16) / 32 * 32).coerceAtLeast(32)
 
         val plane = targetW * targetH
         val out = FloatArray(3 * plane)
@@ -201,7 +196,7 @@ object CtdSegCodec {
         sourceWidth: Int,
         sourceHeight: Int,
         threshold: Float = 0.36f,
-    ): List<RectI> = OcrOnnxCodec.extractDetBoxes(
+    ): List<RectI> = PaddleOnnxCodec.extractDetBoxes(
         prob = segProb,
         width = width,
         height = height,

@@ -36,14 +36,12 @@ import com.manhwatranslate.vision.MlKitTextRecognizer
 import com.manhwatranslate.vision.OnnxAccelerator
 import com.manhwatranslate.vision.LamaBackgroundFiller
 import com.manhwatranslate.vision.OnnxBackgroundFiller
-import com.manhwatranslate.vision.EasyOcrModelStore
-import com.manhwatranslate.vision.EasyOcrRecognizer
+import com.manhwatranslate.vision.OnnxOcrModelStore
+import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
 import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.vision.OptionalModelStore
-import com.manhwatranslate.update.UpdateChecker
-import com.manhwatranslate.update.UpdateDownloader
-import com.manhwatranslate.update.UpdateRepository
 import com.manhwatranslate.web.AdBlocker
+import com.manhwatranslate.vision.PaddleOcrRecognizer
 
 class AppContainer(context: Context) {
 
@@ -53,14 +51,6 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val settingsRepository = SettingsRepository(appContext)
-
-    /** Checks GitHub for a newer release, downloads its APK and hands it to the system installer. */
-    val updateRepository = UpdateRepository(
-        context = appContext,
-        checker = UpdateChecker(currentVersionName = com.manhwatranslate.BuildConfig.VERSION_NAME),
-        downloader = UpdateDownloader(appContext),
-        scope = appScope,
-    )
 
     val secretsStore = SecretsStore(appContext)
     val imageStore = ImageStore(appContext)
@@ -78,20 +68,20 @@ class AppContainer(context: Context) {
         models = optionalModelStore,
         fallback = fillNetFiller,
     )
-    val easyOcrModelStore = EasyOcrModelStore(appContext)
+    val onnxOcrModelStore = OnnxOcrModelStore(appContext)
     val colorizeModelStore = ColorizeModelStore(appContext)
 
     /**
-     * The colorization graph, fetched only when the reader turns manga colouring on.
+     * The colorization graph, fetched in the background at startup.
      *
      * The graph is 66 MB and most pages never ask for colour, so it is not in the APK: the store
-     * fetches it from this repository's model release once the setting is enabled. A page rendered
-     * while the fetch is still running stays in its original tone, and a fetch that fails to verify
-     * leaves colorize out rather than failing the page.
+     * fetches it from this repository's model release once per install, and every grayscale page
+     * after that is coloured with no prompt and no setting. A page rendered while the fetch is still
+     * running stays grey, and a fetch that fails to verify leaves colorize out rather than failing
+     * the page.
      */
     @Volatile
     private var colorizeModel: com.manhwatranslate.core.colorize.ColorFieldModel? = null
-    private var colorizeRequested = false
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
 
@@ -100,24 +90,18 @@ class AppContainer(context: Context) {
             val customTypeface = withContext(Dispatchers.IO) { fontStore.loadTypeface() }
             if (customTypeface != null) measurer.setCustomTypeface(customTypeface)
         }
-        // The 66 MB colorizer is not fetched until the reader explicitly asks for a manga page
-        // to be coloured. It used to download on every install and recolor the first grayscale
-        // page that arrived, which is the opposite of keeping a manga's ink untouched.
+        appScope.launch {
+            val file = colorizeModelStore.ensure() ?: return@launch
+            colorizeModel = withContext(Dispatchers.IO) {
+                runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
+            }
+        }
         // The reader can pick any face from the bundled pack; load it once so a page never
         // redraws with a different lettering than the one chosen in the settings.
         appScope.launch {
             settingsRepository.settings.collect { settings ->
                 latestSettings = settings
                 onnxAccelerator.mode = settings.accelerationMode
-                if (settings.colorizeManga && !colorizeRequested && colorizeModel == null) {
-                    colorizeRequested = true
-                    appScope.launch {
-                        val file = withContext(Dispatchers.IO) { colorizeModelStore.ensure() } ?: return@launch
-                        colorizeModel = withContext(Dispatchers.IO) {
-                            runCatching { com.manhwatranslate.vision.OnnxColorizerModel(file) }.getOrNull()
-                        }
-                    }
-                }
                 val file = settings.bundledFont.takeIf { it.isNotBlank() }
                 val typeface = withContext(Dispatchers.IO) {
                     file?.let {
@@ -136,17 +120,21 @@ class AppContainer(context: Context) {
     val compositor = CanvasPageCompositor(measurer)
     val adBlocker = AdBlocker.fromAssets(appContext)
     val mlKitRecognizer = MlKitTextRecognizer()
-    val easyOcrRecognizer = EasyOcrRecognizer(
+    val onnxPaddleRecognizer = OnnxPaddleOcrRecognizer(
         context = appContext,
         accelerator = onnxAccelerator,
-        modelStore = easyOcrModelStore,
+        modelStore = onnxOcrModelStore,
         fallbackDetector = onnxTextDetector,
         settingsProvider = { latestSettings },
     )
 
     fun recognizerFor(settings: AppSettings): TileRecognizer = when (settings.ocrProvider) {
         OcrProviderType.ML_KIT -> mlKitRecognizer
-        OcrProviderType.EASY_OCR -> easyOcrRecognizer
+        OcrProviderType.PADDLE_ONNX -> onnxPaddleRecognizer
+        OcrProviderType.PADDLE_OCR -> PaddleOcrRecognizer(
+            serverUrl = settings.paddleOcrUrl,
+            token = settings.paddleOcrToken,
+        )
     }
     /** One ML Kit client per page language: the downloaded pack is reused per language. */
     private val mlKitTranslators = java.util.concurrent.ConcurrentHashMap<com.manhwatranslate.core.model.SourceLanguage, MlKitTranslationProvider>()

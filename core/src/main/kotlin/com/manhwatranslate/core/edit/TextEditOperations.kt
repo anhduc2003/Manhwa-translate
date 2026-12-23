@@ -1,15 +1,12 @@
 package com.manhwatranslate.core.edit
 
 import com.manhwatranslate.core.geometry.RectI
-import com.manhwatranslate.core.layout.TextLayout
-import com.manhwatranslate.core.model.RegionStyleOverride
 import com.manhwatranslate.core.model.RegionTranslation
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.model.TranslationStatus
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 
 /**
  * Pure, testable text & region geometry operations for the Manhwa canvas editor.
@@ -248,64 +245,11 @@ object TextEditOperations {
                 )
             }
         }
-        val stableSize = region.originalTextSizePx.takeIf { it > 0f }
-            ?: ((region.box.height.toFloat() / region.lines.size.coerceAtLeast(1)) * 0.78f)
-                .coerceAtLeast(8f)
         return region.copy(
             box = fixed,
             lines = scaledLines,
-            // The frame the reader just drew is the space the text is set in from now on; the
-            // bubble the page showed is not, or the block would keep the old width and spill out.
-            styleOverride = (region.styleOverride ?: RegionStyleOverride.Empty).copy(frameIsContainer = true),
-            // A block whose source size was never measured still has to keep one size across
-            // drags. The size of the box it is leaving is the only stable reference left.
-            originalTextSizePx = stableSize,
             uprightWidthPx = if (region.rotationDegrees != 0f) fixed.width else 0,
             uprightHeightPx = if (region.rotationDegrees != 0f) fixed.height else 0,
-        )
-    }
-
-    /**
-     * Grows [region]'s frame until it holds [layout], without changing its width or its text size.
-     *
-     * A block wrapped into a frame can be taller than the box the reader dragged, and the layout's
-     * descenders count as ink too. Growing the frame is what keeps the last line and its tails
-     * inside the purple outline instead of painting them over the artwork. When the block is near
-     * the bottom of the page the frame grows upward so it stays on the page; [growUp] keeps the
-     * edge the reader is not dragging fixed for a frame edited from its top corners.
-     */
-    fun fitFrameToLayout(
-        region: TextRegion,
-        layout: TextLayout,
-        pageHeight: Int,
-        growUp: Boolean = false,
-    ): TextRegion {
-        if (layout.lines.isEmpty()) return region
-        val needed = ceil(layout.requiredHeightPx).toInt().coerceAtLeast(1)
-        val box = region.box
-        if (needed <= box.height) return region
-        val extra = needed - box.height
-        var top = box.top
-        var bottom = box.bottom
-        if (growUp) {
-            top = (box.top - extra).coerceAtLeast(0)
-            if (bottom - top < needed) {
-                bottom = (top + needed).coerceAtMost(pageHeight)
-                top = (bottom - needed).coerceAtLeast(0)
-            }
-        } else {
-            bottom = (box.bottom + extra).coerceAtMost(pageHeight)
-            if (bottom - top < needed) {
-                top = (bottom - needed).coerceAtLeast(0)
-                bottom = (top + needed).coerceAtMost(pageHeight)
-            }
-        }
-        if (top == box.top && bottom == box.bottom) return region
-        val fittedBox = RectI(box.left, top, box.right, bottom)
-        return region.copy(
-            box = fittedBox,
-            uprightWidthPx = if (region.rotationDegrees != 0f) fittedBox.width else region.uprightWidthPx,
-            uprightHeightPx = if (region.rotationDegrees != 0f) fittedBox.height else region.uprightHeightPx,
         )
     }
 
@@ -377,7 +321,6 @@ object TextEditOperations {
             box = sized,
             lines = listOf(TextLine(sized, initialText)),
             text = initialText,
-            originalTextSizePx = 24f,
         )
         val translation = RegionTranslation(
             regionId = newId,

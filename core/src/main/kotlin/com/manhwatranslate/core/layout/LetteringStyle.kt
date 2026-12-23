@@ -148,12 +148,6 @@ data class LetteringStyle(
     val outlineWidthPx: Float = 0f,
     val gradient: InkGradient? = null,
     val shadow: ShadowStyle? = null,
-    /**
-     * True when the fill was measured from inside the ring because the mask never covered it: the
-     * fill matched the bubble closely enough that the eraser had nothing to remove. The detection
-     * box then came from the ring, so the ring is inside it and the estimator takes it back off.
-     */
-    val fillInsideRing: Boolean = false,
 ) {
     val hasGradient: Boolean get() = gradient != null
 
@@ -238,37 +232,7 @@ object LetteringStyler {
     private const val RING_MIN_SHARE = 0.05f
 
     /** Share of the lettering a second ink must cover before it counts as a second outline. */
-    private const val SECOND_RING_MIN_SHARE = 0.06
-
-    /**
-     * How far a ring's own colour has to stand from the ink it surrounds before it is a drawn
-     * outline rather than the ink's own soft edge.
-     *
-     * Thin lettering has no pixel of pure ink: an anti-aliased two-pixel stroke is a light core
-     * with a darker edge around it, and the edge wraps the core on every side, so it reads as a
-     * ring. What tells them apart is colour — a drawn ring is a different ink, while a fringe is
-     * the same ink at a lower coverage. Across this app's corpus the drawn rings stand 170 to 240
-     * from their ink, and the fringes 77 and 94, so the line sits between them.
-     */
-    private const val RING_MIN_INK_DISTANCE = 120f
-
-    /** A ring thinner than this is a one-pixel fringe, whatever colour it reads as. */
-    private const val RING_MIN_DEPTH = 2
-
-    /** Share of a cluster's pixels taken as its own ink: the fifth furthest from the paper. */
-    private const val CORE_SAMPLE_DIVISOR = 5
-
-    /** How far an enclosed colour has to stand from the band around it to be its own ink. */
-    private const val CORE_MIN_BAND_DISTANCE = 120f
-
-    /** Share of a band's own box that has to be shut inside it before it is a ring around a core. */
-    private const val ENCLOSED_MIN_SHARE = 0.25f
-
-    /** Share of the enclosed area its dominant colour has to own before it is a fill. */
-    private const val ENCLOSED_DOMINANT_SHARE = 0.4f
-
-    /** How far a band's own pixels may sit from its colour and still count as the band. */
-    private const val BAND_COLOUR_SPAN = 30f
+    private const val SECOND_RING_MIN_SHARE = 0.06f
 
     /** Share of the lettering a second ink must cover before it can be a shadow. */
     private const val SHADOW_MIN_SHARE = 0.06f
@@ -322,39 +286,18 @@ object LetteringStyler {
         // The lettering is split into the inks it is made of, and geometry says which is which:
         // the fill reaches furthest into the strokes, an outline wraps it, and a shadow is another
         // ink of comparable size sitting off to one side.
-        val clusters = cluster(samples, paper)
+        val clusters = cluster(samples)
         val total = samples.size
-        val chosen = fillIndex(clusters, total)
-        // A fill is what the block is made of, so it is the ink the others are drawn around. Where
-        // lettering is set tight its outline merges into one band, and a fill that sits close to
-        // the bubble's own colour never reaches the mask at all: cream lettering in a brown ring
-        // was measured as the ring, and lettered brown on brown with no outline.
-        enclosedFill(page, mask, clusters[chosen], total)?.let { interior ->
-            return LetteringStyle(
-                ink = interior,
-                outline = clusters[chosen].core,
-                outlineWidthPx = clusters[chosen].depth.coerceIn(0, MAX_OUTLINE_PX).toFloat(),
-                outlineShare = clusters[chosen].count.toFloat() / total,
-                // Only a fill the mask could not see leaves a box that holds the ring as well: a
-                // fill of its own colour is masked, and then the box is the lettering's own.
-                fillInsideRing = Colors.distance(interior, mask.backgroundArgb) < INK_FROM_PAPER * 1.5f,
-            )
-        }
-        val fillIndex = chosen
+        val deepest = clusters.maxOf { it.depth }
+        val fillIndex = clusters.indices
+            .filter { clusters[it].depth == deepest }
+            .maxByOrNull { clusters[it].count } ?: 0
         val fill = clusters[fillIndex]
         val beside = hugging(clusters, samples, page, paper, fill.argb)
         val ringIndex = clusters.indices
             .filter { it != fillIndex }
             .filter { clusters[it].count >= total * RING_MIN_SHARE && wraps(clusters[it], fill) }
             .filter { !Colors.isOnColorAxis(clusters[it].argb, paper, fill.argb, residualLimit = 46f, minBlend = -0.2f) }
-            // The anti-aliased edge between the fill and the ring around it is a blend of exactly
-            // those two inks, and it touches the letters more closely than the ring itself does —
-            // so it won the "hugs the fill" vote and the block was drawn ringed in its own fringe.
-            // A fringe is a mixture of the fill and a heavier ink, and a ring is not.
-            .filterNot { edgeIndex -> isFringe(clusters, edgeIndex, fillIndex) }
-            // A fringe of the ink's own edge is thin and close to the ink; a drawn ring is neither.
-            .filter { clusters[it].depth >= RING_MIN_DEPTH }
-            .filter { Colors.distance(clusters[it].argb, fill.argb) >= RING_MIN_INK_DISTANCE }
             .maxByOrNull { beside[it].toFloat() / clusters[it].count } ?: -1
         val ring = clusters.getOrNull(ringIndex)
         val secondIndex = if (ring == null) {
@@ -450,8 +393,8 @@ object LetteringStyler {
         // at three, so the deepest its ink goes is its width.
         val outlineWidth = (ring?.depth ?: 0).coerceIn(0, MAX_OUTLINE_PX).toFloat()
         return LetteringStyle(
-            ink = fill.core,
-            outline = ring?.core ?: 0,
+            ink = fill.argb,
+            outline = ring?.argb ?: 0,
             secondOutline = clusters.getOrNull(secondIndex)?.argb ?: 0,
             outlineShare = if (ring == null) 0f else ring.count.toFloat() / total,
             outlineWidthPx = outlineWidth,
@@ -473,155 +416,6 @@ object LetteringStyler {
             if (Colors.distance(sample.argb, fill) < SHADOW_SHADE_SPAN) near++
         }
         return if (checked == 0) 1f else near.toFloat() / checked
-    }
-
-
-    /**
-     * The fill a ring encloses, when the ink measured is the ring around it rather than lettering.
-     *
-     * Only the inks an eraser has to remove are measured, so a fill close to the bubble's own
-     * colour is never among them: cream lettering in a brown ring is one brown band. A ring is a
-     * thin band that closes around a large, flat area of another colour; the gaps between ordinary
-     * letters run out to the edge of the block, and the counters of a few glyphs are all the area
-     * a solid block shuts in. A lighter shade of the band's own ink — the soft edge of solid
-     * lettering — is not another colour, which is what keeps a red caption on light paper intact.
-     */
-    private fun enclosedFill(page: ArgbImage, mask: TextMask, band: InkCluster, total: Int): Int? {
-        val left = max(0, band.left)
-        val top = max(0, band.top)
-        val right = min(page.width, band.right)
-        val bottom = min(page.height, band.bottom)
-        val width = right - left
-        val height = bottom - top
-        val area = width.toLong() * height
-        if (width < 6 || height < 6 || area <= 0L) return null
-        // The band has to be a band: a solid block of lettering is mostly its own ink.
-        val ink = BooleanArray(width * height)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val px = left + x
-                val py = top + y
-                if (mask.at(px - mask.left, py - mask.top) &&
-                    Colors.distance(page.get(px, py), band.argb) < BAND_COLOUR_SPAN
-                ) {
-                    ink[y * width + x] = true
-                }
-            }
-        }
-        // Everything the band does not reach is either open to the box's edge or shut inside it.
-        val outside = BooleanArray(width * height)
-        val queue = ArrayDeque<Int>()
-        for (x in 0 until width) {
-            for (y in intArrayOf(0, height - 1)) {
-                val index = y * width + x
-                if (!ink[index] && !outside[index]) {
-                    outside[index] = true
-                    queue.addLast(index)
-                }
-            }
-        }
-        for (y in 0 until height) {
-            for (x in intArrayOf(0, width - 1)) {
-                val index = y * width + x
-                if (!ink[index] && !outside[index]) {
-                    outside[index] = true
-                    queue.addLast(index)
-                }
-            }
-        }
-        while (queue.isNotEmpty()) {
-            val index = queue.removeFirst()
-            val x = index % width
-            val y = index / width
-            for (step in 0 until 4) {
-                val nx = x + if (step == 0) -1 else if (step == 1) 1 else 0
-                val ny = y + if (step == 2) -1 else if (step == 3) 1 else 0
-                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
-                val next = ny * width + nx
-                if (ink[next] || outside[next]) continue
-                outside[next] = true
-                queue.addLast(next)
-            }
-        }
-        var enclosed = 0
-        val buckets = HashMap<Int, LongArray>()
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (ink[index] || outside[index]) continue
-                val argb = page.get(left + x, top + y)
-                val bucket = ((Colors.red(argb) shr 4) shl 8) or ((Colors.green(argb) shr 4) shl 4) or
-                    (Colors.blue(argb) shr 4)
-                val sum = buckets.getOrPut(bucket) { LongArray(4) }
-                sum[0] += Colors.red(argb)
-                sum[1] += Colors.green(argb)
-                sum[2] += Colors.blue(argb)
-                sum[3] += 1
-                enclosed++
-            }
-        }
-        if (enclosed < area * ENCLOSED_MIN_SHARE) return null
-        val dominant = buckets.values.maxByOrNull { it[3] } ?: return null
-        if (dominant[3] < enclosed * ENCLOSED_DOMINANT_SHARE) return null
-        val core = Colors.opaque(
-            (dominant[0] / dominant[3]).toInt(),
-            (dominant[1] / dominant[3]).toInt(),
-            (dominant[2] / dominant[3]).toInt(),
-        )
-        // The soft edge of solid lettering is a lighter shade of the letters themselves, and reads
-        // as a band around them. A core that close to its band is not a fill of another ink.
-        if (Colors.distance(core, band.argb) < CORE_MIN_BAND_DISTANCE) return null
-        return core
-    }
-
-    private fun TextMask.at(x: Int, y: Int): Boolean =
-        x >= 0 && y >= 0 && x < width && y < height && data[y * width + x].toInt() != 0
-
-    /**
-     * The ink the letters are filled with.
-     *
-     * A fill occupies the interior of a stroke, so most of its pixels sit deep inside the lettering;
-     * the ink drawn around it is a band along the outside and never does. Reading the deepest
-     * single pixel instead made a black ring the fill of white letters — where letters are set tight
-     * their rings run together into one band, and a corner of that band is as deep as the white core
-     * it surrounds — so the block was measured black with no outline at all, and drawn black on
-     * black. The two are compared by the depth their pixels reach on average, which is what an
-     * interior and a band differ in; an ink that touches the paper is only preferred when they tie.
-     */
-    private fun fillIndex(clusters: List<InkCluster>, total: Int): Int {
-        // A fringe of anti-aliasing is a handful of pixels of every shade around the strokes; it is
-        // no one's fill, and a deep corner of it must not outvote the ink it fringes.
-        val usable = clusters.indices.filter { clusters[it].count >= total * FAMILY_MIN_SHARE }
-        val pool = if (usable.isEmpty()) clusters.indices.toList() else usable
-        return pool.maxWithOrNull(
-            compareBy({ clusters[it].depthMean }, { -clusters[it].exposedShare }, { clusters[it].count }),
-        ) ?: 0
-    }
-
-    /**
-     * True when an ink is the anti-aliased edge of the fill rather than an ink of its own.
-     *
-     * A glyph's pixels are the fill's colour, the colour of whatever is drawn around it, and the
-     * blends the renderer left between the two. Those blends sit exactly on the line between the
-     * fill and the ink beside it and are as numerous as the letters are long, so a cluster of them
-     * can be mistaken for a thin ring. They are a mixture of the fill and a heavier ink, which no
-     * real ink is.
-     */
-    private fun isFringe(clusters: List<InkCluster>, index: Int, fillIndex: Int): Boolean {
-        val candidate = clusters[index]
-        val fill = clusters[fillIndex]
-        return clusters.indices.any { other ->
-            other != index && other != fillIndex &&
-                clusters[other].count > candidate.count &&
-                wraps(clusters[other], fill) &&
-                Colors.isOnColorAxis(
-                    candidate.argb,
-                    fill.argb,
-                    clusters[other].argb,
-                    residualLimit = 40f,
-                    minBlend = 0.2f,
-                )
-        }
     }
 
     /**
@@ -710,14 +504,6 @@ object LetteringStyler {
      */
     private class InkCluster(
         val argb: Int,
-        /**
-         * The colour of the ink's own pixels, without the soft edge the renderer left around them.
-         *
-         * A cluster gathers the core and the fringe because they lie within [DISTINCT_INK] of each
-         * other, and the mean of the two is lighter than either: a two-pixel stroke measured
-         * #646971 where the page drew it #51565F. The fill a reader sees is the core.
-         */
-        val core: Int,
         val count: Int,
         val centroidX: Float,
         val centroidY: Float,
@@ -727,13 +513,6 @@ object LetteringStyler {
         val bottom: Int,
         /** How far inside the strokes this ink reaches, which tells a fill from what wraps it. */
         val depth: Int,
-        /** Depth its pixels reach on average: the interior of a stroke reads higher than a band. */
-        val depthMean: Float,
-        /**
-         * Share of its pixels that sit against the paper: an ink drawn around the letters is
-         * exposed along its outside, while the fill it surrounds is not exposed at all.
-         */
-        val exposedShare: Float,
     )
 
     private data class Sample(val x: Int, val y: Int, val argb: Int, val edge: Boolean, val depth: Int)
@@ -812,7 +591,7 @@ object LetteringStyler {
      * and buckets within [DISTINCT_INK] of each other are the same ink, so compression noise
      * inside one ink does not read as several.
      */
-    private fun cluster(samples: List<Sample>, paper: Int): List<InkCluster> {
+    private fun cluster(samples: List<Sample>): List<InkCluster> {
         val merged = ArrayList<Pair<Int, MutableList<Sample>>>(8)
         val buckets = HashMap<Int, MutableList<Sample>>()
         for (sample in samples) {
@@ -833,8 +612,6 @@ object LetteringStyler {
             .map { (argb, group) ->
                 var sumX = 0L
                 var sumY = 0L
-                var sumDepth = 0L
-                var exposed = 0
                 var left = Int.MAX_VALUE
                 var top = Int.MAX_VALUE
                 var right = Int.MIN_VALUE
@@ -843,8 +620,6 @@ object LetteringStyler {
                 for (sample in group) {
                     sumX += sample.x
                     sumY += sample.y
-                    sumDepth += sample.depth
-                    if (sample.edge) exposed++
                     if (sample.x < left) left = sample.x
                     if (sample.y < top) top = sample.y
                     if (sample.x > right) right = sample.x
@@ -853,7 +628,6 @@ object LetteringStyler {
                 }
                 InkCluster(
                     argb = argb,
-                    core = coreOf(group, paper),
                     count = group.size,
                     centroidX = sumX.toFloat() / group.size,
                     centroidY = sumY.toFloat() / group.size,
@@ -862,25 +636,8 @@ object LetteringStyler {
                     right = right,
                     bottom = bottom,
                     depth = deepest,
-                    depthMean = sumDepth.toFloat() / group.size,
-                    exposedShare = exposed.toFloat() / group.size,
                 )
             }
-    }
-
-    /**
-     * The colour of a cluster's own ink: the mean of the fifth of its pixels furthest from the paper.
-     *
-     * A glyph is drawn in one ink and the renderer leaves blends of that ink and the paper around
-     * it; those blends sit inside [DISTINCT_INK] of the ink, so they join its cluster, and the mean
-     * of the lot reads lighter than the ink ever is. The pixels furthest from the paper are the ones
-     * the artist actually laid down.
-     */
-    private fun coreOf(group: List<Sample>, paper: Int): Int {
-        if (group.isEmpty()) return 0
-        val ordered = group.sortedByDescending { Colors.distance(it.argb, paper) }
-        val take = max(1, ordered.size / CORE_SAMPLE_DIVISOR)
-        return meanOf(ordered.subList(0, take))
     }
 
     private fun meanOf(group: List<Sample>): Int {

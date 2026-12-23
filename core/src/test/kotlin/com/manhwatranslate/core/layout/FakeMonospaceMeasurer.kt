@@ -4,7 +4,6 @@ package com.manhwatranslate.core.layout
 class FakeMonospaceMeasurer(
     private val widthFactor: Float = 0.55f,
     private val heightFactor: Float = 1.2f,
-    private val descentFactor: Float = TextMeasurer.DEFAULT_DESCENT_SHARE,
 ) : TextMeasurer {
 
     override fun measureWidth(text: String, sizePx: Float, font: FontSpec): Float =
@@ -13,8 +12,6 @@ class FakeMonospaceMeasurer(
     override fun lineHeight(sizePx: Float, font: FontSpec): Float = sizePx * heightFactor
 
     override fun capHeight(sizePx: Float, font: FontSpec): Float = sizePx * CAP_HEIGHT_FACTOR
-
-    override fun descent(sizePx: Float, font: FontSpec): Float = sizePx * descentFactor
 
     override fun breakIndex(text: String, sizePx: Float, font: FontSpec, maxWidth: Float): Int {
         if (maxWidth <= 0f) return 1

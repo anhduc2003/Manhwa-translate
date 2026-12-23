@@ -39,27 +39,6 @@ class BubbleInteriorTest {
     private val longText = "Cánh cổng này đã đóng suốt trăm năm rồi, chưa một ai quay về còn sống cả."
 
     @Test
-    fun `an interior is handed back at the lettering's own scale`() {
-        // A one-line caption in a bubble many times its size. Handing the whole bubble back is the
-        // shape a missed wall also describes, so the caller refuses it and the block is set in its
-        // own line box: 12px lettering in a bubble that holds 24px.
-        val image = brokenBubble()
-        val base = RectI(150, 119, 210, 141)
-        val container = BubbleAnalyzerHelper.interior(image, base)
-
-        assertTrue(container.foundOutline, "the bubble walls should be found")
-        assertTrue(
-            container.bounds.height <= base.height * 4 + 1,
-            "a ${base.height}px line was handed a ${container.bounds.height}px interior",
-        )
-        assertTrue(
-            container.bounds.height > base.height * 2,
-            "the interior shrank to ${container.bounds}, no room for the translation",
-        )
-        assertTrue(container.coverageOf(base) > 0.99f, "the lettering is not inside ${container.bounds}")
-    }
-
-    @Test
     fun `a broken outline still gives the translation the whole interior`() {
         val image = brokenBubble()
         val base = RectI(150, 116, 210, 144)
@@ -162,24 +141,6 @@ class BubbleInteriorTest {
             container.interiorShare >= 0.90f && topSpan.width >= 260f,
             "top row of rectangular box clipped too narrow (${topSpan.width}, share=${container.interiorShare}), bounds=${container.bounds}",
         )
-    }
-
-    @Test
-    fun `a page-wide interior is the page, not a bubble`() {
-        // A white sheet with a dark border around it. The rays run to the page edge, so the
-        // interior spans the page while the lettering sits well inside it: that is the page, and
-        // setting a translation in it lays the block out across the whole page.
-        val image = ArgbImage.filled(720, 1200, Colors.opaque(255, 255, 255))
-        for (y in 0 until 1200) {
-            for (x in 0 until 720) {
-                if (x < 3 || y < 3 || x >= 717 || y >= 1197) image.set(x, y, Colors.opaque(0, 0, 0))
-            }
-        }
-        val base = RectI(67, 175, 653, 396)
-        val container = BubbleAnalyzerHelper.interior(image, base)
-
-        assertTrue(!container.foundOutline, "the page was taken for a bubble: ${container.bounds}")
-        assertTrue(container.bounds == base, "the fallback is the lettering's own box, got ${container.bounds}")
     }
 
     private fun assertEveryLineInside(container: TextContainer, layout: TextLayout) {

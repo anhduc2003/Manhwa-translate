@@ -65,17 +65,6 @@ data class AccentColors(
     // --- Icon tiles ---
     val iconTileBg: Color,
     val iconTint: Color,
-    // --- Backdrop: the gradient every screen sits on ---
-    val backdropTop: Color,
-    val backdropBottom: Color,
-    // --- Card surfaces ---
-    val cardTopHighlight: Color,
-    // --- Chips ---
-    val chipBg: Color,
-    val chipSelected: Color,
-    val onChipSelected: Color,
-    // --- Navigation glow ---
-    val navGlow: Color,
 )
 
 private val LightAccents = AccentColors(
@@ -108,14 +97,6 @@ private val LightAccents = AccentColors(
     // Icons
     iconTileBg = Color(0xFFF3ECFA),
     iconTint = Color(0xFF4A2574),
-    // Backdrop
-    backdropTop = Color(0xFFFFFBF8),
-    backdropBottom = Color(0xFFF5ECF6),
-    cardTopHighlight = Color(0xFFFFFFFF),
-    chipBg = Color(0xFFF1E9F8),
-    chipSelected = Color(0xFF7C3AED),
-    onChipSelected = Color(0xFFFFFFFF),
-    navGlow = Color(0x55A855F7),
 )
 
 private val DarkAccents = AccentColors(
@@ -148,14 +129,6 @@ private val DarkAccents = AccentColors(
     // Icons
     iconTileBg = Color(0xFF1B1250),
     iconTint = Color(0xFFF0E6FF),
-    // Backdrop
-    backdropTop = Color(0xFF0B0626),
-    backdropBottom = Color(0xFF04020F),
-    cardTopHighlight = Color(0x1FFFFFFF),
-    chipBg = Color(0xFF1A1240),
-    chipSelected = Color(0xFF8B4DFF),
-    onChipSelected = Color(0xFFFFFFFF),
-    navGlow = Color(0x99C34AF0),
 )
 
 val LocalAccents = staticCompositionLocalOf { DarkAccents }

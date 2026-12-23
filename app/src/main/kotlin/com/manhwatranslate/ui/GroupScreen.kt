@@ -62,7 +62,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.manhwatranslate.ui.components.AppBackdrop
 import com.manhwatranslate.ui.theme.LocalAccents
 
 /**
@@ -122,187 +121,183 @@ fun GroupScreen(
         if (everHadPages && pages.isEmpty() && !busy) onBack()
     }
 
-    AppBackdrop {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onBackground,
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { if (selecting) { selecting = false; selected = emptySet() } else onBack() }) {
+                        Icon(
+                            imageVector = if (selecting) Icons.Outlined.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (selecting) "Thoát chọn" else "Quay lại",
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (selecting) "Đã chọn ${selected.size} ảnh" else title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (busy) "Đang dịch thêm ảnh…" else "${pages.size} ảnh",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!selecting) {
+                        IconButton(onClick = { renaming = true }) {
+                            Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = "Đổi tên nhóm")
+                        }
+                        IconButton(onClick = { addImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                            Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = "Thêm ảnh vào nhóm")
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (selecting) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.horizontalGradient(listOf(accents.glowStart, accents.glowEnd)),
-                    ),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(0.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { if (selecting) { selecting = false; selected = emptySet() } else onBack() }) {
+                        TextButton(onClick = {
+                            selected = if (selected.size == pages.size) emptySet() else pages.map { it.id }.toSet()
+                        }) {
+                            Text(if (selected.size == pages.size) "Bỏ chọn" else "Chọn tất cả")
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.detachPages(selected)
+                                selecting = false
+                                selected = emptySet()
+                            },
+                            enabled = selected.isNotEmpty(),
+                        ) { Text("Tách ra") }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { if (otherGroups.isNotEmpty()) moving = true }, enabled = selected.isNotEmpty()) {
+                            Icon(Icons.Outlined.DriveFileMove, contentDescription = "Chuyển sang nhóm khác")
+                        }
+                        IconButton(onClick = { confirmDelete = true }, enabled = selected.isNotEmpty()) {
                             Icon(
-                                imageVector = if (selecting) Icons.Outlined.Close else Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = if (selecting) "Thoát chọn" else "Quay lại",
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Xoá ảnh đã chọn",
+                                tint = MaterialTheme.colorScheme.error,
                             )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (selecting) "Đã chọn ${selected.size} ảnh" else title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (busy) "Đang dịch thêm ảnh…" else "${pages.size} ảnh",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (!selecting) {
-                            IconButton(onClick = { renaming = true }) {
-                                Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = "Đổi tên nhóm")
-                            }
-                            IconButton(onClick = { addImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-                                Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = "Thêm ảnh vào nhóm")
-                            }
                         }
                     }
                 }
-            },
-        ) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                if (selecting) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(0.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(onClick = {
-                                selected = if (selected.size == pages.size) emptySet() else pages.map { it.id }.toSet()
-                            }) {
-                                Text(if (selected.size == pages.size) "Bỏ chọn" else "Chọn tất cả")
-                            }
-                            TextButton(
-                                onClick = {
-                                    viewModel.detachPages(selected)
-                                    selecting = false
-                                    selected = emptySet()
-                                },
-                                enabled = selected.isNotEmpty(),
-                            ) { Text("Tách ra") }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { if (otherGroups.isNotEmpty()) moving = true }, enabled = selected.isNotEmpty()) {
-                                Icon(Icons.Outlined.DriveFileMove, contentDescription = "Chuyển sang nhóm khác")
-                            }
-                            IconButton(onClick = { confirmDelete = true }, enabled = selected.isNotEmpty()) {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Xoá ảnh đã chọn",
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                    }
-                } else if (pages.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(onClick = { selecting = true }) {
-                            Icon(Icons.Outlined.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Chọn nhiều")
-                        }
+            } else if (pages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { selecting = true }) {
+                        Icon(Icons.Outlined.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Chọn nhiều")
                     }
                 }
+            }
 
-                if (pages.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (busy) "Đang dịch ảnh mới…" else "Nhóm này chưa có ảnh",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        items(pages.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowPages ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                rowPages.forEach { page ->
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        PageCard(
-                                            page = page,
-                                            onOpen = {
-                                                if (selecting) {
-                                                    selected = if (page.id in selected) selected - page.id else selected + page.id
-                                                } else {
-                                                    onOpenPage(page.id)
-                                                }
-                                            },
-                                            onDelete = { viewModel.deletePages(listOf(page.id)) },
-                                            onLongPress = {
-                                                selecting = true
-                                                selected = selected + page.id
-                                            },
-                                        )
-                                        if (selecting) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(6.dp)
-                                                    .size(24.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (page.id in selected) MaterialTheme.colorScheme.primary
-                                                        else Color.Black.copy(alpha = 0.45f),
-                                                    ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                if (page.id in selected) {
-                                                    Icon(
-                                                        Icons.Outlined.Done,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                                        modifier = Modifier.size(15.dp),
-                                                    )
-                                                }
+            if (pages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (busy) "Đang dịch ảnh mới…" else "Nhóm này chưa có ảnh",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(pages.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowPages ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            rowPages.forEach { page ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    PageCard(
+                                        page = page,
+                                        onOpen = {
+                                            if (selecting) {
+                                                selected = if (page.id in selected) selected - page.id else selected + page.id
+                                            } else {
+                                                onOpenPage(page.id)
+                                            }
+                                        },
+                                        onDelete = { viewModel.deletePages(listOf(page.id)) },
+                                        onLongPress = {
+                                            selecting = true
+                                            selected = selected + page.id
+                                        },
+                                    )
+                                    if (selecting) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(6.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (page.id in selected) MaterialTheme.colorScheme.primary
+                                                    else Color.Black.copy(alpha = 0.45f),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (page.id in selected) {
+                                                Icon(
+                                                    Icons.Outlined.Done,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
                                             }
                                         }
                                     }
                                 }
-                                repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
                             }
+                            repeat(2 - rowPages.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
             }
         }
-
     }
 
     if (renaming) {

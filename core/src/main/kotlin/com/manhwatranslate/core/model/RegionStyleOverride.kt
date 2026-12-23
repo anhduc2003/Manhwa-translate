@@ -40,15 +40,6 @@ data class RegionStyleOverride(
     val platePaddingPx: Float? = null,
     val autoContrast: Boolean? = null,
     val autoWrap: Boolean = true,
-    /**
-     * The reader drew this block's frame by hand, so the frame is the space the text is set in.
-     *
-     * A translated block is laid out inside the bubble the page shows, which is what keeps a
-     * translation off the artwork beside it. Once the reader drags the frame, that bubble is no
-     * longer the answer: the frame is. Without this the text kept the bubble's width, so narrowing
-     * the frame did not re-wrap it and the block spilled over the frame the reader had just drawn.
-     */
-    val frameIsContainer: Boolean = false,
     val hidden: Boolean = false,
     val locked: Boolean = false,
     val zOrder: Int = 0,

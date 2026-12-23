@@ -16,17 +16,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -34,7 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,22 +134,19 @@ fun CustomManhwaHeroCard(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithCache {
-                        // One fade brush per size, built outside the draw pass: this box is redrawn
-                        // whenever the hero scrolls, and a new gradient per frame allocated on the
-                        // way to the GPU was pure garbage.
-                        val fade = Brush.horizontalGradient(
-                            0.0f to Color.Transparent,
-                            0.34f to Color.Transparent,
-                            0.62f to Color.Black.copy(alpha = 0.65f),
-                            1.0f to Color.Black,
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        // Mặt nạ fade mượt từ trong suốt (bên trái) sang hiện rõ (bên phải)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.0f to Color.Transparent,
+                                0.34f to Color.Transparent,
+                                0.62f to Color.Black.copy(alpha = 0.65f),
+                                1.0f to Color.Black,
+                            ),
+                            blendMode = BlendMode.DstIn,
                         )
-                        onDrawWithContent {
-                            drawContent()
-                            // Mặt nạ fade mượt từ trong suốt (bên trái) sang hiện rõ (bên phải)
-                            drawRect(brush = fade, blendMode = BlendMode.DstIn)
-                        }
                     },
             ) {
                 AsyncImage(
@@ -204,33 +198,6 @@ fun CustomManhwaHeroCard(
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp, vertical = 22.dp),
         ) {
-            // A small glass badge above the headline: a first-time user learns the app needs no
-            // account before reading anything else.
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = Color(0xFFFFE8FB),
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "Miễn phí · Không cần tài khoản",
-                        color = Color(0xFFFFF0FC),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
             Text(
                 text = buildAnnotatedString {
                     val highlightStart = title.indexOf(style.titleHighlight)

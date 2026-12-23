@@ -40,28 +40,21 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.FormatSize
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,19 +90,15 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -125,31 +114,26 @@ import com.manhwatranslate.core.layout.FaceCoverage
 import com.manhwatranslate.core.layout.FontLibrary
 import com.manhwatranslate.core.layout.LetteringCoverage
 import com.manhwatranslate.core.layout.ManhwaFonts
-import com.manhwatranslate.core.model.ComicModePreference
+import com.manhwatranslate.core.model.ComicMode
 import com.manhwatranslate.core.model.ComicTranslationStyle
 import com.manhwatranslate.core.model.OcrProviderType
 import com.manhwatranslate.core.model.SourceLanguage
 import com.manhwatranslate.core.model.SourceScript
-import com.manhwatranslate.core.model.ThemeMode
 import com.manhwatranslate.core.model.TranslationLanguage
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.core.model.TranslationSpeedPreset
 import com.manhwatranslate.core.scan.SfxSensitivity
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.translate.DownloadProgress
-import com.manhwatranslate.ui.components.AppBackdrop
-import com.manhwatranslate.ui.components.IconTile
 import com.manhwatranslate.ui.components.ManhwaModalBottomSheet
 import com.manhwatranslate.ui.components.ResponsiveContentFrame
 import com.manhwatranslate.ui.theme.LocalAccents
-import com.manhwatranslate.update.UpdatePhase
-import com.manhwatranslate.update.UpdateState
 import com.manhwatranslate.ui.theme.Motion
 import java.util.Locale
 import com.manhwatranslate.translate.ModelCatalog
 
 // --- Bảng màu tinh chỉnh cho màn hình Cài đặt tối giản ---
-internal data class SettingsPalette(
+private data class SettingsPalette(
     val background: Color,
     val cardBg: Color,
     val cardBorder: Color,
@@ -176,7 +160,7 @@ internal data class SettingsPalette(
 )
 
 @Composable
-internal fun rememberSettingsPalette(): SettingsPalette {
+private fun rememberSettingsPalette(): SettingsPalette {
     val scheme = MaterialTheme.colorScheme
     val accents = LocalAccents.current
     val dark = scheme.background.luminance() < 0.5f
@@ -219,7 +203,6 @@ private enum class SettingsSheet {
     TYPOGRAPHY,
     FONT_LIBRARY,
     TRANSLATION_TUNING,
-    APPEARANCE,
     ADVANCED,
     ABOUT,
 }
@@ -229,9 +212,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onPickFont: () -> Unit,
-    updateState: UpdateState = UpdateState(),
-    onCheckUpdate: () -> Unit = {},
-    onOpenUpdate: () -> Unit = {},
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -254,19 +235,19 @@ fun SettingsScreen(
             viewModel.saveApiKey(provider, key)
             viewModel.testApiKey()
         },
+        onTestOcr = { viewModel.testOcrServer() },
         onTestFree = { viewModel.testFreeSources() },
         onPickFont = onPickFont,
-        installedOcrPacks = state.installedOcrPacks,
-        downloadingOcrPackId = state.downloadingOcrPackId,
-        ocrDownloadStage = state.ocrDownloadStage,
-        ocrDownloadProgress = state.ocrDownloadProgress,
+        installedOnnxPacks = state.installedOnnxPacks,
+        downloadingOnnxPackId = state.downloadingOnnxPackId,
+        onnxDownloadStage = state.onnxDownloadStage,
+        onnxDownloadProgress = state.onnxDownloadProgress,
         hardwareStatus = state.hardwareStatus,
-        onDownloadOcrPack = { packId -> viewModel.downloadOcrPack(packId) },
+        onDownloadOnnxPack = { packId -> viewModel.downloadOnnxOcrPack(packId) },
+        onPickOnnxFile = onPickOnnxFile,
+        onClearCustomOnnx = { viewModel.clearCustomOnnxOcr() },
         onClearFont = { viewModel.clearFont() },
         onBack = onBack,
-        updateState = updateState,
-        onCheckUpdate = onCheckUpdate,
-        onOpenUpdate = onOpenUpdate,
     )
 }
 
@@ -280,24 +261,45 @@ internal fun SettingsContent(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onSaveKey: (TranslationProviderType, String) -> Unit,
     onTestKey: (TranslationProviderType, String) -> Unit,
+    onTestOcr: () -> Unit,
     onTestFree: () -> Unit,
     onPickFont: () -> Unit,
-    installedOcrPacks: Set<String>,
-    downloadingOcrPackId: String?,
-    ocrDownloadStage: String,
-    ocrDownloadProgress: DownloadProgress,
+    installedOnnxPacks: Set<String>,
+    downloadingOnnxPackId: String?,
+    onnxDownloadStage: String,
+    onnxDownloadProgress: DownloadProgress,
     hardwareStatus: String,
-    onDownloadOcrPack: (String) -> Unit,
+    onDownloadOnnxPack: (String) -> Unit,
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
+    onClearCustomOnnx: () -> Unit,
     onClearFont: () -> Unit,
     onBack: () -> Unit,
-    updateState: UpdateState = UpdateState(),
-    onCheckUpdate: () -> Unit = {},
-    onOpenUpdate: () -> Unit = {},
 ) {
     val palette = rememberSettingsPalette()
     var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
 
-    AppBackdrop {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+    ) {
+        // Ánh sáng tím dịu rất nhẹ phía đỉnh màn hình
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            palette.accentPurple.copy(alpha = 0.14f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(420f, 0f),
+                        radius = 650f,
+                    ),
+                ),
+        )
+
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = Color.Transparent,
@@ -319,7 +321,16 @@ internal fun SettingsContent(
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                // 0. Cặp ngôn ngữ Bento đối xứng
+                // 0. Chế độ truyện: đổi cách đọc và cách xử lý trang
+                item {
+                    ComicModeCard(
+                        palette = palette,
+                        selected = settings.comicMode,
+                        onSelect = { mode -> onUpdate { it.switchComicMode(mode) } },
+                    )
+                }
+
+                // 1. Cặp ngôn ngữ Bento đối xứng
                 item {
                     BentoLanguageSelector(
                         palette = palette,
@@ -334,7 +345,7 @@ internal fun SettingsContent(
                     )
                 }
 
-                // 1. Thẻ trọng tâm duy nhất: Cấu hình động cho Bộ dịch đang dùng
+                // 2. Thẻ trọng tâm duy nhất: Cấu hình động cho Bộ dịch đang dùng
                 item {
                     ActiveProviderHeroCard(
                         palette = palette,
@@ -356,7 +367,7 @@ internal fun SettingsContent(
                     )
                 }
 
-                // 2. Động cơ & nhận diện
+                // 3. Động cơ & nhận diện
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsSectionLabel("Động cơ & nhận diện", palette)
@@ -396,34 +407,11 @@ internal fun SettingsContent(
                     }
                 }
 
-                // 3. Chế độ truyện: cách đọc và dựng lại trang, đặt cạnh nhóm trình bày
-                item {
-                    ComicModeCard(
-                        palette = palette,
-                        selected = settings.comicModePreference,
-                        colorizeManga = settings.colorizeManga,
-                        onColorizeManga = { value -> onUpdate { it.copy(colorizeManga = value) } },
-                        translateSfx = settings.translateSfx,
-                        onTranslateSfx = { value -> onUpdate { it.copy(translateSfx = value) } },
-                        onSelect = { preference -> onUpdate { it.withComicModePreference(preference) } },
-                    )
-                }
-
                 // 4. Trình bày & nâng cao
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsSectionLabel("Trình bày & nâng cao", palette)
                         MinimalSettingsCard(palette) {
-                            MinimalSettingRow(
-                                palette = palette,
-                                icon = Icons.Outlined.Contrast,
-                                title = "Giao diện",
-                                subtitle = "Sáng, tối hay theo điện thoại",
-                                value = settings.themeMode.label,
-                                boxedIcon = false,
-                                onClick = { activeSheet = SettingsSheet.APPEARANCE },
-                            )
-                            CardHairlineDivider(palette)
                             MinimalSettingRow(
                                 palette = palette,
                                 icon = Icons.Outlined.TextFields,
@@ -531,13 +519,16 @@ internal fun SettingsContent(
                 SettingsSheet.OCR -> OcrPickerSheet(
                     palette = palette,
                     settings = settings,
-                    installedOcrPacks = installedOcrPacks,
-                    downloadingOcrPackId = downloadingOcrPackId,
-                    ocrDownloadStage = ocrDownloadStage,
-                    ocrDownloadProgress = ocrDownloadProgress,
+                    installedOnnxPacks = installedOnnxPacks,
+                    downloadingOnnxPackId = downloadingOnnxPackId,
+                    onnxDownloadStage = onnxDownloadStage,
+                    onnxDownloadProgress = onnxDownloadProgress,
                     hardwareStatus = hardwareStatus,
                     onUpdate = onUpdate,
-                    onDownloadOcrPack = onDownloadOcrPack,
+                    onDownloadOnnxPack = onDownloadOnnxPack,
+                    onPickOnnxFile = onPickOnnxFile,
+                    onClearCustomOnnx = onClearCustomOnnx,
+                    onTestOcr = onTestOcr,
                     onClose = { activeSheet = null },
                 )
 
@@ -570,6 +561,7 @@ internal fun SettingsContent(
                 )
 
                 SettingsSheet.TYPOGRAPHY -> TypographySheet(
+                    palette = palette,
                     settings = settings,
                     onUpdate = onUpdate,
                     onPickFont = onPickFont,
@@ -595,18 +587,6 @@ internal fun SettingsContent(
                     onClose = { activeSheet = null },
                 )
 
-                SettingsSheet.APPEARANCE -> SelectionListSheet(
-                    palette = palette,
-                    title = "Giao diện",
-                    options = ThemeMode.entries.map { mode -> mode to "${mode.label} — ${mode.description}" },
-                    selected = settings.themeMode,
-                    onSelect = { mode ->
-                        onUpdate { it.copy(themeMode = mode) }
-                        activeSheet = null
-                    },
-                    onClose = { activeSheet = null },
-                )
-
                 SettingsSheet.ADVANCED -> AdvancedTuningSheet(
                     palette = palette,
                     settings = settings,
@@ -616,9 +596,6 @@ internal fun SettingsContent(
 
                 SettingsSheet.ABOUT -> AboutSheet(
                     palette = palette,
-                    updateState = updateState,
-                    onCheckUpdate = onCheckUpdate,
-                    onOpenUpdate = onOpenUpdate,
                     onClose = { activeSheet = null },
                 )
             }
@@ -660,254 +637,70 @@ private fun SettingsTopBar(
             )
         }
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = "Cài đặt",
-                color = palette.textPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Bộ dịch, giao diện và hiệu năng",
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = "Cài đặt",
+            color = palette.textPrimary,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
 @Composable
 private fun ComicModeCard(
     palette: SettingsPalette,
-    selected: ComicModePreference,
-    colorizeManga: Boolean,
-    onColorizeManga: (Boolean) -> Unit,
-    translateSfx: Boolean,
-    onTranslateSfx: (Boolean) -> Unit,
-    onSelect: (ComicModePreference) -> Unit,
+    selected: ComicMode,
+    onSelect: (ComicMode) -> Unit,
 ) {
-    val hintColor = if (selected == ComicModePreference.MANGA) palette.accentPink else palette.accentPurple
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSectionLabel("Chế độ truyện", palette)
         MinimalSettingsCard(palette) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ComicModePreference.entries.forEach { preference ->
-                        ComicModeTile(
-                            palette = palette,
-                            preference = preference,
-                            selected = selected == preference,
-                            onClick = { onSelect(preference) },
-                            modifier = Modifier.weight(1f),
-                        )
+                Text(
+                    text = "Chọn cách ứng dụng đọc và dựng lại trang",
+                    color = palette.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    ComicMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = selected == mode,
+                            onClick = { onSelect(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, ComicMode.entries.size),
+                        ) {
+                            Text(mode.shortLabel, maxLines = 1)
+                        }
                     }
                 }
                 Text(
                     text = selected.description,
                     color = palette.textSecondary,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = hintColor,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(14.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
+                if (selected.isManga) {
                     Text(
-                        text = when (selected) {
-                            ComicModePreference.AUTO ->
-                                "Đọc màu và bố cục trang để chọn · có thể đổi cho từng chương"
-                            ComicModePreference.MANGA ->
-                                "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái · giữ đen trắng"
-                            ComicModePreference.MANHWA ->
-                                "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống · giữ màu gốc"
-                        },
-                        color = hintColor,
+                        text = "Nguồn mặc định: Tiếng Nhật · Cột dọc đọc phải sang trái",
+                        color = palette.accentPink,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        lineHeight = 16.sp,
+                    )
+                } else {
+                    Text(
+                        text = "Nguồn mặc định: Tự động · Khung ngang đọc trên xuống",
+                        color = palette.accentPurple,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(palette.divider),
-                )
-                ComicModeToggleRow(
-                    palette = palette,
-                    icon = Icons.Outlined.Palette,
-                    title = "Tô màu trang manga",
-                    subtitle = "Tắt mặc định để giữ nét mực đen trắng của bản gốc.",
-                    checked = colorizeManga,
-                    onCheckedChange = onColorizeManga,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(palette.divider),
-                )
-                ComicModeToggleRow(
-                    palette = palette,
-                    icon = Icons.Outlined.GraphicEq,
-                    title = "Dịch hiệu ứng âm thanh (SFX)",
-                    subtitle = "Tắt để giữ chữ tượng thanh nằm trong tranh.",
-                    checked = translateSfx,
-                    onCheckedChange = onTranslateSfx,
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun ComicModeTile(
-    palette: SettingsPalette,
-    preference: ComicModePreference,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                if (selected) {
-                    Brush.linearGradient(
-                        listOf(
-                            palette.accentPurple.copy(alpha = 0.30f),
-                            palette.accentPink.copy(alpha = 0.22f),
-                        ),
-                    )
-                } else {
-                    SolidColor(palette.iconTileBg.copy(alpha = 0.55f))
-                },
-            )
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                brush = if (selected) {
-                    Brush.linearGradient(listOf(palette.accentPurple, palette.accentPink))
-                } else {
-                    SolidColor(palette.cardBorder)
-                },
-                shape = shape,
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(
-                    if (selected) {
-                        Brush.linearGradient(listOf(palette.accentPurple, palette.accentPink))
-                    } else {
-                        SolidColor(palette.cardBg)
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = when (preference) {
-                    ComicModePreference.AUTO -> Icons.Outlined.AutoAwesome
-                    ComicModePreference.MANHWA -> Icons.Outlined.ViewAgenda
-                    ComicModePreference.MANGA -> Icons.Outlined.MenuBook
-                },
-                contentDescription = null,
-                tint = if (selected) Color.White else palette.textSecondary,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-        Spacer(Modifier.height(7.dp))
-        Text(
-            text = preference.shortLabel,
-            color = if (selected) palette.textPrimary else palette.textSecondary,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun ComicModeToggleRow(
-    palette: SettingsPalette,
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.iconTileBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = palette.iconTint,
-                modifier = Modifier.size(17.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                color = palette.textSecondary,
-                fontSize = 11.5.sp,
-                lineHeight = 15.sp,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFFFDF2F8),
-                checkedTrackColor = palette.accentPurple,
-                uncheckedThumbColor = palette.textSecondary,
-                uncheckedTrackColor = palette.iconTileBg,
-                uncheckedBorderColor = palette.cardBorder,
-            ),
-        )
     }
 }
 
@@ -996,27 +789,12 @@ private fun BentoLangTile(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            palette.accentPurple.copy(alpha = 0.24f),
-                            palette.accentPink.copy(alpha = 0.18f),
-                        ),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = palette.accentPurple,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.textSecondary,
+            modifier = Modifier.size(20.dp),
+        )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -1056,16 +834,9 @@ private fun ActiveProviderHeroCard(
     onChangeProvider: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
-    val accents = LocalAccents.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 14.dp,
-                shape = shape,
-                ambientColor = palette.accentPurple.copy(alpha = 0.45f),
-                spotColor = palette.accentPink.copy(alpha = 0.35f),
-            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -1074,15 +845,6 @@ private fun ActiveProviderHeroCard(
                     end = Offset(Float.POSITIVE_INFINITY, 360f),
                 ),
             )
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
-                        startY = 0f,
-                        endY = 64.dp.toPx(),
-                    ),
-                )
-            }
             .border(1.dp, palette.heroBorder, shape),
     ) {
         Column(
@@ -1218,15 +980,8 @@ private fun HeroCardHeader(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.26f),
-                            Color.White.copy(alpha = 0.10f),
-                        ),
-                    ),
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp)),
+                .background(Color.White.copy(alpha = 0.12f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1327,26 +1082,13 @@ private fun HeroGlassButton(
 
 @Composable
 private fun SettingsSectionLabel(text: String, palette: SettingsPalette) {
-    Row(
+    Text(
+        text = text,
+        color = palette.textSecondary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(end = 8.dp)
-                .size(width = 4.dp, height = 15.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(listOf(palette.accentPurple, palette.accentPink)),
-                ),
-        )
-        Text(
-            text = text,
-            color = palette.textSecondary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    )
 }
 
 @Composable
@@ -1355,16 +1097,9 @@ private fun MinimalSettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
-    val accents = LocalAccents.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = shape,
-                ambientColor = palette.accentPurple.copy(alpha = 0.22f),
-                spotColor = palette.accentPink.copy(alpha = 0.16f),
-            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -1375,15 +1110,6 @@ private fun MinimalSettingsCard(
                     ),
                 ),
             )
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(accents.cardTopHighlight, Color.Transparent),
-                        startY = 0f,
-                        endY = 26.dp.toPx(),
-                    ),
-                )
-            }
             .border(
                 1.dp,
                 Brush.linearGradient(
@@ -1769,13 +1495,16 @@ private fun ProviderGroup(
 private fun OcrPickerSheet(
     palette: SettingsPalette,
     settings: AppSettings,
-    installedOcrPacks: Set<String>,
-    downloadingOcrPackId: String?,
-    ocrDownloadStage: String,
-    ocrDownloadProgress: DownloadProgress,
+    installedOnnxPacks: Set<String>,
+    downloadingOnnxPackId: String?,
+    onnxDownloadStage: String,
+    onnxDownloadProgress: DownloadProgress,
     hardwareStatus: String,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-    onDownloadOcrPack: (String) -> Unit,
+    onDownloadOnnxPack: (String) -> Unit,
+    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
+    onClearCustomOnnx: () -> Unit,
+    onTestOcr: () -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -1845,13 +1574,13 @@ private fun OcrPickerSheet(
             }
         }
 
-        if (settings.ocrProvider == OcrProviderType.EASY_OCR) {
+        if (settings.ocrProvider == OcrProviderType.PADDLE_ONNX) {
             Spacer(Modifier.height(2.dp))
-            SettingsSectionLabel("Gói mô hình EasyOCR Gen2 (ngoại tuyến)", palette)
-            com.manhwatranslate.vision.EasyOcrModelStore.PRESETS.forEach { pack ->
+            SettingsSectionLabel("Gói mô hình PaddleOCR ONNX (ngoại tuyến)", palette)
+            com.manhwatranslate.vision.OnnxOcrModelStore.PRESETS.forEach { pack ->
                 val isSelectedPack = settings.onnxOcrPackId == pack.id
-                val isInstalled = pack.id in installedOcrPacks
-                val isDownloadingThis = downloadingOcrPackId == pack.id
+                val isInstalled = pack.id in installedOnnxPacks
+                val isDownloadingThis = downloadingOnnxPackId == pack.id
                 val shape = RoundedCornerShape(16.dp)
                 Column(
                     modifier = Modifier
@@ -1889,13 +1618,13 @@ private fun OcrPickerSheet(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (pack.isBuiltIn || isInstalled) {
+                                if (pack.isBuiltIn) {
                                     onUpdate { it.copy(onnxOcrPackId = pack.id) }
                                 } else {
-                                    onDownloadOcrPack(pack.id)
+                                    onDownloadOnnxPack(pack.id)
                                 }
                             },
-                            enabled = downloadingOcrPackId == null,
+                            enabled = downloadingOnnxPackId == null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = CircleShape,
                         ) {
@@ -1903,7 +1632,7 @@ private fun OcrPickerSheet(
                                 text = when {
                                     pack.isBuiltIn -> if (isSelectedPack) "Đang dùng" else "Có sẵn"
                                     isDownloadingThis -> "Đang tải"
-                                    isInstalled -> if (isSelectedPack) "Đang dùng" else "Đã cài"
+                                    isInstalled -> "Đã cài"
                                     else -> "Tải (~${pack.approxSizeMb} MB)"
                                 },
                                 fontSize = 12.sp,
@@ -1912,16 +1641,103 @@ private fun OcrPickerSheet(
                     }
                     if (isDownloadingThis) {
                         Text(
-                            text = ocrDownloadStage,
+                            text = onnxDownloadStage,
                             color = palette.accentPurple,
                             fontSize = 11.5.sp,
                         )
                         LinearProgressIndicator(
-                            progress = { ocrDownloadProgress.fraction.coerceIn(0f, 1f) },
+                            progress = { onnxDownloadProgress.fraction.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
+            }
+
+            MinimalSettingsCard(palette) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Nạp file ONNX/Dict tuỳ chỉnh từ máy",
+                        color = palette.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DET) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrDetPath.isNotBlank()) "det ✓" else "det.onnx",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.REC) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrRecPath.isNotBlank()) "rec ✓" else "rec.onnx",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DICT) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (settings.onnxOcrDictPath.isNotBlank()) "dict ✓" else "dict.txt",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (settings.onnxOcrDetPath.isNotBlank() ||
+                        settings.onnxOcrRecPath.isNotBlank() ||
+                        settings.onnxOcrDictPath.isNotBlank()
+                    ) {
+                        TextButton(onClick = onClearCustomOnnx) {
+                            Text("Xoá file tuỳ chỉnh, dùng lại gói cài sẵn", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (settings.ocrProvider == OcrProviderType.PADDLE_OCR) {
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = settings.paddleOcrUrl,
+                onValueChange = { value -> onUpdate { it.copy(paddleOcrUrl = value) } },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Địa chỉ server PaddleOCR") },
+                placeholder = { Text("http://192.168.1.10:8866") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+            )
+            OutlinedTextField(
+                value = settings.paddleOcrToken,
+                onValueChange = { value -> onUpdate { it.copy(paddleOcrToken = value) } },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Token (nếu cần)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+            )
+            Button(
+                onClick = onTestOcr,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = CircleShape,
+            ) {
+                Text("Kiểm tra server", fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -1949,12 +1765,14 @@ private fun OcrPickerSheet(
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
             )
-            Text(
-                text = hardwareStatus,
-                color = palette.textSecondary.copy(alpha = 0.8f),
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-            )
+            if (hardwareStatus.isNotBlank()) {
+                Text(
+                    text = "Trạng thái thực thi: $hardwareStatus",
+                    color = palette.accentPurple,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+            }
         }
     }
 }
@@ -2316,7 +2134,8 @@ private fun LibreServerSheet(
 }
 
 @Composable
-internal fun TypographySheet(
+private fun TypographySheet(
+    palette: SettingsPalette,
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onPickFont: () -> Unit,
@@ -2324,7 +2143,6 @@ internal fun TypographySheet(
     onOpenLibrary: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val palette = rememberSettingsPalette()
     val fontModes = listOf(
         FontMode.AUTO to "Theo tranh",
         FontMode.SANS to "Thoại",
@@ -2362,9 +2180,8 @@ internal fun TypographySheet(
         )
         FontSampleCard(palette = palette, mode = settings.fontMode, bundledFont = settings.bundledFont)
         Text(
-            text = "Bộ font truyện tranh có sẵn trong app: ở chế độ “Theo tranh”, mỗi bong bóng tự " +
-                "lấy nét mảnh hay đậm và độ nghiêng theo chữ gốc. Chọn một kiểu bên trên nếu muốn " +
-                "cả trang dùng chung một mặt chữ.",
+            text = "Bộ font truyện tranh có sẵn trong app: mỗi bong bóng tự lấy kiểu chữ khớp với " +
+                "chữ gốc — nét mảnh hay đậm, nghiêng, hay kiểu hét trên tiêu đề.",
             color = palette.textSecondary,
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
@@ -2528,27 +2345,6 @@ private fun com.manhwatranslate.core.layout.FontFace.weightLabel(): String = whe
     else -> "thường"
 }
 
-/** The line every sample card draws, in the sentence case a translation comes back in. */
-private const val SAMPLE_TEXT = "Đừng động vào cô ấy! Ế ộ ữ ợ"
-
-/**
- * The face the pipeline would draw [SAMPLE_TEXT] in, and the style it would fake on top of it.
- *
- * The bundled dialogue faces draw lowercase as small capitals, so the pipeline swaps a
- * sentence-cased line into the pack's lowercase face — which is the face a reader sees on almost
- * every translated page. Previewing the small-capital file instead showed a face the page never
- * used, and the reader read that as the translation running a different font from the one the
- * settings named.
- */
-private data class SampleFace(val path: String?, val weight: FontWeight, val italic: Boolean)
-
-private fun drawnFace(asset: String?, weight: FontWeight, italic: Boolean): SampleFace {
-    val drawn = ManhwaFonts.sentenceCaseFace(asset, SAMPLE_TEXT)
-    // The lowercase dialogue face ships in one weight and no italic, so the renderer fakes both;
-    // a face that already carries the style is drawn as it is.
-    return if (drawn == asset) SampleFace(drawn, FontWeight.Normal, false) else SampleFace(drawn, weight, italic)
-}
-
 @Composable
 private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont: String = "") {
     val assets = LocalContext.current.assets
@@ -2563,7 +2359,9 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
     val samplePath = FontLibrary.face(bundledFont.takeIf { mode == FontMode.CUSTOM }.orEmpty())
         ?.assetPath
         ?: ManhwaFonts.sampleAsset(family)
-    val sample = drawnFace(samplePath, FontWeight.Normal, italic = false)
+    val sampleFamily = samplePath
+        ?.let { path -> runCatching { FontFamily(Font(path, assets)) }.getOrNull() }
+        ?: FontFamily.Default
 
     MinimalSettingsCard(palette) {
         Column(
@@ -2577,66 +2375,21 @@ private fun FontSampleCard(palette: SettingsPalette, mode: FontMode, bundledFont
                 color = palette.textSecondary,
                 fontSize = 11.5.sp,
             )
+            Text(
+                text = "Đừng động vào cô ấy! Ế ộ ữ ợ",
+                color = palette.textPrimary,
+                fontFamily = sampleFamily,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+            )
             if (mode == FontMode.AUTO) {
-                // Auto picks per bubble, so the card shows what it picks between instead of one
-                // face. Naming a single family here read as "Theo tranh is running Thoại", which is
-                // not what the mode does: the same page is set in a plain, a leaning and a heavy
-                // line, each following the lettering it replaces.
-                AutoSampleRow(palette, assets, "Thường", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = false), FontWeight.Normal, italic = false))
-                AutoSampleRow(palette, assets, "Nghiêng", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = false, italic = true), FontWeight.Normal, italic = true))
-                AutoSampleRow(palette, assets, "Đậm", drawnFace(ManhwaFonts.assetFor(FontFamilyKind.SANS, heavy = true, italic = false), FontWeight.Bold, italic = false))
                 Text(
-                    text = "Đang chạy: tự chọn theo từng bong bóng",
+                    text = "Đang chạy: ${ManhwaFonts.label(FontFamilyKind.SANS)}",
                     color = palette.textSecondary,
                     fontSize = 11.5.sp,
                 )
-            } else {
-                Text(
-                    text = SAMPLE_TEXT,
-                    color = palette.textPrimary,
-                    fontFamily = sampleFamily(assets, sample.path),
-                    fontWeight = sample.weight,
-                    fontStyle = if (sample.italic) FontStyle.Italic else FontStyle.Normal,
-                    fontSize = 20.sp,
-                    lineHeight = 26.sp,
-                )
             }
         }
-    }
-}
-
-/** The bundled face at [path], or the platform default when the asset is missing. */
-private fun sampleFamily(assets: android.content.res.AssetManager, path: String?): FontFamily =
-    path?.let { runCatching { FontFamily(Font(it, assets)) }.getOrNull() } ?: FontFamily.Default
-
-@Composable
-private fun AutoSampleRow(
-    palette: SettingsPalette,
-    assets: android.content.res.AssetManager,
-    label: String,
-    face: SampleFace,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = label,
-            color = palette.textSecondary,
-            fontSize = 11.5.sp,
-            modifier = Modifier.width(52.dp),
-        )
-        Text(
-            text = SAMPLE_TEXT,
-            color = palette.textPrimary,
-            fontFamily = sampleFamily(assets, face.path),
-            fontWeight = face.weight,
-            fontStyle = if (face.italic) FontStyle.Italic else FontStyle.Normal,
-            fontSize = 16.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -3073,127 +2826,8 @@ private fun SheetToggleRow(
 }
 
 @Composable
-internal fun UpdateAboutCard(
-    palette: SettingsPalette,
-    state: UpdateState,
-    onCheckUpdate: () -> Unit,
-    onOpenUpdate: () -> Unit,
-) {
-    val info = state.info
-    val status = when (state.phase) {
-        UpdatePhase.CHECKING -> "Đang kiểm tra bản phát hành mới trên GitHub…"
-        UpdatePhase.UP_TO_DATE -> "Bạn đang dùng bản mới nhất"
-        UpdatePhase.AVAILABLE -> "Đã có bản ${info?.versionName.orEmpty()} — chạm để cập nhật"
-        UpdatePhase.DOWNLOADING -> "Đang tải bản ${info?.versionName.orEmpty()} · ${(state.progress * 100).toInt()}%"
-        UpdatePhase.READY -> "Bản ${info?.versionName.orEmpty()} đã tải xong — chạm để cài đặt"
-        UpdatePhase.NEEDS_PERMISSION -> "Cần quyền cài đặt để hoàn tất cập nhật"
-        UpdatePhase.FAILED -> state.error ?: "Không kiểm tra được bản cập nhật"
-        UpdatePhase.IDLE -> "Kiểm tra bản phát hành mới trên GitHub"
-    }
-    val hasUpdate = state.hasUpdate
-    MinimalSettingsCard(palette) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTile(
-                    icon = Icons.Rounded.SystemUpdate,
-                    size = 40.dp,
-                    gradient = true,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "Cập nhật ứng dụng",
-                        color = palette.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = status,
-                        color = if (state.phase == UpdatePhase.FAILED) palette.accentPink else palette.textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
-            when {
-                hasUpdate -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(listOf(palette.accentPurple, palette.accentPink)),
-                            )
-                            .clickable(onClick = onOpenUpdate)
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (state.phase == UpdatePhase.READY) {
-                                "Cài đặt bản ${info?.versionName.orEmpty()}"
-                            } else {
-                                "Cập nhật lên ${info?.versionName.orEmpty()}"
-                            },
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                state.phase == UpdatePhase.CHECKING -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accentPurple,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Đang kiểm tra…",
-                            color = palette.textSecondary,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .border(1.dp, palette.cardBorder, CircleShape)
-                            .clickable(onClick = onCheckUpdate)
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Kiểm tra cập nhật",
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AboutSheet(
     palette: SettingsPalette,
-    updateState: UpdateState,
-    onCheckUpdate: () -> Unit,
-    onOpenUpdate: () -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -3205,12 +2839,6 @@ private fun AboutSheet(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SheetHeader(palette, "Về ứng dụng", onClose)
-        UpdateAboutCard(
-            palette = palette,
-            state = updateState,
-            onCheckUpdate = onCheckUpdate,
-            onOpenUpdate = onOpenUpdate,
-        )
         MinimalSettingsCard(palette) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -3225,24 +2853,6 @@ private fun AboutSheet(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                // The installer matches the certificate byte for byte, so this is what a reader
-                // needs when a new APK refuses to install over the app already on the phone.
-                val context = LocalContext.current
-                val certificate = remember { com.manhwatranslate.data.AppSignature.certificateSha256(context) }
-                if (certificate != null) {
-                    Text(
-                        text = "Chứng chỉ: $certificate",
-                        color = palette.textSecondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                    )
-                    Text(
-                        text = "Bản cập nhật chỉ cài đè được khi cùng dấu vân tay này. Dấu vân tay của bản phát hành in trong phần ghi chú của release trên GitHub.",
-                        color = palette.textSecondary.copy(alpha = 0.8f),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                    )
-                }
                 Text(
                     text = "Ứng dụng dịch & biên tập truyện tranh chuyên sâu tối ưu hiệu năng đa luồng và tăng tốc phần cứng trên thiết bị Android.",
                     color = palette.textSecondary,
@@ -3250,7 +2860,7 @@ private fun AboutSheet(
                     lineHeight = 19.sp,
                 )
                 Text(
-                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, EasyOCR Gen2 (CTD-1024 + EasyOCR) cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...) và nguồn dịch miễn phí (Google Dịch, MyMemory, LibreTranslate).\n" +
+                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, Paddle ONNX, Paddle Server cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...) và nguồn dịch miễn phí (Google Dịch, MyMemory, LibreTranslate).\n" +
                         "• Xử lý ảnh & chữ sạch sẽ: Tự động khử nghiêng chữ, phân tách bóng thoại / SFX, xóa chữ nền mượt và tự động co giãn bố cục văn bản hợp lý.\n" +
                         "• 150 công cụ Studio & 50 công cụ Dịch Web tự động (6 Skill đồng bộ): Bộ máy đọc web tự động hóa hoàn toàn từ quét DOM, cứu ảnh lazy/SPA, chặn quảng cáo đến bảo toàn bộ nhớ cuộn dài và hợp lực ngữ cảnh AI.",
                     color = palette.textSecondary,
@@ -3289,7 +2899,8 @@ private fun TranslationProviderType.shortLabel(): String = when (this) {
 
 private fun OcrProviderType.compactLabel(): String = when (this) {
     OcrProviderType.ML_KIT -> "ML Kit"
-    OcrProviderType.EASY_OCR -> "EasyOCR"
+    OcrProviderType.PADDLE_ONNX -> "Paddle ONNX"
+    OcrProviderType.PADDLE_OCR -> "Paddle Server"
 }
 
 private fun FontMode.label(): String = when (this) {
