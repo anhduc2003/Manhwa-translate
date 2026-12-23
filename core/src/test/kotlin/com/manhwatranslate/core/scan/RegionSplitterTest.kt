@@ -247,4 +247,28 @@ class RegionSplitterTest {
 
         assertEquals(1, RegionSplitter.split(image, listOf(single)).size)
     }
+
+    @Test
+    fun `display title lines on a painted gradient stay one region`() {
+        // A chapter title sits on a painted gradient whose colour changes from line to line. The
+        // shift is the artwork, not a panel border: cutting it split the title into fragments,
+        // erased the first two lines with the normal paper model and left their outlines behind.
+        val image = ArgbImage(
+            720,
+            400,
+            IntArray(720 * 400) { index ->
+                val y = index / 720
+                val t = y / 399f
+                Colors.opaque(255, (150 + 80 * t).toInt(), (170 + 70 * t).toInt())
+            },
+        )
+        val title = region(
+            line(120, 100, 610, 170, "I MIGHT BE THE FIRST"),
+            line(80, 178, 640, 248, "GUY TO EVER SLEEP WITH"),
+            line(200, 256, 520, 326, "NAYOUNG...?"),
+        )
+        val split = RegionSplitter.split(image, listOf(title))
+        assertEquals(1, split.size, "title lines were split: ${split.map { it.text }}")
+        assertEquals("I MIGHT BE THE FIRST GUY TO EVER SLEEP WITH NAYOUNG...?", split[0].text)
+    }
 }

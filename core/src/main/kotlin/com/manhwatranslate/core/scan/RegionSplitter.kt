@@ -192,6 +192,11 @@ object RegionSplitter {
         lower: TextLine,
         options: Options,
     ): Boolean {
+        // Display lettering (chapter titles, big cover lines) sits on painted gradients whose
+        // colour changes from one line to the next. That shift is the artwork, not a panel border
+        // between two bubbles; cutting it split a title into fragments that were then erased one
+        // line at a time and left their outlines behind.
+        if (maxOf(upper.box.height, lower.box.height) > image.width * DISPLAY_LINE_RATIO) return false
         val above = stripColour(image, upper.box.left, upper.box.right, upper.box.top - options.ringThickness, upper.box.top)
             ?: return false
         val below = stripColour(image, lower.box.left, lower.box.right, lower.box.bottom, lower.box.bottom + options.ringThickness)
@@ -225,6 +230,8 @@ object RegionSplitter {
         val middle = reds.size / 2
         return Colors.opaque(reds[middle], greens[middle], blues[middle])
     }
+
+    private const val DISPLAY_LINE_RATIO = 0.055f
 
     private fun medianHeight(lines: List<TextLine>): Int {
         val heights = lines.map { it.box.height }.sorted()
