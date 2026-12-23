@@ -35,15 +35,15 @@ class ImagePatch(
 
     private fun blit(image: ArgbImage, src: IntArray) {
         val w = rect.width
-        val h = rect.height
-        for (y in 0 until h) {
-            val iy = rect.top + y
-            if (iy !in 0 until image.height) continue
-            for (x in 0 until w) {
-                val ix = rect.left + x
-                if (ix !in 0 until image.width) continue
-                image.set(ix, iy, src[y * w + x])
-            }
+        val left = maxOf(0, rect.left)
+        val right = minOf(image.width, rect.right)
+        val top = maxOf(0, rect.top)
+        val bottom = minOf(image.height, rect.bottom)
+        if (right <= left || bottom <= top) return
+        val count = right - left
+        for (y in top until bottom) {
+            val srcOffset = (y - rect.top) * w + (left - rect.left)
+            System.arraycopy(src, srcOffset, image.pixels, y * image.width + left, count)
         }
     }
 }

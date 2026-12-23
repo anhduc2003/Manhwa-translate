@@ -54,16 +54,60 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         return page
     }
 
+    private val threadPaint = object : ThreadLocal<Paint>() {
+        override fun initialValue(): Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    }
+
     /**
-     * Draws one block onto a page bitmap the caller already holds.
+     * Draws one block onto a bitmap the caller already holds.
      *
-     * The editor redraws the block the reader is dragging straight onto the bitmap on screen, so
-     * the text follows the frame instead of waiting for a whole page to be composed.
+     * The editor draws the block the reader is dragging onto a small overlay bitmap instead of
+     * touching the full-page bitmap on every pointer move. [originX]/[originY] are the page
+     * coordinates of the bitmap's top-left corner; [clipWidth]/[clipHeight] bound the used area
+     * when the bitmap is a reusable buffer larger than the current dirty rectangle.
      */
-    fun drawOnto(bitmap: Bitmap, page: ArgbImage, item: RenderItem) {
-        if (bitmap.isRecycled || bitmap.width != page.width || bitmap.height != page.height) return
+    fun drawOnto(
+        bitmap: Bitmap,
+        page: ArgbImage,
+        item: RenderItem,
+        originX: Int = 0,
+        originY: Int = 0,
+        clipLeft: Int = 0,
+        clipTop: Int = 0,
+        clipWidth: Int = bitmap.width,
+        clipHeight: Int = bitmap.height,
+    ) {
+        drawItemsOnto(bitmap, page, listOf(item), originX, originY, clipLeft, clipTop, clipWidth, clipHeight)
+    }
+
+    /** Draws several blocks in order onto one bitmap, sharing a single Canvas and Paint. */
+    fun drawItemsOnto(
+        bitmap: Bitmap,
+        page: ArgbImage,
+        items: List<RenderItem>,
+        originX: Int = 0,
+        originY: Int = 0,
+        clipLeft: Int = 0,
+        clipTop: Int = 0,
+        clipWidth: Int = bitmap.width,
+        clipHeight: Int = bitmap.height,
+    ) {
+        if (bitmap.isRecycled || items.isEmpty()) return
+        val cw = clipWidth.coerceIn(0, bitmap.width)
+        val ch = clipHeight.coerceIn(0, bitmap.height)
+        if (cw <= 0 || ch <= 0) return
+        val cl = clipLeft.coerceIn(0, bitmap.width)
+        val ct = clipTop.coerceIn(0, bitmap.height)
+        val cr = (clipLeft + cw).coerceIn(cl, bitmap.width)
+        val cb = (clipTop + ch).coerceIn(ct, bitmap.height)
+        if (cr <= cl || cb <= ct) return
         val canvas = Canvas(bitmap)
-        drawItem(canvas, page, item, Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG))
+        canvas.clipRect(cl, ct, cr, cb)
+        if (originX != 0 || originY != 0) {
+            canvas.translate(-originX.toFloat(), -originY.toFloat())
+        }
+        val paint = threadPaint.get() ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+        for (item in items) drawItem(canvas, page, item, paint)
     }
 
     private fun drawItem(canvas: Canvas, page: ArgbImage, item: RenderItem, paint: Paint) {
@@ -114,7 +158,8 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
         paint.textSkewX = if (measurer.needsFakeItalic(layout.font)) -0.2f else 0f
         paint.textAlign = Paint.Align.LEFT
 
-        val maxLineWidth = layout.lines.maxOfOrNull { paint.measureText(it) } ?: 0f
+        val lineWidths = FloatArray(layout.lines.size) { paint.measureText(layout.lines[it]) }
+        val maxLineWidth = lineWidths.maxOrNull() ?: 0f
         // Two squeezes compose: the planner pulls back a block the layout could not fit, and
         // RotationFit pulls back one whose turned corners would leave the bubble it was fitted to.
         val fitScale = TextDrawPlanner.fitScale(item, maxLineWidth) * RotationFit.scale(item, maxLineWidth)
@@ -134,7 +179,7 @@ class CanvasPageCompositor(private val measurer: AndroidTextMeasurer) : PageComp
             if (line.isEmpty()) continue
             val linePalette = RenderPalette.forLine(palette, style, item.lineTextColors.getOrNull(index) ?: 0)
             val baseline = layout.baselineFor(index)
-            val width = paint.measureText(line)
+            val width = lineWidths[index]
             val left = layout.leftFor(width, index)
             val lineTurn = item.lineRotationsDegrees.getOrNull(index) ?: 0f
             if (lineTurn != 0f) {

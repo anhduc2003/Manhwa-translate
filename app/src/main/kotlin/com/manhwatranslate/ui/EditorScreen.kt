@@ -123,6 +123,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.manhwatranslate.core.edit.EditorTool
@@ -151,7 +152,7 @@ import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 
 /** How often the block under a dragged frame is re-wrapped, in milliseconds. */
-private const val PREVIEW_INTERVAL_MS = 40L
+private const val PREVIEW_INTERVAL_MS = 24L
 
 @Composable
 fun EditorScreen(
@@ -399,6 +400,8 @@ internal fun EditorContent(
                     onMoveRegion = { dx, dy -> viewModel.moveSelectedRegionBy(dx, dy) },
                     onResizeRegion = { box -> viewModel.resizeSelectedRegion(box) },
                     onPreviewResize = { box -> viewModel.previewResizeSelected(box) },
+                    onCancelPreview = { viewModel.cancelPreview() },
+                    previewOverlayFlow = viewModel.previewOverlay,
                     onDragLine = { start, end -> viewModel.applyRetouchLine(start, end) },
                     onDragRect = { rect ->
                         when (state.activeTool) {
@@ -743,6 +746,8 @@ private fun InteractiveCanvasViewport(
     onResizeRegion: (RectI) -> Unit,
     /** Re-wraps the selected block for a frame the reader is still dragging; returns the frame. */
     onPreviewResize: (RectI) -> RectI?,
+    onCancelPreview: () -> Unit,
+    previewOverlayFlow: StateFlow<CanvasPreviewOverlay?>,
     onDragLine: (PointF2, PointF2) -> Unit,
     onDragRect: (RectI) -> Unit,
     onBrushStroke: (List<PointF2>) -> Unit,
@@ -763,6 +768,7 @@ private fun InteractiveCanvasViewport(
     val previewStroke = remember { mutableStateListOf<PointF2>() }
 
     val accents = LocalAccents.current
+    val previewOverlayState = previewOverlayFlow.collectAsStateWithLifecycle()
     val currentRegions by rememberUpdatedState(regions)
     val currentSelectedId by rememberUpdatedState(selectedRegionId)
     val currentTool by rememberUpdatedState(activeTool)
@@ -882,6 +888,7 @@ private fun InteractiveCanvasViewport(
                     val selected = currentRegions.firstOrNull { it.id == currentSelectedId }
                     val locked = selected?.styleOverride?.locked == true
 
+                    onCancelPreview()
                     previewResizeBox = null
                     previewMoveDelta = Offset.Zero
                     lastPreviewAt = 0L
@@ -923,6 +930,7 @@ private fun InteractiveCanvasViewport(
                             previewMoveDelta = Offset.Zero
                             previewResizeBox = null
                             lastResizeBox = null
+                            onCancelPreview()
                             previewStroke.clear()
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
@@ -1071,6 +1079,16 @@ private fun InteractiveCanvasViewport(
                     dstOffset = IntOffset.Zero,
                     dstSize = IntSize(bitmap.width, bitmap.height),
                 )
+
+                previewOverlayState.value?.let { overlay ->
+                    drawImage(
+                        image = overlay.image,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(overlay.width, overlay.height),
+                        dstOffset = IntOffset(overlay.left, overlay.top),
+                        dstSize = IntSize(overlay.width, overlay.height),
+                    )
+                }
 
                 if (showGrid) {
                     val gridStep = max(60f, bitmap.width / 8f)

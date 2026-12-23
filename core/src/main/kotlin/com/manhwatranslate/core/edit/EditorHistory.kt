@@ -31,20 +31,34 @@ class EditorHistory(private val maxSteps: Int = 40) {
         redoStack.clear()
     }
 
-    fun undo(cleanedImage: ArgbImage?): Pair<List<TextRegion>, List<RegionTranslation>>? {
+    data class Restored(
+        val regions: List<TextRegion>,
+        val translations: List<RegionTranslation>,
+        val imagePatch: ImagePatch? = null,
+    )
+
+    fun undo(cleanedImage: ArgbImage?): Pair<List<TextRegion>, List<RegionTranslation>>? =
+        undoStep(cleanedImage)?.let { it.regions to it.translations }
+
+    fun redo(cleanedImage: ArgbImage?): Pair<List<TextRegion>, List<RegionTranslation>>? =
+        redoStep(cleanedImage)?.let { it.regions to it.translations }
+
+    /** Undo and report the pixel patch too, so the editor can repaint only the changed rectangle. */
+    fun undoStep(cleanedImage: ArgbImage?): Restored? {
         if (undoStack.isEmpty()) return null
         val step = undoStack.removeLast()
         if (cleanedImage != null) step.imagePatch?.applyBefore(cleanedImage)
         redoStack.addLast(step)
-        return step.regionsBefore to step.translationsBefore
+        return Restored(step.regionsBefore, step.translationsBefore, step.imagePatch)
     }
 
-    fun redo(cleanedImage: ArgbImage?): Pair<List<TextRegion>, List<RegionTranslation>>? {
+    /** Redo and report the pixel patch too, so the editor can repaint only the changed rectangle. */
+    fun redoStep(cleanedImage: ArgbImage?): Restored? {
         if (redoStack.isEmpty()) return null
         val step = redoStack.removeLast()
         if (cleanedImage != null) step.imagePatch?.applyAfter(cleanedImage)
         undoStack.addLast(step)
-        return step.regionsAfter to step.translationsAfter
+        return Restored(step.regionsAfter, step.translationsAfter, step.imagePatch)
     }
 
     fun clear() {
