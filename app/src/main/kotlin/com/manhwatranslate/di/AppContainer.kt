@@ -36,15 +36,14 @@ import com.manhwatranslate.vision.MlKitTextRecognizer
 import com.manhwatranslate.vision.OnnxAccelerator
 import com.manhwatranslate.vision.LamaBackgroundFiller
 import com.manhwatranslate.vision.OnnxBackgroundFiller
-import com.manhwatranslate.vision.OnnxOcrModelStore
-import com.manhwatranslate.vision.OnnxPaddleOcrRecognizer
+import com.manhwatranslate.vision.EasyOcrModelStore
+import com.manhwatranslate.vision.EasyOcrRecognizer
 import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.vision.OptionalModelStore
 import com.manhwatranslate.update.UpdateChecker
 import com.manhwatranslate.update.UpdateDownloader
 import com.manhwatranslate.update.UpdateRepository
 import com.manhwatranslate.web.AdBlocker
-import com.manhwatranslate.vision.PaddleOcrRecognizer
 
 class AppContainer(context: Context) {
 
@@ -79,7 +78,7 @@ class AppContainer(context: Context) {
         models = optionalModelStore,
         fallback = fillNetFiller,
     )
-    val onnxOcrModelStore = OnnxOcrModelStore(appContext)
+    val easyOcrModelStore = EasyOcrModelStore(appContext)
     val colorizeModelStore = ColorizeModelStore(appContext)
 
     /**
@@ -137,21 +136,17 @@ class AppContainer(context: Context) {
     val compositor = CanvasPageCompositor(measurer)
     val adBlocker = AdBlocker.fromAssets(appContext)
     val mlKitRecognizer = MlKitTextRecognizer()
-    val onnxPaddleRecognizer = OnnxPaddleOcrRecognizer(
+    val easyOcrRecognizer = EasyOcrRecognizer(
         context = appContext,
         accelerator = onnxAccelerator,
-        modelStore = onnxOcrModelStore,
+        modelStore = easyOcrModelStore,
         fallbackDetector = onnxTextDetector,
         settingsProvider = { latestSettings },
     )
 
     fun recognizerFor(settings: AppSettings): TileRecognizer = when (settings.ocrProvider) {
         OcrProviderType.ML_KIT -> mlKitRecognizer
-        OcrProviderType.PADDLE_ONNX -> onnxPaddleRecognizer
-        OcrProviderType.PADDLE_OCR -> PaddleOcrRecognizer(
-            serverUrl = settings.paddleOcrUrl,
-            token = settings.paddleOcrToken,
-        )
+        OcrProviderType.EASY_OCR -> easyOcrRecognizer
     }
     /** One ML Kit client per page language: the downloaded pack is reused per language. */
     private val mlKitTranslators = java.util.concurrent.ConcurrentHashMap<com.manhwatranslate.core.model.SourceLanguage, MlKitTranslationProvider>()

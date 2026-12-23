@@ -261,18 +261,6 @@ private fun AppRoot(
                 val fontPicker = androidx.activity.compose.rememberLauncherForActivityResult(
                     contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
                 ) { uri -> uri?.let(settingsViewModel::importFont) }
-                var pendingOnnxKind by remember {
-                    mutableStateOf<com.manhwatranslate.vision.OnnxOcrModelStore.FileKind?>(null)
-                }
-                val onnxFilePicker = androidx.activity.compose.rememberLauncherForActivityResult(
-                    contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-                ) { uri ->
-                    val kind = pendingOnnxKind
-                    pendingOnnxKind = null
-                    if (uri != null && kind != null) {
-                        settingsViewModel.importOnnxOcrFile(uri, kind)
-                    }
-                }
                 SettingsScreen(
                     viewModel = settingsViewModel,
                     onBack = { navController.popBackStack() },
@@ -280,10 +268,6 @@ private fun AppRoot(
                         fontPicker.launch(
                             arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream"),
                         )
-                    },
-                    onPickOnnxFile = { kind ->
-                        pendingOnnxKind = kind
-                        onnxFilePicker.launch(arrayOf("*/*"))
                     },
                     updateState = updateState,
                     onCheckUpdate = { container.updateRepository.checkManually() },

@@ -201,7 +201,7 @@ object CtdSegCodec {
         sourceWidth: Int,
         sourceHeight: Int,
         threshold: Float = 0.36f,
-    ): List<RectI> = PaddleOnnxCodec.extractDetBoxes(
+    ): List<RectI> = OcrOnnxCodec.extractDetBoxes(
         prob = segProb,
         width = width,
         height = height,

@@ -13,7 +13,7 @@ class ComicOnnxCodecsTest {
     @Test
     fun `parseDictionary parses bundled json charDict format`() {
         val raw = """{"charDict":["!","A","中"," "]}"""
-        val dict = PaddleOnnxCodec.parseDictionary(raw)
+        val dict = OcrOnnxCodec.parseDictionary(raw)
         assertEquals(listOf("!", "A", "中", " "), dict)
     }
 

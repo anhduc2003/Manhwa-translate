@@ -277,32 +277,24 @@ private fun stageFiller(): BackgroundFiller? {
     return null
 }
 
-private fun openStageOcr(): DesktopPaddleOcr? {
+private fun openStageOcr(): DesktopEasyOcr? {
     val onnx = File("app/src/main/assets/onnx")
-    val det = File(onnx, "tiny_det.onnx")
-    // The larger recogniser is downloaded by the app at runtime and is not in the repository, so a
-    // checkout only has the bundled tiny pair. Reading with it is what a fresh clone can do; the
-    // bigger graph is used when a previous run left it in models/.
-    val recognisers = listOf(
-        Triple(File(onnx, "small_rec.onnx"), File(onnx, "small_rec_dict.json"), "small"),
-        Triple(File("models/small_rec.onnx"), File(onnx, "small_rec_dict.json"), "small"),
-        Triple(File(onnx, "tiny_rec.onnx"), File(onnx, "tiny_rec_dict.json"), "tiny"),
-    )
-    val (rec, dict, name) = recognisers.firstOrNull { (rec, dict, _) -> rec.isFile && dict.isFile }
-        ?: run {
-            println("! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx và một cặp nhận diện (small_rec/tiny_rec)")
-            return null
-        }
-    if (!det.isFile) {
-        println("! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx")
+    val det = File(onnx, "ctd-seg-1024.onnx")
+    val rec = File(onnx, "easyocr/latin_g2.onnx")
+    val charset = File(onnx, "easyocr/latin_g2.txt")
+    if (!det.isFile || !rec.isFile || !charset.isFile) {
+        println(
+            "! thiếu mô hình: cần ${onnx.path}/ctd-seg-1024.onnx, " +
+                "easyocr/latin_g2.onnx và easyocr/latin_g2.txt",
+        )
         return null
     }
-    println("Máy đọc chữ: $name (${rec.path})")
-    return DesktopPaddleOcr(det.toPath(), rec.toPath(), dict.toPath())
+    println("Máy đọc chữ: CTD-1024 + EasyOCR latin_g2 (${rec.path})")
+    return DesktopEasyOcr(det.toPath(), rec.toPath(), charset.toPath())
 }
 
 /** Reads every tile the pipeline scans, with the same tiling, and drops boxes seen in an overlap. */
-private fun readTiles(ocr: DesktopPaddleOcr, source: ArgbImage, options: PipelineOptions): List<TextRegion> {
+private fun readTiles(ocr: DesktopEasyOcr, source: ArgbImage, options: PipelineOptions): List<TextRegion> {
     val read = ArrayList<TextRegion>()
     val tiles = ImageTiler.split(source, options.maxTileHeight, options.tileOverlap)
     for (tile in tiles) {

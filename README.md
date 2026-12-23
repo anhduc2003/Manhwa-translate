@@ -25,7 +25,7 @@ hoàn thành toàn bộ quy trình dịch — không cần chụp màn hình, kh
 
 | Bước | Mô tả |
 | --- | --- |
-| <img src="https://img.shields.io/badge/1-Nh%E1%BA%ADn%20di%E1%BB%87n-6B4E9B?style=flat-square" alt="1"/> | Nhận diện vùng chữ bằng ML Kit (Hàn, Nhật, Trung, Latinh) hoặc PaddleOCR qua server. |
+| <img src="https://img.shields.io/badge/1-Nh%E1%BA%ADn%20di%E1%BB%87n-6B4E9B?style=flat-square" alt="1"/> | Nhận diện vùng chữ bằng ML Kit (Hàn, Nhật, Trung, Latinh) hoặc EasyOCR Gen2 trên máy (CTD-1024 + EasyOCR). |
 | <img src="https://img.shields.io/badge/2-Xo%C3%A1%20ch%E1%BB%AF-B4463B?style=flat-square" alt="2"/> | Xoá chữ gốc bằng inpaint riêng, giữ nguyên nền, vân và gradient của bong bóng. |
 | <img src="https://img.shields.io/badge/3-D%E1%BB%8Bch-E0A458?style=flat-square" alt="3"/> | Dịch với bộ nguồn miễn phí tích hợp sẵn hoặc provider nâng cao có API key. |
 | <img src="https://img.shields.io/badge/4-V%E1%BA%BD%20l%E1%BA%A1i-5B8A5B?style=flat-square" alt="4"/> | Vẽ bản dịch khớp cỡ chữ, kiểu chữ, màu chữ, viền và bóng đổ đo từ bản gốc. |
@@ -85,7 +85,7 @@ khác:
    `http://<IP-máy-tính>:3425/v1`, API key là khoá gateway (`magpie-…`), bấm **Dò model** rồi chọn
    `mcloud/…`.
 
-Cùng máy (Ollama, LibreTranslate, Paddle OCR) cũng dùng `http://127.0.0.1:<cổng>/v1`. APK đã bật
+Cùng máy (Ollama, LibreTranslate) cũng dùng `http://127.0.0.1:<cổng>/v1`. APK đã bật
 cleartext cho HTTP nội bộ trong `res/xml/network_security_config.xml`, vì từ Android 9 các địa chỉ
 LAN như trên mặc định bị chặn.
 
@@ -152,7 +152,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew :demo:realPage -Pargs="page.jpg ocr.json out/"  # hoặc dùng khung chữ có sẵn
 ```
 
-`:demo:realPage` chạy `tiny_det.onnx` + `small_rec.onnx` (bộ dò đóng gói trong app, bộ đọc tải từ release `models-v2` vào `models/`)
+`:demo:realPage` chạy `ctd-seg-1024.onnx` + `easyocr/latin_g2.onnx` (bộ dò và bộ đọc đóng gói trong app)
 bằng ONNX Runtime trên desktop, nên một trang thật đi hết pipeline mà không cần khung chữ viết tay;
 `-Ptruth=ocr.json` in ra độ phủ của bộ dò so với khung tay, `-Ptruth` đi kèm `-Ptranslations=pairs.json`
 để layout dùng bản dịch thật, và `-Pfont=condensed` để đặt mọi khối bằng phông tiêu đề.
