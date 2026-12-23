@@ -215,4 +215,36 @@ class OcrStabilityTest {
             "the re-read box is not where it was found: ${kept.box}",
         )
     }
+
+    @Test
+    fun `a multi-line low-confidence region is not replaced by a single-line re-read`() = runBlocking {
+        val first = TextRegion(
+            id = 0,
+            box = RectI(300, 250, 600, 330),
+            lines = listOf(
+                TextLine(RectI(300, 250, 600, 286), "KEEP GOING"),
+                TextLine(RectI(300, 292, 600, 330), "AT THAT PACE"),
+            ),
+            text = "KEEP GOING AT THAT PACE",
+            script = SourceScript.LATIN,
+            confidence = 0.30f,
+        )
+        val reread = TextRegion(
+            id = 0,
+            box = RectI(300, 292, 600, 330),
+            lines = listOf(TextLine(RectI(300, 292, 600, 330), "AT THAT PACE")),
+            text = "AT THAT PACE",
+            script = SourceScript.LATIN,
+            confidence = 0.95f,
+        )
+        val calls = AtomicInteger(0)
+        val result = rereadingPipeline(first, reread, calls).process(
+            letteredPage(),
+            PipelineOptions(script = SourceScript.LATIN, rotationAngles = emptyList()),
+        )
+        assertEquals(1, calls.get(), "a multi-line region must not be re-read as one line")
+        val kept = result.regions.single()
+        assertEquals("KEEP GOING AT THAT PACE", kept.text)
+        assertEquals(2, kept.lines.size)
+    }
 }

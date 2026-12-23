@@ -1317,7 +1317,8 @@ class TextMaskBuilder(
             if (!anySet) java.util.Arrays.fill(roi, 1)
             return roi
         }
-        val regionSlack = region.box.expanded(maxOf(linePadding, 2)).intersection(bounds) ?: bounds
+        val slack = maxOf(linePadding, 2, (medianLineHeight(region) * 0.5f).toInt())
+        val regionSlack = region.box.expanded(slack).intersection(bounds) ?: bounds
         for (line in lineRects) {
             val hPad = maxOf(linePadding, minOf(28, maxOf(6, (line.height * 1.25f).toInt())))
             val vPad = maxOf(linePadding, minOf(4, line.height / 10))
@@ -1886,6 +1887,13 @@ class TextMaskBuilder(
         return bestBucketKey(counts)
     }
 
+    private fun insideAnyLine(x: Int, y: Int, lines: List<RectI>): Boolean {
+        for (line in lines) {
+            if (x >= line.left && x < line.right && y >= line.top && y < line.bottom) return true
+        }
+        return false
+    }
+
     /**
      * Whether [color] is the ground a line is set on, judged by how much of the box it fills.
      *
@@ -1922,7 +1930,9 @@ class TextMaskBuilder(
             for (y in outer.top until outer.bottom) {
                 val row = y * width
                 for (x in outer.left until outer.right) {
-                    if (x >= line.left && x < line.right && y >= line.top && y < line.bottom) continue
+                    // Adjacent lines of a tightly set bubble reach into this collar; they are
+                    // lettering, not the ground the line is set on.
+                    if (insideAnyLine(x, y, lines)) continue
                     total++
                     if (Colors.distance(pixels[row + x], color) <= COLOR_MATCH_DISTANCE) matches++
                 }
@@ -1975,7 +1985,7 @@ class TextMaskBuilder(
             for (y in outer.top until outer.bottom) {
                 val row = y * width
                 for (x in outer.left until outer.right) {
-                    if (x >= line.left && x < line.right && y >= line.top && y < line.bottom) continue
+                    if (insideAnyLine(x, y, lines)) continue
                     total++
                     if (Colors.distance(pixels[row + x], color) > COLOR_MATCH_DISTANCE) continue
                     matches++
@@ -1992,7 +2002,7 @@ class TextMaskBuilder(
             // is scattered into many small pieces; a hatch spans the strip and fills a fraction of it.
             val area = (right - left + 1).toLong() * (bottom - top + 1).toLong()
             val fill = matches.toFloat() / area.coerceAtLeast(1L)
-            val pieces = piecesAround(pixels, width, outer, line, color)
+            val pieces = piecesAround(pixels, width, outer, lines, color)
             val patternShape = fill < PATTERN_FILL_LIMIT ||
                 (pieces.count >= 4 && pieces.largest * 10 < matches * 6)
             if (!patternShape) return false
@@ -2007,7 +2017,7 @@ class TextMaskBuilder(
         pixels: IntArray,
         width: Int,
         outer: RectI,
-        line: RectI,
+        lines: List<RectI>,
         color: Int,
     ): Pieces {
         val boxWidth = outer.width
@@ -2017,7 +2027,7 @@ class TextMaskBuilder(
             val pageY = outer.top + y
             for (x in 0 until boxWidth) {
                 val pageX = outer.left + x
-                if (pageX >= line.left && pageX < line.right && pageY >= line.top && pageY < line.bottom) continue
+                if (insideAnyLine(pageX, pageY, lines)) continue
                 if (Colors.distance(pixels[pageY * width + pageX], color) > COLOR_MATCH_DISTANCE) continue
                 match[y * boxWidth + x] = true
             }

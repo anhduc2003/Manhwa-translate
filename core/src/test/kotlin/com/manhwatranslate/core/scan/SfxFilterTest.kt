@@ -352,4 +352,38 @@ class SfxFilterTest {
 
         assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
     }
+
+    @Test
+    fun `a lone digit on dark artwork is a sound effect`() {
+        // OCR read a bright diagonal highlight on clothing as "2". It is not a bubble line, and
+        // painting it as dialogue erased a bar of the artwork.
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(70, 60, 50))
+        val box = RectI(558, 404, 613, 430)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "2")),
+            text = "2",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a lone digit inside a white bubble is dialogue`() {
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
+        val box = RectI(558, 404, 613, 430)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "2")),
+            text = "2",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.MEDIUM)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
 }

@@ -644,6 +644,8 @@ class TranslationPipeline(
                     detection.skipped,
                     options,
                     warnings,
+                    pageHeight = page.height,
+                    pageOffsetY = detection.contextTop,
                 )
                 cleaned.blit(
                     prepared.cleaned.crop(
@@ -885,7 +887,15 @@ class TranslationPipeline(
                 null
             }
             onProgress(PipelineProgress.of(PipelineStage.ERASING, 0.5f, "Xoá chữ gốc"))
-            val prepared = prepare(page, classified.kept, classified.skipped, options, warnings)
+            val prepared = prepare(
+                page,
+                classified.kept,
+                classified.skipped,
+                options,
+                warnings,
+                pageHeight = page.height,
+                pageOffsetY = 0,
+            )
 
             if (prepared.regions.isEmpty()) {
                 early?.cancel()
@@ -1844,7 +1854,7 @@ class TranslationPipeline(
         return coroutineScope {
             regions.map { region ->
                 val confidence = region.confidence
-                if (confidence == null || confidence >= LOW_CONFIDENCE) {
+                if (confidence == null || confidence >= LOW_CONFIDENCE || region.lines.size > 1) {
                     async { region }
                 } else {
                     async(Dispatchers.Default) {
@@ -2216,6 +2226,8 @@ class TranslationPipeline(
         skipped: List<TextRegion>,
         options: PipelineOptions,
         warnings: MutableList<String>,
+        pageHeight: Int = page.height,
+        pageOffsetY: Int = 0,
     ): PreparedPage {
         val working = page.copy()
         val profile = ComicProfiles.of(options.comicMode)
@@ -2267,6 +2279,18 @@ class TranslationPipeline(
                 // Nothing could be read as lettering here, so nothing may be painted over it: a
                 // translation drawn on top of the artist's own words is the block that ends up
                 // unreadable and looks like the app wrote across the artwork.
+                unerased += region
+                continue
+            }
+            // A dense mask on a background the flat/surface fit cannot explain is stylised cover
+            // lettering over artwork, not dialogue on paper. Painting it smears the artwork and
+            // leaves fragments of the original, so keep the artist's cover intact instead. The
+            // page-furniture band keeps this from refusing ordinary dialogue on a textured bubble.
+            val regionTop = region.box.top + pageOffsetY
+            val regionBottom = region.box.bottom + pageOffsetY
+            val pageFurniture = regionBottom <= pageHeight * 0.15f ||
+                regionTop >= pageHeight * 0.85f
+            if (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) {
                 unerased += region
                 continue
             }
@@ -2330,6 +2354,7 @@ class TranslationPipeline(
                 restore(working, page, erased)
                 continue
             }
+            cleanPaperHalo(working, eraseMask, region.box)
             if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
             val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
             if (maskQuality.hasWarnings) {
@@ -2916,3 +2941,42 @@ class TranslationPipeline(
         return SourceLineColorMapper.map(sourceColors, targetLineCount)
     }
 }
+
+/**
+ * Removes the faint anti-aliased halo a flat bright bubble can leave around a glyph. Pixels
+ * inside the text box that are in the mask or touch it, are still close to the paper colour,
+ * and are nearly as bright as the paper are painted with the paper; a bubble outline or
+ * artwork beside the lettering is left alone.
+ */
+internal fun cleanPaperHalo(image: ArgbImage, mask: TextMask, box: RectI) {
+    if (mask.surfaceError > 18f) return
+    val paper = mask.backgroundArgb
+    val paperLum = Colors.luminance(paper)
+    if (paperLum < 200f) return
+    val left = maxOf(mask.left, box.left)
+    val top = maxOf(mask.top, box.top)
+    val right = minOf(mask.right, box.right)
+    val bottom = minOf(mask.bottom, box.bottom)
+    if (right <= left || bottom <= top) return
+    val changes = ArrayList<Int>()
+    for (y in top until bottom) {
+        for (x in left until right) {
+            val mx = x - mask.left
+            val my = y - mask.top
+            val inMask = mask.at(mx, my)
+            if (!inMask) {
+                val touches = (mx > 0 && mask.at(mx - 1, my)) ||
+                    (mx + 1 < mask.width && mask.at(mx + 1, my)) ||
+                    (my > 0 && mask.at(mx, my - 1)) ||
+                    (my + 1 < mask.height && mask.at(mx, my + 1))
+                if (!touches) continue
+            }
+            val pixel = image.get(x, y)
+            if (Colors.luminance(pixel) < paperLum - 40f) continue
+            if (Colors.distance(pixel, paper) > 52f) continue
+            changes.add(y * image.width + x)
+        }
+    }
+    for (index in changes) image.set(index % image.width, index / image.width, paper)
+}
+
