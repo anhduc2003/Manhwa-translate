@@ -25,8 +25,8 @@ import javax.imageio.ImageIO
 /**
  * Runs the real pipeline over a real manhwa page.
  *
- * With two arguments the page is read the way the app reads it: the bundled DBNet detector and
- * PP-OCR recogniser run through the desktop ONNX Runtime, so nothing about the text boxes is
+ * With two arguments the page is read the way the app reads it: the bundled CTD-1024 detector and
+ * EasyOCR gen2 recogniser run through the desktop ONNX Runtime, so nothing about the text boxes is
  * hand-written. With a third argument the boxes come from that JSON file instead, which is what
  * pins the OCR when a page has to be measured against a fixed reading.
  *
@@ -58,7 +58,7 @@ fun main(args: Array<String>) {
         val started = System.currentTimeMillis()
         val lines = ocr.read(source, SourceScript.LATIN)
         val readMillis = System.currentTimeMillis() - started
-        println("Máy đọc chữ: tiny_det + small_rec trên ONNX Runtime, nạp ${ocr.loadMillis}ms, đọc ${readMillis}ms")
+        println("Máy đọc chữ: CTD-1024 + EasyOCR latin_g2 trên ONNX Runtime, nạp ${ocr.loadMillis}ms, đọc ${readMillis}ms")
         println("Dòng chữ đọc được: ${lines.size}")
         writeAutoOcr(File(outDir, "${imageFile.nameWithoutExtension}-ocr-auto.json"), source, lines)
         if (truth != null) reportRecall(truth, lines)
@@ -233,21 +233,19 @@ private fun fontMode(name: String?): com.manhwatranslate.core.layout.FontMode = 
     else -> com.manhwatranslate.core.layout.FontMode.AUTO
 }
 
-private fun openBundledOcr(): DesktopPaddleOcr? {
+private fun openBundledOcr(): DesktopEasyOcr? {
     val onnx = File("app/src/main/assets/onnx")
-    val det = File(onnx, "tiny_det.onnx")
-    val dict = File(onnx, "small_rec_dict.json")
-    // The recognizer is fetched by the app rather than shipped, so a checkout keeps its copy in
-    // `models/`, which is gitignored; the release named in ModelRelease.kt holds the same bytes.
-    val rec = listOf(File(onnx, "small_rec.onnx"), File("models/small_rec.onnx")).firstOrNull { it.isFile }
-    if (!det.isFile || rec == null || !dict.isFile) {
+    val det = File(onnx, "ctd-seg-1024.onnx")
+    val rec = File(onnx, "easyocr/latin_g2.onnx")
+    val charset = File(onnx, "easyocr/latin_g2.txt")
+    if (!det.isFile || !rec.isFile || !charset.isFile) {
         println(
-            "! thiếu mô hình: cần ${onnx.path}/tiny_det.onnx, small_rec_dict.json và small_rec.onnx " +
-                "(tải small_rec.onnx từ release models-v2 vào models/)",
+            "! thiếu mô hình: cần ${onnx.path}/ctd-seg-1024.onnx, " +
+                "easyocr/latin_g2.onnx và easyocr/latin_g2.txt",
         )
         return null
     }
-    return DesktopPaddleOcr(det.toPath(), rec.toPath(), dict.toPath())
+    return DesktopEasyOcr(det.toPath(), rec.toPath(), charset.toPath())
 }
 
 @Serializable

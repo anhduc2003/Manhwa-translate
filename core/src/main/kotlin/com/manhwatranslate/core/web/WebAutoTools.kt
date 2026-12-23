@@ -50,7 +50,7 @@ enum class WebAutoSkill(
     OCR_SCRIPT_SYNERGY(
         number = 5,
         title = "Hợp Lực OCR & Khóa Ngôn Ngữ Chương",
-        summary = "Tự khóa ngôn ngữ chương sau 3 vùng đầu, kết hợp ML Kit/Paddle/ONNX, lọc SFX, xóa nền sạch và co chữ vừa bóng.",
+        summary = "Tự khóa ngôn ngữ chương sau 3 vùng đầu, kết hợp ML Kit/EasyOCR/ONNX, lọc SFX, xóa nền sạch và co chữ vừa bóng.",
         primaryPhase = WebAutoPhase.PIPELINE,
     ),
     BATCH_LLM_RESILIENCE(
@@ -223,7 +223,7 @@ enum class WebAutoTool(
     ),
     MULTI_ENGINE_OCR_FUSION(
         35, WebAutoSkill.OCR_SCRIPT_SYNERGY, WebAutoPhase.PIPELINE,
-        "Hợp lực bộ OCR đa hệ", "Phối hợp ML Kit, Paddle ONNX và Paddle Server mượt mà theo cài đặt.",
+        "Hợp lực bộ OCR đa hệ", "Phối hợp ML Kit và EasyOCR Gen2 (CTD-1024 + EasyOCR) mượt mà theo cài đặt.",
     ),
     ONNX_HARDWARE_DISPATCH(
         36, WebAutoSkill.OCR_SCRIPT_SYNERGY, WebAutoPhase.PIPELINE,

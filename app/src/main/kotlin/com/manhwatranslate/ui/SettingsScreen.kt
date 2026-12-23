@@ -229,7 +229,6 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onPickFont: () -> Unit,
-    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit = {},
     updateState: UpdateState = UpdateState(),
     onCheckUpdate: () -> Unit = {},
     onOpenUpdate: () -> Unit = {},
@@ -255,17 +254,14 @@ fun SettingsScreen(
             viewModel.saveApiKey(provider, key)
             viewModel.testApiKey()
         },
-        onTestOcr = { viewModel.testOcrServer() },
         onTestFree = { viewModel.testFreeSources() },
         onPickFont = onPickFont,
-        installedOnnxPacks = state.installedOnnxPacks,
-        downloadingOnnxPackId = state.downloadingOnnxPackId,
-        onnxDownloadStage = state.onnxDownloadStage,
-        onnxDownloadProgress = state.onnxDownloadProgress,
+        installedOcrPacks = state.installedOcrPacks,
+        downloadingOcrPackId = state.downloadingOcrPackId,
+        ocrDownloadStage = state.ocrDownloadStage,
+        ocrDownloadProgress = state.ocrDownloadProgress,
         hardwareStatus = state.hardwareStatus,
-        onDownloadOnnxPack = { packId -> viewModel.downloadOnnxOcrPack(packId) },
-        onPickOnnxFile = onPickOnnxFile,
-        onClearCustomOnnx = { viewModel.clearCustomOnnxOcr() },
+        onDownloadOcrPack = { packId -> viewModel.downloadOcrPack(packId) },
         onClearFont = { viewModel.clearFont() },
         onBack = onBack,
         updateState = updateState,
@@ -284,17 +280,14 @@ internal fun SettingsContent(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onSaveKey: (TranslationProviderType, String) -> Unit,
     onTestKey: (TranslationProviderType, String) -> Unit,
-    onTestOcr: () -> Unit,
     onTestFree: () -> Unit,
     onPickFont: () -> Unit,
-    installedOnnxPacks: Set<String>,
-    downloadingOnnxPackId: String?,
-    onnxDownloadStage: String,
-    onnxDownloadProgress: DownloadProgress,
+    installedOcrPacks: Set<String>,
+    downloadingOcrPackId: String?,
+    ocrDownloadStage: String,
+    ocrDownloadProgress: DownloadProgress,
     hardwareStatus: String,
-    onDownloadOnnxPack: (String) -> Unit,
-    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
-    onClearCustomOnnx: () -> Unit,
+    onDownloadOcrPack: (String) -> Unit,
     onClearFont: () -> Unit,
     onBack: () -> Unit,
     updateState: UpdateState = UpdateState(),
@@ -538,16 +531,13 @@ internal fun SettingsContent(
                 SettingsSheet.OCR -> OcrPickerSheet(
                     palette = palette,
                     settings = settings,
-                    installedOnnxPacks = installedOnnxPacks,
-                    downloadingOnnxPackId = downloadingOnnxPackId,
-                    onnxDownloadStage = onnxDownloadStage,
-                    onnxDownloadProgress = onnxDownloadProgress,
+                    installedOcrPacks = installedOcrPacks,
+                    downloadingOcrPackId = downloadingOcrPackId,
+                    ocrDownloadStage = ocrDownloadStage,
+                    ocrDownloadProgress = ocrDownloadProgress,
                     hardwareStatus = hardwareStatus,
                     onUpdate = onUpdate,
-                    onDownloadOnnxPack = onDownloadOnnxPack,
-                    onPickOnnxFile = onPickOnnxFile,
-                    onClearCustomOnnx = onClearCustomOnnx,
-                    onTestOcr = onTestOcr,
+                    onDownloadOcrPack = onDownloadOcrPack,
                     onClose = { activeSheet = null },
                 )
 
@@ -1779,16 +1769,13 @@ private fun ProviderGroup(
 private fun OcrPickerSheet(
     palette: SettingsPalette,
     settings: AppSettings,
-    installedOnnxPacks: Set<String>,
-    downloadingOnnxPackId: String?,
-    onnxDownloadStage: String,
-    onnxDownloadProgress: DownloadProgress,
+    installedOcrPacks: Set<String>,
+    downloadingOcrPackId: String?,
+    ocrDownloadStage: String,
+    ocrDownloadProgress: DownloadProgress,
     hardwareStatus: String,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-    onDownloadOnnxPack: (String) -> Unit,
-    onPickOnnxFile: (com.manhwatranslate.vision.OnnxOcrModelStore.FileKind) -> Unit,
-    onClearCustomOnnx: () -> Unit,
-    onTestOcr: () -> Unit,
+    onDownloadOcrPack: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -1858,13 +1845,13 @@ private fun OcrPickerSheet(
             }
         }
 
-        if (settings.ocrProvider == OcrProviderType.PADDLE_ONNX) {
+        if (settings.ocrProvider == OcrProviderType.EASY_OCR) {
             Spacer(Modifier.height(2.dp))
-            SettingsSectionLabel("Gói mô hình PaddleOCR ONNX (ngoại tuyến)", palette)
-            com.manhwatranslate.vision.OnnxOcrModelStore.PRESETS.forEach { pack ->
+            SettingsSectionLabel("Gói mô hình EasyOCR Gen2 (ngoại tuyến)", palette)
+            com.manhwatranslate.vision.EasyOcrModelStore.PRESETS.forEach { pack ->
                 val isSelectedPack = settings.onnxOcrPackId == pack.id
-                val isInstalled = pack.id in installedOnnxPacks
-                val isDownloadingThis = downloadingOnnxPackId == pack.id
+                val isInstalled = pack.id in installedOcrPacks
+                val isDownloadingThis = downloadingOcrPackId == pack.id
                 val shape = RoundedCornerShape(16.dp)
                 Column(
                     modifier = Modifier
@@ -1902,13 +1889,13 @@ private fun OcrPickerSheet(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (pack.isBuiltIn) {
+                                if (pack.isBuiltIn || isInstalled) {
                                     onUpdate { it.copy(onnxOcrPackId = pack.id) }
                                 } else {
-                                    onDownloadOnnxPack(pack.id)
+                                    onDownloadOcrPack(pack.id)
                                 }
                             },
-                            enabled = downloadingOnnxPackId == null,
+                            enabled = downloadingOcrPackId == null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = CircleShape,
                         ) {
@@ -1916,7 +1903,7 @@ private fun OcrPickerSheet(
                                 text = when {
                                     pack.isBuiltIn -> if (isSelectedPack) "Đang dùng" else "Có sẵn"
                                     isDownloadingThis -> "Đang tải"
-                                    isInstalled -> "Đã cài"
+                                    isInstalled -> if (isSelectedPack) "Đang dùng" else "Đã cài"
                                     else -> "Tải (~${pack.approxSizeMb} MB)"
                                 },
                                 fontSize = 12.sp,
@@ -1925,103 +1912,16 @@ private fun OcrPickerSheet(
                     }
                     if (isDownloadingThis) {
                         Text(
-                            text = onnxDownloadStage,
+                            text = ocrDownloadStage,
                             color = palette.accentPurple,
                             fontSize = 11.5.sp,
                         )
                         LinearProgressIndicator(
-                            progress = { onnxDownloadProgress.fraction.coerceIn(0f, 1f) },
+                            progress = { ocrDownloadProgress.fraction.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-            }
-
-            MinimalSettingsCard(palette) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Nạp file ONNX/Dict tuỳ chỉnh từ máy",
-                        color = palette.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DET) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (settings.onnxOcrDetPath.isNotBlank()) "det ✓" else "det.onnx",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.REC) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (settings.onnxOcrRecPath.isNotBlank()) "rec ✓" else "rec.onnx",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onPickOnnxFile(com.manhwatranslate.vision.OnnxOcrModelStore.FileKind.DICT) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (settings.onnxOcrDictPath.isNotBlank()) "dict ✓" else "dict.txt",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (settings.onnxOcrDetPath.isNotBlank() ||
-                        settings.onnxOcrRecPath.isNotBlank() ||
-                        settings.onnxOcrDictPath.isNotBlank()
-                    ) {
-                        TextButton(onClick = onClearCustomOnnx) {
-                            Text("Xoá file tuỳ chỉnh, dùng lại gói cài sẵn", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (settings.ocrProvider == OcrProviderType.PADDLE_OCR) {
-            Spacer(Modifier.height(4.dp))
-            OutlinedTextField(
-                value = settings.paddleOcrUrl,
-                onValueChange = { value -> onUpdate { it.copy(paddleOcrUrl = value) } },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Địa chỉ server PaddleOCR") },
-                placeholder = { Text("http://192.168.1.10:8866") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-            )
-            OutlinedTextField(
-                value = settings.paddleOcrToken,
-                onValueChange = { value -> onUpdate { it.copy(paddleOcrToken = value) } },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Token (nếu cần)") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-            )
-            Button(
-                onClick = onTestOcr,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-                shape = CircleShape,
-            ) {
-                Text("Kiểm tra server", fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -2049,14 +1949,12 @@ private fun OcrPickerSheet(
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
             )
-            if (hardwareStatus.isNotBlank()) {
-                Text(
-                    text = "Trạng thái thực thi: $hardwareStatus",
-                    color = palette.accentPurple,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                )
-            }
+            Text(
+                text = hardwareStatus,
+                color = palette.textSecondary.copy(alpha = 0.8f),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+            )
         }
     }
 }
@@ -3352,7 +3250,7 @@ private fun AboutSheet(
                     lineHeight = 19.sp,
                 )
                 Text(
-                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, Paddle ONNX, Paddle Server cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...) và nguồn dịch miễn phí (Google Dịch, MyMemory, LibreTranslate).\n" +
+                    text = "• AI & OCR đa chế độ: Hỗ trợ ML Kit, EasyOCR Gen2 (CTD-1024 + EasyOCR) cùng các API đám mây (Gemini, OpenAI, DeepL, Google Cloud...) và nguồn dịch miễn phí (Google Dịch, MyMemory, LibreTranslate).\n" +
                         "• Xử lý ảnh & chữ sạch sẽ: Tự động khử nghiêng chữ, phân tách bóng thoại / SFX, xóa chữ nền mượt và tự động co giãn bố cục văn bản hợp lý.\n" +
                         "• 150 công cụ Studio & 50 công cụ Dịch Web tự động (6 Skill đồng bộ): Bộ máy đọc web tự động hóa hoàn toàn từ quét DOM, cứu ảnh lazy/SPA, chặn quảng cáo đến bảo toàn bộ nhớ cuộn dài và hợp lực ngữ cảnh AI.",
                     color = palette.textSecondary,
@@ -3391,8 +3289,7 @@ private fun TranslationProviderType.shortLabel(): String = when (this) {
 
 private fun OcrProviderType.compactLabel(): String = when (this) {
     OcrProviderType.ML_KIT -> "ML Kit"
-    OcrProviderType.PADDLE_ONNX -> "Paddle ONNX"
-    OcrProviderType.PADDLE_OCR -> "Paddle Server"
+    OcrProviderType.EASY_OCR -> "EasyOCR"
 }
 
 private fun FontMode.label(): String = when (this) {
