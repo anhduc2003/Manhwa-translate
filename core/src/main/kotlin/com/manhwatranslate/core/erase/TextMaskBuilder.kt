@@ -263,7 +263,9 @@ class TextMaskBuilder(
         }
 
         val texture = paperTexture(pixels, samples, width, height)
-        val splitError = if (hasSecondaryBackgroundInCollar(pixels, roi, paper)) 40f else 0f
+        val splitError = if (
+            hasSecondaryBackgroundInCollar(pixels, roi, paper, primaryInk, secondaryInk)
+        ) 40f else 0f
         val surfaceError = maxOf(
             surface?.let { surfaceResidual(pixels, samples, width, height, it) } ?: 0f,
             splitError,
@@ -2103,15 +2105,38 @@ class TextMaskBuilder(
         return total > 0 && aligned * 10 >= total * 6
     }
 
-    private fun hasSecondaryBackgroundInCollar(pixels: IntArray, roi: ByteArray, paper: Int): Boolean {
+    private fun hasSecondaryBackgroundInCollar(
+        pixels: IntArray,
+        roi: ByteArray,
+        paper: Int,
+        primaryInk: Int,
+        secondaryInk: Int,
+    ): Boolean {
         var collarTotal = 0
         var offPaper = 0
         for (index in pixels.indices) {
             if (roi[index].toInt() != 0) continue
+            val pixel = pixels[index]
+            // The next line of the same bubble can sit in this crop's collar. Its anti-aliased
+            // strokes are lettering, not a second ground; counting them split the paper model and
+            // sent a flat white bubble through the textured patch fill.
+            val lettering = letteringLike(pixel, paper, primaryInk) ||
+                (secondaryInk != 0 && letteringLike(pixel, paper, secondaryInk))
+            if (lettering) continue
             collarTotal++
-            if (Colors.distance(pixels[index], paper) >= 42f) offPaper++
+            if (Colors.distance(pixel, paper) >= 42f) offPaper++
         }
         return collarTotal >= 24 && offPaper * 100 >= collarTotal * 18
+    }
+
+    private fun letteringLike(pixel: Int, paper: Int, ink: Int): Boolean {
+        if (
+            Colors.chroma(pixel) <= 28f &&
+            Colors.luminance(pixel) < 180f &&
+            Colors.distance(pixel, paper) > 120f
+        ) return true
+        if (ink == 0) return false
+        return Colors.distance(pixel, ink) < 64f && Colors.distance(pixel, paper) > 120f
     }
 
     private fun meanColorForKey(pixels: IntArray, roi: ByteArray, targetKey: Int): Int? {

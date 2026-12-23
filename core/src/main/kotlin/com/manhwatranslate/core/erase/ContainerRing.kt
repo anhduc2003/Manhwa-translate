@@ -263,19 +263,40 @@ internal object ContainerRing {
         if (sealRadius > 0) grow(inside, w, h, sealRadius)
 
         // The region's own centre has to sit inside the shape; a shape that merely happens to be
-        // large (a nearby panel, a second bubble) is not this text's container.
+        // large (a nearby panel, a second bubble) is not this text's container. It must also cover
+        // the text box: an enclosure made of the pockets between letters does not surround the
+        // words, and treating it as a container cuts the lettering instead of protecting a wall.
         val centreX = region.centerX - win.left
         val centreY = region.centerY - win.top
         if (centreX !in 0 until w || centreY !in 0 until h || inside[centreY * w + centreX].toInt() == 0) {
             return null
         }
+        var insideBoxCovered = 0
+        var insideBoxTotal = 0
+        for (py in region.top until region.bottom) {
+            val wy = py - win.top
+            if (wy !in 0 until h) {
+                insideBoxTotal += region.width
+                continue
+            }
+            for (px in region.left until region.right) {
+                insideBoxTotal++
+                val wx = px - win.left
+                if (wx in 0 until w && inside[wy * w + wx].toInt() != 0) insideBoxCovered++
+            }
+        }
+        if (insideBoxTotal == 0 || insideBoxCovered < insideBoxTotal * MIN_SHAPE_SHARE) return null
 
         // The shape the outline is drawn from: an ellipse fitted to the visible wall pixels when
         // one describes them, the hull band otherwise.
         val ellipse = fitWall(pixels, pageWidth, win, selected, maskWin, paper)
         val shape = if (ellipse != null) {
             val area = Math.PI.toFloat() * ellipse.rx * ellipse.ry
-            if (area >= hullArea * 0.7f && area <= hullArea * 1.6f) ellipse else null
+            if (area >= hullArea * 0.7f && area <= hullArea * 1.6f && ellipseCoversBox(ellipse, region)) {
+                ellipse
+            } else {
+                null
+            }
         } else {
             null
         }
@@ -378,6 +399,25 @@ internal object ContainerRing {
             }
         }
         return ring
+    }
+
+    private fun ellipseCoversBox(ellipse: Ellipse, region: RectI): Boolean {
+        val corners = listOf(
+            region.left.toFloat() to region.top.toFloat(),
+            region.right.toFloat() to region.top.toFloat(),
+            region.left.toFloat() to region.bottom.toFloat(),
+            region.right.toFloat() to region.bottom.toFloat(),
+        )
+        if (corners.any { (x, y) -> !ellipse.contains(x, y) }) return false
+        var covered = 0
+        var total = 0
+        for (y in region.top until region.bottom) {
+            for (x in region.left until region.right) {
+                total++
+                if (ellipse.contains(x.toFloat(), y.toFloat())) covered++
+            }
+        }
+        return total > 0 && covered >= total * MIN_SHAPE_SHARE
     }
 
     /**
@@ -691,6 +731,15 @@ internal object ContainerRing {
         val cos: Float,
         val sin: Float,
     ) {
+        /** True when (x, y) lies inside the ellipse. */
+        fun contains(x: Float, y: Float): Boolean {
+            val dx = x - cx
+            val dy = y - cy
+            val u = dx * cos + dy * sin
+            val v = -dx * sin + dy * cos
+            return (u / rx) * (u / rx) + (v / ry) * (v / ry) <= 1f
+        }
+
         /** Approximate geometric distance from (x, y) to the ellipse curve, in pixels. */
         fun distance(x: Float, y: Float): Float {
             val dx = x - cx
