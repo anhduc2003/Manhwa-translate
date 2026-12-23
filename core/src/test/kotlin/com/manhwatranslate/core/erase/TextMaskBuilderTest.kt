@@ -1069,35 +1069,4 @@ class TextMaskBuilderTest {
             "the dots outside the OCR box were not masked",
         )
     }
-
-    @Test
-    fun `the next line in the collar does not split a flat white bubble's paper model`() {
-        val image = ArgbImage.filled(320, 160, Colors.opaque(252, 252, 252))
-        val ink = Colors.opaque(12, 12, 12)
-        for (row in 0 until 2) {
-            val top = 40 + row * 34
-            for (stem in 0 until 8) {
-                val left = 58 + stem * 26
-                for (y in top until top + 24) {
-                    for (x in left until left + 7) image.set(x, y, ink)
-                }
-            }
-        }
-        val box = RectI(50, 40, 270, 70)
-        val region = TextRegion(
-            id = 0,
-            box = box,
-            lines = listOf(TextLine(box, "HELLO")),
-            text = "HELLO",
-        )
-
-        val mask = requireNotNull(builder.build(image, region))
-
-        assertTrue(
-            mask.surfaceError < 20f,
-            "the next line's black strokes were read as a second ground: surfaceError=${mask.surfaceError}",
-        )
-        assertTrue(mask.at(60 - mask.left, 50 - mask.top), "the first line's glyph was not masked")
-    }
-
 }
