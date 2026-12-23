@@ -73,8 +73,32 @@ object RegionBoxExtender {
             threshold = threshold,
             blankRows = blankRows,
         )
-        if (bottom == box.bottom && top == box.top) return region
-        val extended = RectI(box.left, top, box.right, bottom)
+        val horizontalReach = min(MAX_EXTEND_PX, max(24, lineHeight * 2))
+        val horizontalBlank = max(4, min(16, lineHeight / 3))
+        val left = if (column) box.left else scanHorizontal(
+            image = image,
+            box = box,
+            from = box.left - 1,
+            to = max(0, box.left - horizontalReach),
+            step = -1,
+            paper = paper,
+            darkInk = darkInk,
+            threshold = threshold,
+            blankRows = horizontalBlank,
+        )
+        val right = if (column) box.right else scanHorizontal(
+            image = image,
+            box = box,
+            from = box.right,
+            to = min(image.width, box.right + horizontalReach),
+            step = 1,
+            paper = paper,
+            darkInk = darkInk,
+            threshold = threshold,
+            blankRows = horizontalBlank,
+        )
+        if (bottom == box.bottom && top == box.top && left == box.left && right == box.right) return region
+        val extended = RectI(left, top, right, bottom)
         return region.copy(
             box = extended,
             uprightWidthPx = if (region.rotationDegrees != 0f) extended.width else 0,
@@ -119,6 +143,46 @@ object RegionBoxExtender {
                 if (blank >= blankRows) break
             }
             y += step
+        }
+        return edge
+    }
+
+    private fun scanHorizontal(
+        image: ArgbImage,
+        box: RectI,
+        from: Int,
+        to: Int,
+        step: Int,
+        paper: Float,
+        darkInk: Boolean,
+        threshold: Float,
+        blankRows: Int,
+    ): Int {
+        if (from == to) return from
+        val top = box.top.coerceIn(0, image.height)
+        val bottom = box.bottom.coerceIn(top, image.height)
+        val height = bottom - top
+        if (height < 4) return from
+        var edge = if (step > 0) from else from + 1
+        var blank = 0
+        var x = from
+        while (if (step > 0) x < to else x > to) {
+            var inkPixels = 0
+            for (y in top until bottom) {
+                val lum = Colors.luminance(image.get(x, y))
+                val onInk = if (darkInk) lum < paper - threshold else lum > paper + threshold
+                if (onInk) inkPixels++
+            }
+            val share = inkPixels.toFloat() / height
+            if (share > 0.85f) break
+            if (inkPixels >= max(2, height / 40)) {
+                edge = if (step > 0) x + 1 else x
+                blank = 0
+            } else {
+                blank++
+                if (blank >= blankRows) break
+            }
+            x += step
         }
         return edge
     }

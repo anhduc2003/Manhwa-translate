@@ -130,6 +130,13 @@ object CreditFilter {
         if (words.any { it in OUTRO_WORDS }) return true
         val roles = words.count { it in ROLE_WORDS }
         if (roles >= 1 && words.any { it in PAID_WORDS }) return true
+        if ("paid" in words && (
+                words.any { it in PAID_WORDS && it != "paid" } ||
+                    "mtl" in words || "fonts" in words || "font" in words
+                )
+        ) {
+            return true
+        }
         if (roles >= 2) return true
         if ("join" in words && ("discord" in words || "server" in words)) return true
         return "read" in words &&

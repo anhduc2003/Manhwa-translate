@@ -423,4 +423,55 @@ class TextEraserTest {
         assertTrue(Colors.distance(image.get(80, 74), expected) <= 10f, "the fill lost the plate's shading")
         assertTrue(Colors.distance(image.get(160, 74), right) <= 10f, "the fill lost the plate's shading")
     }
+
+    @Test
+    fun `a flat bubble next to another line is filled solid without copying its ink`() {
+        val image = ArgbImage.filled(240, 160, Colors.opaque(254, 254, 254))
+        val ink = Colors.opaque(12, 12, 12)
+        val width = 180
+        val height = 60
+        val left = 30
+        val top = 30
+        val data = ByteArray(width * height)
+        for (stem in 0 until 6) {
+            val x0 = 40 + stem * 26
+            for (y in 40 until 68) {
+                for (x in x0 until x0 + 8) {
+                    image.set(x, y, ink)
+                    data[(y - top) * width + (x - left)] = 1
+                }
+            }
+        }
+        // The next line sits inside the ring around the mask, as it does on a tightly set bubble.
+        for (y in 74 until 96) {
+            for (x in 40 until 200) image.set(x, y, ink)
+        }
+        val mask = TextMask(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            data = data,
+            backgroundArgb = Colors.opaque(254, 254, 254),
+            backgroundContrast = 0f,
+            inkArgb = ink,
+            surfaceError = 0f,
+            inkColours = listOf(ink),
+        )
+
+        val stats = TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(image, mask)
+
+        assertEquals(EraseMode.SOLID, stats.mode)
+        for (y in 40 until 68) {
+            for (x in 40 until 200) {
+                if (data[(y - top) * width + (x - left)].toInt() == 0) continue
+                assertTrue(
+                    Colors.luminance(image.get(x, y)) > 245f,
+                    "masked pixel ($x,$y) kept a grey speckle: ${image.get(x, y)}",
+                )
+            }
+        }
+        assertEquals(ink, image.get(100, 80), "the next line outside the mask must stay untouched")
+    }
+
 }

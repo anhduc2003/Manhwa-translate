@@ -580,6 +580,12 @@ class TextEraser(
     /** Pixel-to-pixel variation of the clean paper in the ring just outside the mask. */
     private fun ringGrain(target: ArgbImage, mask: TextMask): Float {
         val distance = ringDistance(mask, RING_FAR + 1)
+        val inks = (mask.inkColours + listOf(mask.inkArgb, mask.secondaryInkArgb)).filter { it != 0 }.distinct()
+        fun groundAt(x: Int, y: Int): Int = mask.surface?.argbAt(x, y) ?: mask.backgroundArgb
+        fun letteringAt(pixel: Int, ground: Int): Boolean = inks.any { ink ->
+            Colors.distance(pixel, ink) < 72f ||
+                Colors.isOnColorAxis(pixel, ground, ink, residualLimit = 64f, minBlend = 0.10f)
+        }
         var sum = 0f
         var count = 0
         for (y in 0 until mask.height) {
@@ -587,18 +593,26 @@ class TextEraser(
                 val d = distance[y * mask.width + x]
                 if (d < RING_NEAR + 1 || d > RING_FAR) continue
                 val here = target.get(mask.left + x, mask.top + y)
+                val hereGround = groundAt(x, y)
+                if (letteringAt(here, hereGround)) continue
                 if (x + 1 < mask.width) {
                     val next = distance[y * mask.width + x + 1]
                     if (next >= RING_NEAR + 1 && next <= RING_FAR) {
-                        sum += Colors.distance(here, target.get(mask.left + x + 1, mask.top + y))
-                        count++
+                        val other = target.get(mask.left + x + 1, mask.top + y)
+                        if (!letteringAt(other, groundAt(x + 1, y))) {
+                            sum += Colors.distance(here, other)
+                            count++
+                        }
                     }
                 }
                 if (y + 1 < mask.height) {
                     val next = distance[(y + 1) * mask.width + x]
                     if (next >= RING_NEAR + 1 && next <= RING_FAR) {
-                        sum += Colors.distance(here, target.get(mask.left + x, mask.top + y + 1))
-                        count++
+                        val other = target.get(mask.left + x, mask.top + y + 1)
+                        if (!letteringAt(other, groundAt(x, y + 1))) {
+                            sum += Colors.distance(here, other)
+                            count++
+                        }
                     }
                 }
             }
@@ -617,6 +631,12 @@ class TextEraser(
      */
     private fun carryPaperGrain(target: ArgbImage, mask: TextMask) {
         val distance = ringDistance(mask, RING_FAR + 1)
+        val inks = (mask.inkColours + listOf(mask.inkArgb, mask.secondaryInkArgb)).filter { it != 0 }.distinct()
+        fun groundAt(x: Int, y: Int): Int = mask.surface?.argbAt(x, y) ?: mask.backgroundArgb
+        fun letteringAt(pixel: Int, ground: Int): Boolean = inks.any { ink ->
+            Colors.distance(pixel, ink) < 72f ||
+                Colors.isOnColorAxis(pixel, ground, ink, residualLimit = 64f, minBlend = 0.10f)
+        }
         val red = ArrayList<Int>(256)
         val green = ArrayList<Int>(256)
         val blue = ArrayList<Int>(256)
@@ -624,21 +644,26 @@ class TextEraser(
             for (x in 1 until mask.width - 1) {
                 val d = distance[y * mask.width + x]
                 if (d <= RING_NEAR || d > RING_FAR) continue
+                val pixel = target.get(mask.left + x, mask.top + y)
+                if (letteringAt(pixel, groundAt(x, y))) continue
                 var sumR = 0
                 var sumG = 0
                 var sumB = 0
+                var count = 0
                 for (dy in -1..1) {
                     for (dx in -1..1) {
-                        val pixel = target.get(mask.left + x + dx, mask.top + y + dy)
-                        sumR += Colors.red(pixel)
-                        sumG += Colors.green(pixel)
-                        sumB += Colors.blue(pixel)
+                        val other = target.get(mask.left + x + dx, mask.top + y + dy)
+                        if (letteringAt(other, groundAt(x + dx, y + dy))) continue
+                        sumR += Colors.red(other)
+                        sumG += Colors.green(other)
+                        sumB += Colors.blue(other)
+                        count++
                     }
                 }
-                val pixel = target.get(mask.left + x, mask.top + y)
-                red += (Colors.red(pixel) - sumR / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
-                green += (Colors.green(pixel) - sumG / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
-                blue += (Colors.blue(pixel) - sumB / 9).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                if (count < 4) continue
+                red += (Colors.red(pixel) - sumR / count).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                green += (Colors.green(pixel) - sumG / count).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
+                blue += (Colors.blue(pixel) - sumB / count).coerceIn(-GRAIN_LIMIT, GRAIN_LIMIT)
             }
         }
         if (red.size < 8) return

@@ -74,6 +74,13 @@ object RegionSplitter {
         for (index in 1 until lines.size) {
             val upper = lines[index - 1]
             val lower = lines[index]
+            // OCR boxes of tightly set lines can overlap vertically. Two separate bubbles never
+            // do, and testing a negative gap reads the lettering of one line as the other's
+            // background, cutting one bubble into fragments.
+            if (upper.box.bottom > lower.box.top) {
+                current += lower
+                continue
+            }
             val gap = lower.box.top - upper.box.bottom
             if (gap > threshold ||
                 crossesOutline(image, upper, lower, options) ||

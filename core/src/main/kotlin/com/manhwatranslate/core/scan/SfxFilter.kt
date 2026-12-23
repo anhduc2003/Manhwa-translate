@@ -104,6 +104,10 @@ object SfxFilter {
             reasons += "số đơn trên nền tranh tối"
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
+        if (digitOnly && region.box.height > region.box.width * 3 && region.box.width <= 24) {
+            reasons += "số đơn trên nét dọc"
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
         val capsOnly = region.text.any { it.isLetter() } && region.text.none { it.isLowerCase() }
         val displayType = (letters <= 2 && relativeHeight > 0.06f) ||
             (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && capsOnly)

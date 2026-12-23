@@ -1,5 +1,6 @@
 package com.manhwatranslate.core.pipeline
 
+import com.manhwatranslate.core.erase.GlyphSegmenter
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.core.image.ArgbImage
@@ -37,5 +38,44 @@ class PaperHaloCleanupTest {
         assertEquals(paper, image.get(51, 50), "the ghost beside the mask was not cleaned")
         assertEquals(dark, image.get(52, 50), "dark artwork beside the mask must survive")
         assertEquals(ghostBeside, image.get(5, 5), "pixels outside the text box must survive")
+    }
+
+    @Test
+    fun `small ink specks inside a closed bubble are cleared while larger art survives`() {
+        val paper = Colors.opaque(255, 255, 255)
+        val ink = Colors.opaque(0, 0, 0)
+        val image = ArgbImage.filled(100, 100, paper)
+        for (y in 30 until 35) {
+            for (x in 30 until 35) image.set(x, y, ink)
+        }
+        for (y in 55 until 75) {
+            for (x in 55 until 75) image.set(x, y, ink)
+        }
+        val width = 60
+        val height = 60
+        val frame = GlyphSegmenter.Frame(
+            ring = ByteArray(width * height),
+            interior = ByteArray(width * height) { 1 },
+            ringBounds = null,
+            interiorBounds = RectI(0, 0, width, height),
+            openToEdge = false,
+        )
+        val mask = TextMask(
+            left = 20,
+            top = 20,
+            width = width,
+            height = height,
+            data = ByteArray(width * height),
+            backgroundArgb = paper,
+            backgroundContrast = 0f,
+            inkArgb = ink,
+            surfaceError = 0f,
+            frame = frame,
+        )
+
+        cleanBubbleSpecks(image, mask, mask)
+
+        assertEquals(paper, image.get(32, 32), "a small leftover speck inside the bubble was not cleared")
+        assertEquals(ink, image.get(60, 60), "a larger drawing inside the bubble must survive")
     }
 }

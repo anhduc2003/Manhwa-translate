@@ -112,4 +112,26 @@ class RegionBoxExtenderTest {
         assertTrue(extended.box.bottom > 122, "the tail below the box was left out: ${extended.box}")
         assertTrue(extended.box.bottom < 144, "the next line was taken into the box: ${extended.box}")
     }
+
+    @Test
+    fun `a glyph clipped off the right edge of a horizontal line is included`() {
+        val image = page()
+        for (y in 104 until 126) {
+            for (x in 100 until 180 step 4) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        for (y in 104 until 126) {
+            for (x in 190 until 198) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 182, 130),
+            lines = listOf(TextLine(RectI(100, 100, 182, 130), "COND")),
+            text = "COND",
+        )
+
+        val extended = RegionBoxExtender.extend(image, region)
+
+        assertTrue(extended.box.right > 182, "the clipped tail was left outside ${extended.box}")
+        assertTrue(extended.box.right < 220, "the wall past the tail was taken into the box: ${extended.box}")
+    }
 }

@@ -129,4 +129,57 @@ class ContainerRingTest {
         )
         assertNull(ring)
     }
+
+    @Test
+    fun `an ellipse that cuts through the text box is rejected in favour of the hull band`() {
+        // A wide bubble whose wall is far outside the text crop: the fitted ellipse must still
+        // enclose the whole text box. An ellipse that cuts through a corner of the box would clip
+        // the lettering instead of protecting the wall.
+        val width = 320
+        val height = 180
+        val pixels = IntArray(width * height) { paper }
+        val mask = ByteArray(width * height)
+        val cx = 160f
+        val cy = 90f
+        val rx = 150f
+        val ry = 80f
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val dx = (x + 0.5f - cx) / rx
+                val dy = (y + 0.5f - cy) / ry
+                val q = sqrt(dx * dx + dy * dy)
+                val distance = kotlin.math.abs(q - 1f) * minOf(rx, ry)
+                if (distance <= 1.6f) pixels[y * width + x] = ink
+            }
+        }
+        for (y in 60 until 72) {
+            for (x in 60 until 260) {
+                pixels[y * width + x] = ink
+                mask[y * width + x] = 1
+            }
+        }
+        val image = ArgbImage(width, height, pixels)
+        val ring = ContainerRing.detect(
+            image = image,
+            left = 0,
+            top = 0,
+            width = width,
+            height = height,
+            mask = mask,
+            roi = ByteArray(width * height),
+            corridor = BooleanArray(width * height),
+            box = RectI(60, 60, 260, 72),
+            paper = paper,
+            bandPx = 4,
+        )
+        assertNotNull(ring)
+        val outline = ring!!
+        for (y in 60 until 72) {
+            for (x in 60 until 260) {
+                if (mask[y * width + x].toInt() == 0) continue
+                assertEquals(0, outline[y * width + x].toInt(), "interior lettering at ($x,$y) was clipped")
+            }
+        }
+    }
+
 }
