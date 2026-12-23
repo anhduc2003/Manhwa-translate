@@ -6,8 +6,10 @@ import com.manhwatranslate.core.erase.BackgroundFiller
 import com.manhwatranslate.core.erase.EraseMode
 import com.manhwatranslate.core.erase.EraseOptions
 import com.manhwatranslate.core.erase.EraseQualityInspector
+import com.manhwatranslate.core.erase.HarmonicFill
 import com.manhwatranslate.core.erase.ImageQualityInspector
 import com.manhwatranslate.core.erase.InkColorEstimator
+import com.manhwatranslate.core.erase.StylizedLetteringMask
 import com.manhwatranslate.core.erase.TextEraser
 import com.manhwatranslate.core.erase.TextMask
 import com.manhwatranslate.core.erase.TextMaskBuilder
@@ -2314,10 +2316,22 @@ class TranslationPipeline(
             val regionBottom = region.box.bottom + pageOffsetY
             val pageFurniture = regionBottom <= pageHeight * 0.15f ||
                 regionTop >= pageHeight * 0.85f
-            if ((region.box.height > page.width * 0.15f &&
-                    mask.coverage() > 0.60f && mask.surfaceError > 30f) ||
+            var stylizedMask = false
+            if (region.box.height > page.width * 0.15f &&
+                mask.coverage() > 0.60f && mask.surfaceError > 30f
+            ) {
+                val built = StylizedLetteringMask.build(page, region)
+                if (built == null) {
+                    unerased += region
+                    continue
+                }
+                mask = built
+                stylizedMask = true
+            }
+            if (!stylizedMask && (
                 (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) ||
-                (pageFurniture && mask.surfaceError > 30f && region.letterCount <= 4)
+                    (pageFurniture && mask.surfaceError > 30f && region.letterCount <= 4)
+                )
             ) {
                 unerased += region
                 continue
@@ -2357,7 +2371,11 @@ class TranslationPipeline(
             var updated = measuredRegion(page, region, styleMask ?: mask, lettering)
             var usedContrastFallback = false
             var erased = maskRect(eraseMask)
-            eraser.erase(working, eraseMask)
+            if (stylizedMask) {
+                fillStylizedBackground(working, eraseMask, region.box)
+            } else {
+                eraser.erase(working, eraseMask)
+            }
 
             // A tilted UI panel or painted caption can make the normal colour fit mark a broad
             // background band and still leave half the words behind. When the mask reaches past its
@@ -2365,8 +2383,10 @@ class TranslationPipeline(
             // is the second opinion: it reads light/dark per line and keeps only glyph-shaped marks.
             val leftover = lineInkLeftover(page, working, region, mask)
             val reachBefore = maskReachOutsideBox(mask, region.box)
-            if ((reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
-                leftover > CONTRAST_FALLBACK_LEFTOVER
+            if (!stylizedMask && (
+                    (reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
+                        leftover > CONTRAST_FALLBACK_LEFTOVER
+                    )
             ) {
                 val fallback = maskBuilder.buildLineContrastFallback(page, region)?.let { clipped(it) }
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
@@ -2389,7 +2409,7 @@ class TranslationPipeline(
                     fillEraser.erase(working, eraseMask)
                 }
             }
-            if (residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
+            if (!stylizedMask && residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
                 val retry = maskBuilder.build(page, region, aggressiveMaskOptions, coverage)?.let { clipped(it) }
                 if (retry != null) {
                     eraser.erase(working, retry)
@@ -2412,8 +2432,10 @@ class TranslationPipeline(
                 restoreRegion(erased)
                 continue
             }
-            cleanPaperHalo(working, eraseMask, region.box)
-            cleanBubbleSpecks(working, eraseMask, mask)
+            if (!stylizedMask) {
+                cleanPaperHalo(working, eraseMask, region.box)
+                cleanBubbleSpecks(working, eraseMask, mask)
+            }
             if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
             val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
             if (maskQuality.hasWarnings) {
@@ -3002,11 +3024,330 @@ class TranslationPipeline(
 }
 
 /**
- * Removes the faint anti-aliased halo a flat bright bubble can leave around a glyph. Pixels
- * inside the text box that are in the mask or touch it, are still close to the paper colour,
- * and are nearly as bright as the paper are painted with the paper; a bubble outline or
- * artwork beside the lettering is left alone.
+ * Rebuilds the painted background behind stylized display lettering that was erased from
+ * artwork: a smoothed boundary patch supplies the colour gradient while the harmonic fill of the
+ * dilated glyph mask carries bokeh/sparkle detail, and the outer band feathers into the artwork.
  */
+internal fun fillStylizedBackground(image: ArgbImage, mask: TextMask, box: RectI) {
+    // The title sits inside a clean border. A Coons patch built from four smoothed boundary bands
+    // gives the low-frequency colour of the painted gradient without repeating the lettering
+    // silhouette; a harmonic fill on the dilated glyph mask carries the original bokeh/sparkle
+    // detail through the patch. Swapping the patch's low frequency onto the harmonic detail keeps
+    // circles continuous and matches the surrounding background on every side.
+    val fillRect = box.expanded(FILL_MARGIN).clamped(image.width, image.height) ?: return
+    val left = fillRect.left
+    val top = fillRect.top
+    val width = fillRect.width
+    val height = fillRect.height
+    if (width < 8 || height < 8) return
+    val right = left + width
+    val bottom = top + height
+
+    fun rowsBand(from: Int, to: Int, insideFrom: Int, insideTo: Int): IntRange {
+        val clampedFrom = from.coerceIn(0, image.height)
+        val clampedTo = to.coerceIn(0, image.height)
+        if (clampedTo - clampedFrom >= 2) return clampedFrom until clampedTo
+        val fallbackFrom = insideFrom.coerceIn(0, image.height)
+        val fallbackTo = insideTo.coerceIn(0, image.height)
+        return fallbackFrom until fallbackTo
+    }
+    fun colsBand(from: Int, to: Int, insideFrom: Int, insideTo: Int): IntRange {
+        val clampedFrom = from.coerceIn(0, image.width)
+        val clampedTo = to.coerceIn(0, image.width)
+        if (clampedTo - clampedFrom >= 2) return clampedFrom until clampedTo
+        val fallbackFrom = insideFrom.coerceIn(0, image.width)
+        val fallbackTo = insideTo.coerceIn(0, image.width)
+        return fallbackFrom until fallbackTo
+    }
+
+    val topRows = rowsBand(top - 20, top - 4, top + 4, top + 20)
+    val bottomRows = rowsBand(bottom + 4, bottom + 20, bottom - 20, bottom - 4)
+    val leftCols = colsBand(left - 18, left - 4, left + 4, left + 18)
+    val rightCols = colsBand(right + 4, right + 18, right - 18, right - 4)
+    if (topRows.isEmpty() || bottomRows.isEmpty() || leftCols.isEmpty() || rightCols.isEmpty()) return
+
+    val topProfile = smoothProfile(
+        medianProfile(sampleRows(image, left, width, topRows), radius = 24),
+        radius = 36,
+    )
+    val bottomProfile = smoothProfile(
+        medianProfile(sampleRows(image, left, width, bottomRows), radius = 24),
+        radius = 36,
+    )
+    val leftProfile = smoothProfile(
+        medianProfile(sampleCols(image, top, height, leftCols), radius = 12),
+        radius = 20,
+    )
+    val rightProfile = smoothProfile(
+        medianProfile(sampleCols(image, top, height, rightCols), radius = 12),
+        radius = 20,
+    )
+
+    val topLeftR = (topProfile[0] + leftProfile[0]) * 0.5f
+    val topLeftG = (topProfile[1] + leftProfile[1]) * 0.5f
+    val topLeftB = (topProfile[2] + leftProfile[2]) * 0.5f
+    val topRightIndex = (width - 1) * 3
+    val topRightR = (topProfile[topRightIndex] + rightProfile[0]) * 0.5f
+    val topRightG = (topProfile[topRightIndex + 1] + rightProfile[1]) * 0.5f
+    val topRightB = (topProfile[topRightIndex + 2] + rightProfile[2]) * 0.5f
+    val bottomLeftIndex = (height - 1) * 3
+    val bottomLeftR = (bottomProfile[0] + leftProfile[bottomLeftIndex]) * 0.5f
+    val bottomLeftG = (bottomProfile[1] + leftProfile[bottomLeftIndex + 1]) * 0.5f
+    val bottomLeftB = (bottomProfile[2] + leftProfile[bottomLeftIndex + 2]) * 0.5f
+    val bottomRightR = (bottomProfile[topRightIndex] + rightProfile[bottomLeftIndex]) * 0.5f
+    val bottomRightG = (bottomProfile[topRightIndex + 1] + rightProfile[bottomLeftIndex + 1]) * 0.5f
+    val bottomRightB = (bottomProfile[topRightIndex + 2] + rightProfile[bottomLeftIndex + 2]) * 0.5f
+
+    val harmonicMask = TextMask(
+        left = mask.left,
+        top = mask.top,
+        width = mask.width,
+        height = mask.height,
+        data = mask.data,
+        backgroundArgb = mask.backgroundArgb,
+        backgroundContrast = 0f,
+        inkArgb = 0,
+        surfaceError = 0f,
+    )
+    val harmonic = HarmonicFill.reconstruct(image, harmonicMask, passes = 10)
+
+    val blurRadius = 28
+    val pad = blurRadius + 2
+    val localRect = RectI(left - pad, top - pad, right + pad, bottom + pad)
+        .clamped(image.width, image.height) ?: return
+    val localWidth = localRect.width
+    val localHeight = localRect.height
+    if (localWidth.toLong() * localHeight > MAX_STYLIZED_FILL_PIXELS) return
+    val lowFrequencyPatch = FloatArray(localWidth * localHeight * 3)
+    val harmonicDetail = FloatArray(localWidth * localHeight * 3)
+    for (ly in 0 until localHeight) {
+        val pageY = localRect.top + ly
+        for (lx in 0 until localWidth) {
+            val pageX = localRect.left + lx
+            val pixel = image.get(pageX, pageY)
+            val index = (ly * localWidth + lx) * 3
+            val r = Colors.red(pixel).toFloat()
+            val g = Colors.green(pixel).toFloat()
+            val b = Colors.blue(pixel).toFloat()
+            lowFrequencyPatch[index] = r
+            lowFrequencyPatch[index + 1] = g
+            lowFrequencyPatch[index + 2] = b
+            val inMask = pageX >= mask.left && pageX < mask.right &&
+                pageY >= mask.top && pageY < mask.bottom &&
+                mask.data[(pageY - mask.top) * mask.width + (pageX - mask.left)].toInt() != 0
+            if (inMask) {
+                val filled = harmonic[(pageY - mask.top) * mask.width + (pageX - mask.left)]
+                harmonicDetail[index] = Colors.red(filled).toFloat()
+                harmonicDetail[index + 1] = Colors.green(filled).toFloat()
+                harmonicDetail[index + 2] = Colors.blue(filled).toFloat()
+            } else {
+                harmonicDetail[index] = r
+                harmonicDetail[index + 1] = g
+                harmonicDetail[index + 2] = b
+            }
+        }
+    }
+
+    val feather = minOf(FILL_FEATHER, width / 4, height / 4).coerceAtLeast(1)
+    val maxX = (width - 1).toFloat()
+    val maxY = (height - 1).toFloat()
+    for (y in 0 until height) {
+        val v = y / maxY
+        val pageY = top + y
+        val ly = pageY - localRect.top
+        for (x in 0 until width) {
+            val u = x / maxX
+            val pageX = left + x
+            val tIndex = x * 3
+            val lIndex = y * 3
+            val tR = topProfile[tIndex]
+            val tG = topProfile[tIndex + 1]
+            val tB = topProfile[tIndex + 2]
+            val bR = bottomProfile[tIndex]
+            val bG = bottomProfile[tIndex + 1]
+            val bB = bottomProfile[tIndex + 2]
+            val lR = leftProfile[lIndex]
+            val lG = leftProfile[lIndex + 1]
+            val lB = leftProfile[lIndex + 2]
+            val rR = rightProfile[lIndex]
+            val rG = rightProfile[lIndex + 1]
+            val rB = rightProfile[lIndex + 2]
+            val cornerWeight = (1f - u) * (1f - v)
+            val topRightWeight = u * (1f - v)
+            val bottomLeftWeight = (1f - u) * v
+            val bottomRightWeight = u * v
+            val patchR = (1f - v) * tR + v * bR + (1f - u) * lR + u * rR -
+                (cornerWeight * topLeftR + topRightWeight * topRightR +
+                    bottomLeftWeight * bottomLeftR + bottomRightWeight * bottomRightR)
+            val patchG = (1f - v) * tG + v * bG + (1f - u) * lG + u * rG -
+                (cornerWeight * topLeftG + topRightWeight * topRightG +
+                    bottomLeftWeight * bottomLeftG + bottomRightWeight * bottomRightG)
+            val patchB = (1f - v) * tB + v * bB + (1f - u) * lB + u * rB -
+                (cornerWeight * topLeftB + topRightWeight * topRightB +
+                    bottomLeftWeight * bottomLeftB + bottomRightWeight * bottomRightB)
+            val original = image.get(pageX, pageY)
+            val depth = minOf(x, width - 1 - x, y, height - 1 - y)
+            val alpha = if (depth < feather) (depth + 0.5f) / feather else 1f
+            val outR = Colors.red(original) + (patchR - Colors.red(original)) * alpha
+            val outG = Colors.green(original) + (patchG - Colors.green(original)) * alpha
+            val outB = Colors.blue(original) + (patchB - Colors.blue(original)) * alpha
+            val index = ((ly) * localWidth + (pageX - localRect.left)) * 3
+            lowFrequencyPatch[index] = outR
+            lowFrequencyPatch[index + 1] = outG
+            lowFrequencyPatch[index + 2] = outB
+        }
+    }
+
+    val blurredPatch = boxBlur(lowFrequencyPatch, localWidth, localHeight, blurRadius)
+    val blurredHarmonic = boxBlur(harmonicDetail, localWidth, localHeight, blurRadius)
+    for (y in 0 until height) {
+        val pageY = top + y
+        val ly = pageY - localRect.top
+        for (x in 0 until width) {
+            val pageX = left + x
+            val depth = minOf(x, width - 1 - x, y, height - 1 - y)
+            if (depth < 2) continue
+            val index = (ly * localWidth + (pageX - localRect.left)) * 3
+            val r = (blurredPatch[index] + harmonicDetail[index] - blurredHarmonic[index]).toInt().coerceIn(0, 255)
+            val g = (blurredPatch[index + 1] + harmonicDetail[index + 1] - blurredHarmonic[index + 1]).toInt().coerceIn(0, 255)
+            val b = (blurredPatch[index + 2] + harmonicDetail[index + 2] - blurredHarmonic[index + 2]).toInt().coerceIn(0, 255)
+            val original = image.get(pageX, pageY)
+            image.set(pageX, pageY, Colors.pack(Colors.alpha(original), r, g, b))
+        }
+    }
+}
+
+private const val FILL_MARGIN = 10
+private const val FILL_FEATHER = 6
+private const val MAX_STYLIZED_FILL_PIXELS = 1_500_000L
+
+private fun boxBlur(source: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
+    var current = source.copyOf()
+    var scratch = FloatArray(source.size)
+    val window = (2 * radius + 1).toFloat()
+    repeat(3) {
+        for (y in 0 until height) {
+            val row = y * width
+            for (channel in 0 until 3) {
+                var sum = 0f
+                for (dx in -radius..radius) {
+                    val xx = dx.coerceIn(0, width - 1)
+                    sum += current[(row + xx) * 3 + channel]
+                }
+                for (x in 0 until width) {
+                    scratch[(row + x) * 3 + channel] = sum / window
+                    val remove = (x - radius).coerceIn(0, width - 1)
+                    val add = (x + radius + 1).coerceIn(0, width - 1)
+                    sum += current[(row + add) * 3 + channel] - current[(row + remove) * 3 + channel]
+                }
+            }
+        }
+        for (x in 0 until width) {
+            for (channel in 0 until 3) {
+                var sum = 0f
+                for (dy in -radius..radius) {
+                    val yy = dy.coerceIn(0, height - 1)
+                    sum += scratch[(yy * width + x) * 3 + channel]
+                }
+                for (y in 0 until height) {
+                    current[(y * width + x) * 3 + channel] = sum / window
+                    val remove = (y - radius).coerceIn(0, height - 1)
+                    val add = (y + radius + 1).coerceIn(0, height - 1)
+                    sum += scratch[(add * width + x) * 3 + channel] - scratch[(remove * width + x) * 3 + channel]
+                }
+            }
+        }
+    }
+    return current
+}
+
+private fun sampleRows(image: ArgbImage, left: Int, width: Int, rows: IntRange): FloatArray {
+    val profile = FloatArray(width * 3)
+    val count = rows.last - rows.first + 1
+    for (x in 0 until width) {
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (y in rows) {
+            val pixel = image.get(left + x, y)
+            r += Colors.red(pixel)
+            g += Colors.green(pixel)
+            b += Colors.blue(pixel)
+        }
+        val index = x * 3
+        profile[index] = r.toFloat() / count
+        profile[index + 1] = g.toFloat() / count
+        profile[index + 2] = b.toFloat() / count
+    }
+    return profile
+}
+
+private fun sampleCols(image: ArgbImage, top: Int, height: Int, cols: IntRange): FloatArray {
+    val profile = FloatArray(height * 3)
+    val count = cols.last - cols.first + 1
+    for (y in 0 until height) {
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (x in cols) {
+            val pixel = image.get(x, top + y)
+            r += Colors.red(pixel)
+            g += Colors.green(pixel)
+            b += Colors.blue(pixel)
+        }
+        val index = y * 3
+        profile[index] = r.toFloat() / count
+        profile[index + 1] = g.toFloat() / count
+        profile[index + 2] = b.toFloat() / count
+    }
+    return profile
+}
+
+private fun medianProfile(profile: FloatArray, radius: Int): FloatArray {
+    val count = profile.size / 3
+    if (count <= 1 || radius <= 0) return profile
+    val r = minOf(radius, count - 1)
+    val window = FloatArray(2 * r + 1)
+    val out = FloatArray(profile.size)
+    for (i in 0 until count) {
+        for (channel in 0 until 3) {
+            for (d in -r..r) {
+                val j = (i + d).coerceIn(0, count - 1)
+                window[d + r] = profile[j * 3 + channel]
+            }
+            window.sort()
+            out[i * 3 + channel] = window[r]
+        }
+    }
+    return out
+}
+
+private fun smoothProfile(profile: FloatArray, radius: Int): FloatArray {
+    val count = profile.size / 3
+    if (count <= 1 || radius <= 0) return profile
+    val out = FloatArray(profile.size)
+    for (i in 0 until count) {
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var weight = 0f
+        for (d in -radius..radius) {
+            val j = (i + d).coerceIn(0, count - 1)
+            val w = (radius + 1 - kotlin.math.abs(d)).toFloat()
+            val index = j * 3
+            r += profile[index] * w
+            g += profile[index + 1] * w
+            b += profile[index + 2] * w
+            weight += w
+        }
+        val index = i * 3
+        out[index] = r / weight
+        out[index + 1] = g / weight
+        out[index + 2] = b / weight
+    }
+    return out
+}
+
 /**
  * Removes the tiny opaque fragments a mask left behind inside a closed, flat paper bubble
  * (a clipped word tail, a dot of a line OCR dropped). Only small isolated marks close to the
@@ -3083,6 +3424,12 @@ internal fun cleanBubbleSpecks(image: ArgbImage, mask: TextMask, frameMask: Text
     }
 }
 
+/**
+ * Removes the faint anti-aliased halo a flat bright bubble can leave around a glyph. Pixels
+ * inside the text box that are in the mask or touch it, are still close to the paper colour,
+ * and are nearly as bright as the paper are painted with the paper; a bubble outline or
+ * artwork beside the lettering is left alone.
+ */
 internal fun cleanPaperHalo(image: ArgbImage, mask: TextMask, box: RectI) {
     if (mask.surfaceError > 18f) return
     val paper = mask.backgroundArgb
