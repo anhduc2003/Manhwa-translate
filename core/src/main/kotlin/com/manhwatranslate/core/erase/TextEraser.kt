@@ -580,6 +580,17 @@ class TextEraser(
     /** Pixel-to-pixel variation of the clean paper in the ring just outside the mask. */
     private fun ringGrain(target: ArgbImage, mask: TextMask): Float {
         val distance = ringDistance(mask, RING_FAR + 1)
+        val ring = mask.frame?.ring
+        val preserved = mask.preserved
+        val surface = mask.surface
+        val maxPaperOffset = 120f
+        fun isPaper(x: Int, y: Int, color: Int): Boolean {
+            val idx = y * mask.width + x
+            if (ring != null && ring[idx].toInt() != 0) return false
+            if (preserved != null && preserved[idx].toInt() != 0) return false
+            val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
+            return Colors.distance(color, paper) <= maxPaperOffset
+        }
         var sum = 0f
         var count = 0
         for (y in 0 until mask.height) {
@@ -587,18 +598,25 @@ class TextEraser(
                 val d = distance[y * mask.width + x]
                 if (d < RING_NEAR + 1 || d > RING_FAR) continue
                 val here = target.get(mask.left + x, mask.top + y)
+                if (!isPaper(x, y, here)) continue
                 if (x + 1 < mask.width) {
                     val next = distance[y * mask.width + x + 1]
                     if (next >= RING_NEAR + 1 && next <= RING_FAR) {
-                        sum += Colors.distance(here, target.get(mask.left + x + 1, mask.top + y))
-                        count++
+                        val right = target.get(mask.left + x + 1, mask.top + y)
+                        if (isPaper(x + 1, y, right)) {
+                            sum += Colors.distance(here, right)
+                            count++
+                        }
                     }
                 }
                 if (y + 1 < mask.height) {
                     val next = distance[(y + 1) * mask.width + x]
                     if (next >= RING_NEAR + 1 && next <= RING_FAR) {
-                        sum += Colors.distance(here, target.get(mask.left + x, mask.top + y + 1))
-                        count++
+                        val down = target.get(mask.left + x, mask.top + y + 1)
+                        if (isPaper(x, y + 1, down)) {
+                            sum += Colors.distance(here, down)
+                            count++
+                        }
                     }
                 }
             }
@@ -714,9 +732,11 @@ class TextEraser(
         val fitted = surface.takeIf { options.matchBackground }
         val pixels = target.pixels
         val width = mask.width
+        val preserved = mask.preserved
         var erased = 0
         for (index in mask.data.indices) {
             if (mask.data[index].toInt() == 0) continue
+            if (preserved != null && preserved[index].toInt() != 0) continue
             val x = index % width
             val y = index / width
             val color = fitted?.argbAt(x, y) ?: mask.backgroundArgb
@@ -807,6 +827,12 @@ class TextEraser(
             grown
         } else {
             mask.data
+        }
+        // Paint back only what the page may lose: the bubble's own wall is inside the box the model
+        // repaints, so it has to be taken out of the model's mask or the outline goes with it.
+        val preserved = mask.preserved
+        if (preserved != null) {
+            for (index in modelData.indices) if (preserved[index].toInt() != 0) modelData[index] = 0
         }
         val local = TextMask(
             left = mask.left,
@@ -909,6 +935,7 @@ class TextEraser(
         val source = ArgbImage(target.width, target.height, target.pixels.copyOf())
         var written = 0
         val ring = mask.frame?.ring
+        val preserved = mask.preserved
         // The glyph mask stops at the black body of the lettering. The outline around it is the
         // same white as a page or a bright bubble, so measuring it as a second ink fails exactly
         // where it matters; growing the mask by the outline's width covers it geometrically.
@@ -964,6 +991,7 @@ class TextEraser(
                     val local = localY * mask.width + localX
                     if (grown[local].toInt() == 0) continue
                     if (ring != null && ring[local].toInt() != 0) continue
+                    if (preserved != null && preserved[local].toInt() != 0) continue
                     val colour = if (horizontal != null) {
                         val share = (x - line.left).toFloat() / line.width.coerceAtLeast(1)
                         val side = Colors.blend(horizontal.first, horizontal.second, share.coerceIn(0f, 1f))
@@ -1315,12 +1343,16 @@ class TextEraser(
         var painted = 0
 
         val roi = mask.roiMask
+        val ring = mask.frame?.ring
+        val preserved = mask.preserved
         repeat(2) { pass ->
             val replacements = ArrayList<Pair<Int, Int>>()
             for (y in 0 until height) {
                 for (x in 0 until width) {
                     val idx = y * width + x
                     if (mask.data[idx].toInt() != 0) continue
+                    if (ring != null && nearRing(ring, x, y, width, height)) continue
+                    if (preserved != null && nearRing(preserved, x, y, width, height)) continue
                     if (roi != null && !nearRoi(roi, x, y, width, height)) continue
                     if (!nearMask(mask, x, y, width, height, radius = 2)) continue
                     val pageIndex = (mask.top + y) * pageWidth + mask.left + x
@@ -1340,6 +1372,20 @@ class TextEraser(
             if (replacements.isEmpty() || pass == 1) return painted
         }
         return painted
+    }
+
+    private fun nearRing(ring: ByteArray, x: Int, y: Int, width: Int, height: Int): Boolean {
+        if (ring[y * width + x].toInt() != 0) return true
+        for (dy in -1..1) {
+            val ny = y + dy
+            if (ny < 0 || ny >= height) continue
+            for (dx in -1..1) {
+                val nx = x + dx
+                if (nx < 0 || nx >= width) continue
+                if (ring[ny * width + nx].toInt() != 0) return true
+            }
+        }
+        return false
     }
 
     private fun nearRoi(roi: ByteArray, x: Int, y: Int, width: Int, height: Int): Boolean {

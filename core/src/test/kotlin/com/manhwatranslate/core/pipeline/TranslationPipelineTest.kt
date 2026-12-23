@@ -920,4 +920,43 @@ class TranslationPipelineTest {
             )
         }
     }
+
+    @Test
+    fun `contained fragment inside grouped bubble is merged instead of overlapping`() = runBlocking {
+        val image = ArgbImage.filled(360, 260, Colors.opaque(255, 255, 255))
+        val ink = Colors.opaque(14, 14, 14)
+        for (y in 44 until 68) {
+            for (x in 55 until 295) if ((x - 55) % 10 < 5) image.set(x, y, ink)
+        }
+        for (y in 86 until 110) {
+            for (x in 64 until 126) if ((x - 64) % 10 < 5) image.set(x, y, ink)
+            for (x in 154 until 286) if ((x - 154) % 10 < 5) image.set(x, y, ink)
+        }
+        val recognizer = object : TileRecognizer {
+            override suspend fun recognize(tile: ImageTile, script: SourceScript): List<TextRegion> = listOf(
+                TextRegion(
+                    id = 0,
+                    box = RectI(50, 40, 300, 70),
+                    lines = listOf(TextLine(RectI(50, 40, 300, 70), "SUCKING MY TITS")),
+                    text = "SUCKING MY TITS",
+                ),
+                TextRegion(
+                    id = 1,
+                    box = RectI(150, 84, 290, 114),
+                    lines = listOf(TextLine(RectI(150, 84, 290, 114), "THAT")),
+                    text = "THAT",
+                ),
+                TextRegion(
+                    id = 2,
+                    box = RectI(60, 84, 130, 114),
+                    lines = listOf(TextLine(RectI(60, 84, 130, 114), "LIKE")),
+                    text = "LIKE",
+                    rotationDegrees = 12f,
+                ),
+            )
+        }
+        val result = pipeline(ocr = recognizer).process(image, PipelineOptions())
+        assertEquals(1, result.regions.size, "contained tilted fragment must merge into the bubble region")
+        assertTrue(result.regions.first().text.contains("LIKE"))
+    }
 }

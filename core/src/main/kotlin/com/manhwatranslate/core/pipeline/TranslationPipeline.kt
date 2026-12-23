@@ -1671,6 +1671,46 @@ class TranslationPipeline(
         return kept
     }
 
+    private fun mergeContainedRegions(regions: List<TextRegion>): List<TextRegion> {
+        if (regions.size < 2) return regions
+        val ordered = regions.sortedByDescending { it.box.area }
+        val kept = ArrayList<TextRegion>(ordered.size)
+        for (region in ordered) {
+            val containerIndex = kept.indexOfFirst { existing ->
+                region.box.coverageBy(existing.box) >= 0.70f
+            }
+            if (containerIndex < 0) {
+                kept += region
+                continue
+            }
+            val container = kept[containerIndex]
+            val mergedLines = ArrayList(container.lines)
+            for (line in region.lines) {
+                val alreadyCovered = mergedLines.any { existingLine ->
+                    line.box.coverageBy(existingLine.box) >= 0.55f ||
+                        existingLine.box.iou(line.box) >= 0.40f ||
+                        (line.text.isNotBlank() && existingLine.text.equals(line.text, ignoreCase = true) &&
+                            existingLine.box.intersects(line.box))
+                }
+                if (!alreadyCovered) mergedLines += line
+            }
+            val sortedLines = mergedLines.sortedWith(
+                compareBy<com.manhwatranslate.core.model.TextLine> { it.box.top }.thenBy { it.box.left },
+            )
+            val text = if (sortedLines.isNotEmpty()) {
+                sortedLines.joinToString(" ") { it.text }.trim()
+            } else {
+                container.text
+            }
+            kept[containerIndex] = container.copy(
+                box = container.box.union(region.box),
+                lines = sortedLines,
+                text = text,
+            )
+        }
+        return kept.mapIndexed { index, region -> region.copy(id = index) }
+    }
+
     private fun overlaps(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
         val left = maxOf(a.left, b.left)
         val top = maxOf(a.top, b.top)
@@ -1775,10 +1815,12 @@ class TranslationPipeline(
         // Two balloons can overlap until their outlines hide the seam; the outer notch still tells
         // them apart, and translating the union as one sentence puts two speakers in one bubble.
         val balloons = if (profile.verticalColumns) BubbleContourSplitter.split(page, joined) else joined
-        val split = RegionSplitter.split(
-            page,
-            balloons,
-            splitterOptions.copy(verticalColumns = profile.verticalColumns),
+        val split = mergeContainedRegions(
+            RegionSplitter.split(
+                page,
+                balloons,
+                splitterOptions.copy(verticalColumns = profile.verticalColumns),
+            ),
         )
             .filter { region ->
                 val center = (region.box.top + region.box.bottom) / 2
@@ -2463,6 +2505,15 @@ class TranslationPipeline(
             val targetRow = (mask.top + y - top) * width + (mask.left - left)
             java.lang.System.arraycopy(mask.data, sourceRow, data, targetRow, mask.width)
         }
+        val preserved = mask.preserved?.let { source ->
+            ByteArray(width * height).also { crop ->
+                for (y in 0 until mask.height) {
+                    val from = y * mask.width
+                    val to = (mask.top + y - top) * width + (mask.left - left)
+                    java.lang.System.arraycopy(source, from, crop, to, mask.width)
+                }
+            }
+        }
         if (region.rotationDegrees != 0f && region.uprightWidthPx > 0 && region.uprightHeightPx > 0) {
             // A turned line's axis-aligned box clips its ends: the right side of a phone message
             // sits above the left side by twenty pixels or more, outside the box the OCR reported.
@@ -2494,6 +2545,11 @@ class TranslationPipeline(
                 }
             }
         }
+        // The wider fill must still leave the container's wall where the artist drew it: the box
+        // reaches over the outline, and erasing it there is the hole the reader sees first.
+        if (preserved != null) {
+            for (index in data.indices) if (preserved[index].toInt() != 0) data[index] = 0
+        }
         return TextMask(
             left = left,
             top = top,
@@ -2510,6 +2566,7 @@ class TranslationPipeline(
             roiMask = null,
             inkColours = mask.inkColours,
             pagePixelsInMask = mask.pagePixelsInMask,
+            preserved = preserved,
             lineBoxes = mask.lineBoxes,
         )
     }
@@ -2580,11 +2637,14 @@ class TranslationPipeline(
         }
         val surface = mask.surface
         val roi = mask.roiMask
+        val preserved = mask.preserved
         var total = 0
         var leftover = 0
         for (y in 0 until mask.height) {
             for (x in 0 until mask.width) {
                 val idx = y * mask.width + x
+                // The container's own outline is ink the region must keep, not lettering left behind.
+                if (preserved != null && preserved[idx].toInt() != 0) continue
                 if (roi != null && roi[idx].toInt() == 0 && !nearRoiBorder(roi, x, y, mask.width, mask.height)) continue
                 val pixel = image.get(mask.left + x, mask.top + y)
                 val paper = surface?.argbAt(x, y) ?: mask.backgroundArgb
