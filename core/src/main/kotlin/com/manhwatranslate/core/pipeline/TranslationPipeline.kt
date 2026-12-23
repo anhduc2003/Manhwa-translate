@@ -1681,6 +1681,17 @@ class TranslationPipeline(
         return kept
     }
 
+    private fun overlapShare(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        if (right <= left || bottom <= top) return 0f
+        val intersection = (right - left).toFloat() * (bottom - top).toFloat()
+        val smallest = minOf(a.width.toFloat() * a.height.toFloat(), b.width.toFloat() * b.height.toFloat())
+        return if (smallest <= 0f) 0f else intersection / smallest
+    }
+
     private fun overlaps(a: com.manhwatranslate.core.geometry.RectI, b: com.manhwatranslate.core.geometry.RectI): Float {
         val left = maxOf(a.left, b.left)
         val top = maxOf(a.top, b.top)
@@ -2133,6 +2144,19 @@ class TranslationPipeline(
                 else -> kept += annotated
             }
         }
+        val creditSkipped = skipped.filter {
+            it.kind == RegionKind.CREDIT || it.kind == RegionKind.PAGE_NUMBER ||
+                it.kind == RegionKind.WATERMARK
+        }
+        if (creditSkipped.isNotEmpty()) {
+            val overlapping = kept.filter { region ->
+                creditSkipped.any { credit -> overlapShare(region.box, credit.box) >= 0.30f }
+            }
+            if (overlapping.isNotEmpty()) {
+                kept.removeAll(overlapping.toSet())
+                skipped += overlapping.map { region -> region.copy(kind = RegionKind.CREDIT) }
+            }
+        }
         val sfx = skipped.count { it.kind == RegionKind.SOUND_EFFECT }
         val credits = skipped.count {
             it.kind == RegionKind.CREDIT || it.kind == RegionKind.PAGE_NUMBER ||
@@ -2290,9 +2314,43 @@ class TranslationPipeline(
             val regionBottom = region.box.bottom + pageOffsetY
             val pageFurniture = regionBottom <= pageHeight * 0.15f ||
                 regionTop >= pageHeight * 0.85f
-            if (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) {
+            if ((region.box.height > page.width * 0.15f &&
+                    mask.coverage() > 0.60f && mask.surfaceError > 30f) ||
+                (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) ||
+                (pageFurniture && mask.surfaceError > 30f && region.letterCount <= 4)
+            ) {
                 unerased += region
                 continue
+            }
+            // A fallback or a refused region puts its rectangle back from the page. Two OCR
+            // regions can overlap around the same bubble (a block and one of its lines), so
+            // restoring the original page here would also put back text another region already
+            // erased. Keep the pre-region state of the area this region may touch and restore
+            // from that instead.
+            val backupBase = (eraseBounds ?: region.box).union(maskRect(mask))
+                .expanded(128)
+                .clamped(page.width, page.height)
+            val beforeRegion = backupBase?.let { working.crop(it) }
+            fun restoreRegion(rect: RectI) {
+                val clamped = rect.clamped(page.width, page.height) ?: return
+                val base = backupBase
+                if (base == null || beforeRegion == null) {
+                    restore(working, page, clamped)
+                    return
+                }
+                val left = maxOf(clamped.left, base.left)
+                val top = maxOf(clamped.top, base.top)
+                val right = minOf(clamped.right, base.right)
+                val bottom = minOf(clamped.bottom, base.bottom)
+                if (right > left && bottom > top) {
+                    val local = RectI(
+                        left - base.left,
+                        top - base.top,
+                        right - base.left,
+                        bottom - base.top,
+                    )
+                    working.blit(beforeRegion.crop(local), left, top)
+                }
             }
             var eraseMask = mask
             var lettering = estimateLettering(page, region, styleMask ?: mask, options)
@@ -2312,7 +2370,7 @@ class TranslationPipeline(
             ) {
                 val fallback = maskBuilder.buildLineContrastFallback(page, region)?.let { clipped(it) }
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
-                    restore(working, page, erased.union(maskRect(fallback)))
+                    restoreRegion(erased.union(maskRect(fallback)))
                     styleMask = fallback
                     eraseMask = clipped(fallbackFillMask(region, fallback, page))
                     lettering = estimateLettering(page, region, fallback, options)
@@ -2344,17 +2402,18 @@ class TranslationPipeline(
                 // rather than text: the page keeps the drawing and the region is reported, instead
                 // of one colour being laid over structure the artist put there.
                 unerased += region
-                restore(working, page, erased)
+                restoreRegion(erased)
                 continue
             }
             if (residualInkRatio(working, eraseMask) > UNERASED_RESIDUAL_LIMIT) {
                 // The fill could not lift the lettering, so the page is put back exactly as the
                 // artist drew it and the region is reported instead of being written over.
                 unerased += region
-                restore(working, page, erased)
+                restoreRegion(erased)
                 continue
             }
             cleanPaperHalo(working, eraseMask, region.box)
+            cleanBubbleSpecks(working, eraseMask, mask)
             if (eraseMask.pagePixelsInMask > 0) pagePixels[region.id] = eraseMask.pagePixelsInMask
             val maskQuality = EraseQualityInspector.inspect(eraseMask, region)
             if (maskQuality.hasWarnings) {
@@ -2948,6 +3007,82 @@ class TranslationPipeline(
  * and are nearly as bright as the paper are painted with the paper; a bubble outline or
  * artwork beside the lettering is left alone.
  */
+/**
+ * Removes the tiny opaque fragments a mask left behind inside a closed, flat paper bubble
+ * (a clipped word tail, a dot of a line OCR dropped). Only small isolated marks close to the
+ * measured ink are painted back to paper; drawings and the bubble's own outline are kept.
+ */
+internal fun cleanBubbleSpecks(image: ArgbImage, mask: TextMask, frameMask: TextMask) {
+    if (mask.surfaceError > 24f) return
+    val frame = frameMask.frame ?: return
+    if (frame.openToEdge) return
+    val paper = mask.backgroundArgb
+    if (Colors.luminance(paper) < 200f) return
+    val ink = mask.inkArgb
+    if (ink == 0 || Colors.distance(ink, paper) < 70f) return
+    val width = frameMask.width
+    val height = frameMask.height
+    val interior = frame.interior
+    val backgroundAt = { x: Int, y: Int ->
+        mask.surface?.argbAt(x - mask.left, y - mask.top) ?: paper
+    }
+    val mark = BooleanArray(width * height)
+    for (y in 0 until height) {
+        val row = y * width
+        val pageY = frameMask.top + y
+        for (x in 0 until width) {
+            val index = row + x
+            if (interior[index].toInt() == 0) continue
+            val pageX = frameMask.left + x
+            val pixel = image.get(pageX, pageY)
+            val background = backgroundAt(pageX, pageY)
+            if (Colors.distance(pixel, background) <= 48f) continue
+            if (Colors.luminance(pixel) >= Colors.luminance(background) - 38f) continue
+            if (Colors.distance(pixel, ink) >= Colors.distance(pixel, background) * 0.9f) continue
+            mark[index] = true
+        }
+    }
+    val seen = BooleanArray(width * height)
+    val queue = IntArray(width * height)
+    val component = IntArray(width * height)
+    for (start in mark.indices) {
+        if (!mark[start] || seen[start]) continue
+        var head = 0
+        var tail = 0
+        queue[tail++] = start
+        seen[start] = true
+        while (head < tail) {
+            val index = queue[head++]
+            component[head - 1] = index
+            val x = index % width
+            val y = index / width
+            if (x > 0 && mark[index - 1] && !seen[index - 1]) {
+                seen[index - 1] = true
+                queue[tail++] = index - 1
+            }
+            if (x + 1 < width && mark[index + 1] && !seen[index + 1]) {
+                seen[index + 1] = true
+                queue[tail++] = index + 1
+            }
+            if (y > 0 && mark[index - width] && !seen[index - width]) {
+                seen[index - width] = true
+                queue[tail++] = index - width
+            }
+            if (y + 1 < height && mark[index + width] && !seen[index + width]) {
+                seen[index + width] = true
+                queue[tail++] = index + width
+            }
+        }
+        if (tail > 320) continue
+        for (k in 0 until tail) {
+            val index = component[k]
+            val pageX = frameMask.left + index % width
+            val pageY = frameMask.top + index / width
+            image.set(pageX, pageY, backgroundAt(pageX, pageY))
+        }
+    }
+}
+
 internal fun cleanPaperHalo(image: ArgbImage, mask: TextMask, box: RectI) {
     if (mask.surfaceError > 18f) return
     val paper = mask.backgroundArgb

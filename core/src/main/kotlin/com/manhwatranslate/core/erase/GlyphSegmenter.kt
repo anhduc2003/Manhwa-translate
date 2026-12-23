@@ -209,7 +209,11 @@ class GlyphSegmenter(private val options: Options = Options()) {
         // which is what keeps the sparse rule below off the artist's artwork.
         val inkDepth = IntArray(size)
         for (index in 0 until size) {
-            if (strong[index] && matchesAnyInk(pixels[index], inkness[index], inks)) inkDepth[index] = 3
+            if (!strong[index]) continue
+            val x = index % width
+            val y = index / width
+            val background = surface?.argbAt(x, y) ?: paper
+            if (matchesAnyInk(pixels[index], inkness[index], background, inks)) inkDepth[index] = 3
         }
         for (y in 0 until height) {
             val row = y * width
@@ -287,9 +291,10 @@ class GlyphSegmenter(private val options: Options = Options()) {
                 if (y < top) top = y
                 if (y > bottom) bottom = y
                 val pixel = pixels[index]
-                if (matchesAnyInk(pixel, inkness[index], inks)) inkPixels++
+                val background = surface?.argbAt(x, y) ?: paper
+                if (matchesAnyInk(pixel, inkness[index], background, inks)) inkPixels++
                 if (sparseSeed[index]) bodyPixels++
-                if (roi[index].toInt() != 0 && isSeed(pixel, inks)) seeds++
+                if (roi[index].toInt() != 0 && isSeed(pixel, inks, background)) seeds++
                 if (x > 0) {
                     val neighbour = index - 1
                     if (strong[neighbour] && labels[neighbour] < 0) {
@@ -852,16 +857,27 @@ class GlyphSegmenter(private val options: Options = Options()) {
         return false
     }
 
-    private fun isSeed(pixel: Int, inks: List<Int>): Boolean {
+    private fun isOnInkAxis(pixel: Int, background: Int, ink: Int): Boolean {
+        if (Colors.saturation(background) >= 32 || Colors.saturation(ink) >= 32) {
+            return Colors.isOnColorAxis(pixel, background, ink, residualLimit = 60f, minBlend = 0.18f)
+        }
+        // Neutral ink measured as its anti-aliased rim (a grey cluster): the black core inside
+        // that rim still belongs to the stroke, while grey artwork between paper and ink does not.
+        return Colors.isOnColorAxis(pixel, background, ink, residualLimit = 60f, minBlend = 1.05f, maxBlend = 1.8f)
+    }
+
+    private fun isSeed(pixel: Int, inks: List<Int>, background: Int = 0): Boolean {
         for (ink in inks) {
             if (Colors.distance(pixel, ink) <= options.seedTolerance) return true
+            if (background != 0 && isOnInkAxis(pixel, background, ink)) return true
         }
         return false
     }
 
-    private fun matchesAnyInk(pixel: Int, inkness: Float, inks: List<Int>): Boolean {
+    private fun matchesAnyInk(pixel: Int, inkness: Float, background: Int, inks: List<Int>): Boolean {
         for (ink in inks) {
             if (Colors.distance(pixel, ink) <= options.seedTolerance) return true
+            if (isOnInkAxis(pixel, background, ink)) return true
             if (inkness > 24f && Colors.saturation(pixel) >= 40 &&
                 Colors.distance(pixel, ink) <= options.seedTolerance * 2.2f
             ) {
