@@ -60,6 +60,7 @@ import com.manhwatranslate.core.scan.HeatmapRegions
 import com.manhwatranslate.core.scan.ImageTiler
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.OcrResolution
+import com.manhwatranslate.core.scan.OcrTextMerge
 import com.manhwatranslate.core.scan.PanelGridDetector
 import com.manhwatranslate.core.scan.RegionClassifier
 import com.manhwatranslate.core.scan.RegionBoxExtender
@@ -1671,14 +1672,27 @@ class TranslationPipeline(
                 val threshold = if (isTilted && other.rotationDegrees == 0f) 0.25f else 0.45f
                 if (overlap <= threshold) continue
                 duplicate = true
+                val sameOrientation = isTilted == (other.rotationDegrees != 0f)
+                if (sameOrientation && !isTilted && OcrTextMerge.compatible(other.text, region.text)) {
+                    // Two level readings of the same line: one may have missed the first or last
+                    // word the other caught. Merge the words instead of dropping one reading.
+                    val lines = RegionMerger.dedupeLines(other.lines + region.lines)
+                    kept[index] = other.copy(
+                        box = other.box.union(region.box),
+                        lines = lines,
+                        text = OcrTextMerge.merge(other.text, region.text),
+                        confidence = maxOf(other.confidence ?: 0f, region.confidence ?: 0f),
+                        script = if (other.script == SourceScript.AUTO) region.script else other.script,
+                    )
+                    break
+                }
                 val replaceLevelFragment = isTilted &&
                     other.rotationDegrees == 0f &&
                     other.letterCount <= 2 &&
                     region.lines.size <= 1 &&
                     region.uprightWidthPx >= other.box.width * 2 &&
                     region.letterCount >= maxOf(6, other.letterCount * 4)
-                val fullerSameOrientation = (isTilted == (other.rotationDegrees != 0f)) &&
-                    region.letterCount > other.letterCount
+                val fullerSameOrientation = sameOrientation && region.letterCount > other.letterCount
                 // The level pass read the same line as a tall rectangle. The turned pass carries
                 // its angle and the lettering's upright size, which is what the layout and the
                 // compositor need, so it wins even when both read the same number of letters.
@@ -1797,7 +1811,14 @@ class TranslationPipeline(
         val refined = RegionMerger.refine(raw, mergerOptions)
         val withMissed = if (proposals != null) {
             val extra = recognizeMissed(page, refined, proposals, options, onProgress, pageOffsetY)
-            if (extra.isEmpty()) refined else RegionMerger.refine(refined + extra, mergerOptions)
+            if (extra.isEmpty()) {
+                refined
+            } else {
+                // The extra crops overlap the lines the first pass already read. Merge the
+                // compatible readings and drop the duplicates before grouping, or one caption
+                // arrives as its own words repeated in a different order.
+                RegionMerger.refine(dedupe(refined + extra), mergerOptions)
+            }
         } else {
             refined
         }

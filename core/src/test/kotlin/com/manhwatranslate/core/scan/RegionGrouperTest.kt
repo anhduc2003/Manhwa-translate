@@ -74,6 +74,65 @@ class RegionGrouperTest {
     }
 
     @Test
+    fun `a touching word fragment on the same row joins its line`() {
+        val image = whitePage()
+        val line = block(RectI(80, 100, 300, 130), "TOI DA KHONG", 0)
+        val fragment = block(RectI(300, 100, 340, 130), "NGHI", 1)
+        val grouped = RegionGrouper.group(image, listOf(line, fragment))
+        assertEquals(1, grouped.size, grouped.joinToString())
+        assertEquals("TOI DA KHONG NGHI", grouped.first().text)
+    }
+
+    @Test
+    fun `a numeric fragment is not folded into the dialogue`() {
+        val image = whitePage()
+        val line = block(RectI(80, 100, 300, 130), "MY PEACEFUL DAYS", 0)
+        val number = block(RectI(300, 100, 330, 130), "7006", 1)
+        val grouped = RegionGrouper.group(image, listOf(line, number))
+        assertEquals(2, grouped.size, grouped.joinToString())
+    }
+
+    @Test
+    fun `a word already inside a multi-line block is dropped`() {
+        val image = whitePage()
+        val block = TextRegion(
+            id = 0,
+            box = RectI(80, 100, 320, 190),
+            lines = listOf(
+                TextLine(RectI(80, 100, 320, 130), "STILL, IF I CUT IN"),
+                TextLine(RectI(80, 138, 320, 168), "ALL OF A SUDDEN"),
+            ),
+            text = "STILL, IF I CUT IN ALL OF A SUDDEN",
+        )
+        val duplicate = block(RectI(90, 102, 150, 128), "STILL", 1)
+        val grouped = RegionGrouper.group(image, listOf(block, duplicate))
+        assertEquals(1, grouped.size, grouped.joinToString())
+        assertEquals("STILL, IF I CUT IN ALL OF A SUDDEN", grouped.first().text)
+    }
+
+    @Test
+    fun `a contained word fragment joins its line in reading order`() {
+        val image = whitePage()
+        val block = TextRegion(
+            id = 0,
+            box = RectI(80, 100, 300, 190),
+            lines = listOf(
+                TextLine(RectI(80, 100, 300, 130), "EVEN IF YOU SAY THAT"),
+                TextLine(RectI(80, 138, 280, 168), "ISN'T THAT CRAZY"),
+                TextLine(RectI(80, 176, 300, 190), "DO WHEN YOU WERE SOBER?"),
+            ),
+            text = "EVEN IF YOU SAY THAT ISN'T THAT CRAZY DO WHEN YOU WERE SOBER?",
+        )
+        val fragment = block(RectI(280, 138, 320, 168), "TO", 1)
+        val grouped = RegionGrouper.group(image, listOf(block, fragment))
+        assertEquals(1, grouped.size, grouped.joinToString())
+        assertEquals(
+            "EVEN IF YOU SAY THAT ISN'T THAT CRAZY TO DO WHEN YOU WERE SOBER?",
+            grouped.first().text,
+        )
+    }
+
+    @Test
     fun `side by side bubbles are not merged`() {
         val image = whitePage()
         val left = block(RectI(40, 200, 180, 260), "TRAI")

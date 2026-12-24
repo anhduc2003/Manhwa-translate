@@ -64,7 +64,7 @@ class DesktopEasyOcr(
      * boxes, [OcrLineLayout] joins and splits them into lines, then EasyOCR reads each crop.
      */
     fun read(image: ArgbImage, script: SourceScript = SourceScript.LATIN): List<TextRegion> {
-        val boxes = detectBoxes(image)
+        val boxes = OcrLineLayout.refineTallBlocks(image, detectBoxes(image)) { crop -> detectBoxesInSlice(crop) }
         if (boxes.isEmpty()) return emptyList()
         val lines = OcrLineLayout.layout(image, boxes)
         if (lines.isEmpty()) return emptyList()

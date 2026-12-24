@@ -79,13 +79,15 @@ class TranslationService(
         val skipped = ArrayList<RegionTranslation>()
         val workable = ArrayList<TextRegion>()
         for (region in regions) {
-            if (region.letterCount < minLetterCount) {
+            val tooShort = region.letterCount < minLetterCount
+            val noLetters = region.text.none { it.isLetter() }
+            if (tooShort || noLetters) {
                 skipped += RegionTranslation(
                     regionId = region.id,
                     sourceText = region.text,
                     translatedText = region.text,
                     status = TranslationStatus.SKIPPED,
-                    note = "Không đủ ký tự để dịch",
+                    note = if (tooShort) "Không đủ ký tự để dịch" else "Không có chữ để dịch",
                 )
             } else {
                 workable += region
@@ -97,6 +99,16 @@ class TranslationService(
             return TranslationBatchResult(skipped, warnings)
         }
 
+        // OCR lettering arrives in the artist's caps with the odd glitch (`ThIS`, `ľ'm`, `HEREJ`).
+        // Normalizing once here means every backend, the memory and the quality gate see the same
+        // clean sentence, while the region keeps the original reading for the page record.
+        val sourceTexts = workable.associate { region ->
+            region.id to ComicTextNormalizer.normalize(region.text.trim()).ifBlank { region.text.trim() }
+        }
+        val originalByNormalized = HashMap<String, String>()
+        workable.forEach { region ->
+            originalByNormalized.putIfAbsent(sourceTexts.getValue(region.id), region.text.trim())
+        }
         val groups = workable.groupBy { region ->
             if (region.script == SourceScript.AUTO) script else region.script
         }
@@ -106,7 +118,7 @@ class TranslationService(
         // block still sees the rest of the page instead of only itself.
         val pageContext = (context ?: TranslationContext()).copy(
             sourceLines = context?.sourceLines?.takeIf { it.isNotEmpty() }
-                ?: workable.map { it.text.trim() }.filter { it.isNotEmpty() },
+                ?: workable.map { sourceTexts.getValue(it.id) }.filter { it.isNotEmpty() },
             comicMode = comicMode ?: context?.comicMode,
         )
         // The repair budget belongs to the page, not to one batch: a caller that passes the same
@@ -119,7 +131,7 @@ class TranslationService(
         val requests = LinkedHashMap<SourceScript, List<String>>()
         groups.forEach { (groupScript, group) ->
             val missing = ArrayList<String>()
-            group.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct().forEach { text ->
+            group.map { sourceTexts.getValue(it.id) }.filter { it.isNotEmpty() }.distinct().forEach { text ->
                 val remembered = memory?.get(memoryVariant, groupScript.name, text)
                 if (remembered != null) {
                     resultMap[groupScript to text] = remembered
@@ -130,7 +142,9 @@ class TranslationService(
             requests[groupScript] = missing
         }
         val batches = requests.flatMap { (groupScript, texts) ->
-            texts.chunked(batchSize).map { groupScript to it }
+            texts.chunked(batchSize).map { batch ->
+                Triple(groupScript, batch, batch.map { originalByNormalized[it] ?: it })
+            }
         }
         val totalBatches = batches.size
         if (totalBatches == 0) onProgress(1f)
@@ -143,10 +157,10 @@ class TranslationService(
         // gets one call at a time instead of a page that never finishes.
         val gate = Semaphore(maxParallelBatches.coerceAtLeast(1))
         val results = coroutineScope {
-            batches.map { (groupScript, batch) ->
+            batches.map { (groupScript, batch, originals) ->
                 async {
                     gate.withPermit {
-                        val attempt = translateBatchWithRetry(batch, groupScript, target, pageContext)
+                        val attempt = translateBatchWithRetry(batch, originals, groupScript, target, pageContext)
                         val refined = refineBatch(
                             batch = batch,
                             attempt = attempt,
@@ -175,12 +189,12 @@ class TranslationService(
         }
 
         val translations = workable.map { region ->
-            val source = region.text.trim()
+            val source = sourceTexts.getValue(region.id)
             val regionScript = if (region.script == SourceScript.AUTO) script else region.script
-            val translated = resultMap[regionScript to source] ?: source
             // A short "OH!" that a model leaves alone is still a translation, not a failure;
             // only a batch that never reached the backend leaves the original in place.
             val failed = source in failedTexts
+            val translated = if (failed) region.text else resultMap[regionScript to source] ?: region.text
             RegionTranslation(
                 regionId = region.id,
                 sourceText = region.text,
@@ -210,31 +224,47 @@ class TranslationService(
 
     private suspend fun translateBatchWithRetry(
         batch: List<String>,
+        originals: List<String>,
         script: SourceScript,
         target: TranslationLanguage,
         context: TranslationContext,
         splitsLeft: Int = if (batch.size >= 8) 2 else 1,
     ): BatchAttempt {
-        val direct = tryDirect(batch, script, target, context)
+        val direct = tryDirect(batch, originals, script, target, context)
         direct.texts?.let { return BatchAttempt(it) }
         // A model that answers nine of ten lines is not down: it is being asked too much at once.
         // Halving the batch keeps that half on the backend the user picked instead of sending it
         // to the free fallback, which is how half a page ended up natural and half wooden.
         if (direct.splittable && splitsLeft > 0 && batch.size > 1) {
             val mid = batch.size / 2
-            val left = translateBatchWithRetry(batch.subList(0, mid), script, target, context, splitsLeft - 1)
-            val right = translateBatchWithRetry(batch.subList(mid, batch.size), script, target, context, splitsLeft - 1)
+            val left = translateBatchWithRetry(
+                batch.subList(0, mid),
+                originals.subList(0, mid),
+                script,
+                target,
+                context,
+                splitsLeft - 1,
+            )
+            val right = translateBatchWithRetry(
+                batch.subList(mid, batch.size),
+                originals.subList(mid, originals.size),
+                script,
+                target,
+                context,
+                splitsLeft - 1,
+            )
             return BatchAttempt(
                 texts = left.texts + right.texts,
                 failedLines = left.failedLines + right.failedLines,
                 warnings = left.warnings + right.warnings,
             )
         }
-        return tryFallbacks(batch, script, target, context, direct.reason)
+        return tryFallbacks(batch, originals, script, target, context, direct.reason)
     }
 
     private suspend fun tryDirect(
         batch: List<String>,
+        originals: List<String>,
         script: SourceScript,
         target: TranslationLanguage,
         context: TranslationContext,
@@ -247,7 +277,7 @@ class TranslationService(
                 val result = if (provider is ContextualTranslationProvider) {
                     provider.translateWithContext(batch, script, target, context)
                 } else {
-                    provider.translate(batch, script, target)
+                    provider.translateWithSources(batch, originals, script, target)
                 }
                 if (result.size == batch.size) {
                     if (!isEchoResult(batch, result)) return DirectAttempt(texts = result)
@@ -279,6 +309,7 @@ class TranslationService(
 
     private suspend fun tryFallbacks(
         batch: List<String>,
+        originals: List<String>,
         script: SourceScript,
         target: TranslationLanguage,
         context: TranslationContext,
@@ -292,7 +323,7 @@ class TranslationService(
                 if (fallback is ContextualTranslationProvider) {
                     fallback.translateWithContext(batch, script, target, context)
                 } else {
-                    fallback.translate(batch, script, target)
+                    fallback.translateWithSources(batch, originals, script, target)
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -328,13 +359,16 @@ class TranslationService(
         context: TranslationContext,
         budgetKey: TranslationContext,
     ): BatchAttempt {
-        if (!attempt.succeeded || provider !is ContextualTranslationProvider) return attempt
+        if (!attempt.succeeded) return attempt
+        val contextual = provider is ContextualTranslationProvider
+        val polished = contextual || provider.needsDialoguePolish
+        if (!polished) return attempt
         val warnings = ArrayList<String>(attempt.warnings)
         var repaired = 0
         var unresolved = 0
         val texts = batch.mapIndexed { index, source ->
             val draft = DialoguePolish.polish(source, attempt.texts.getOrNull(index).orEmpty(), target)
-            if (target != TranslationLanguage.VIETNAMESE) return@mapIndexed draft
+            if (!contextual || target != TranslationLanguage.VIETNAMESE) return@mapIndexed draft
             val issues = DialogueQuality.blocking(DialogueQuality.inspect(source, draft, target))
             if (issues.isEmpty()) return@mapIndexed draft
             val fixer = repairer

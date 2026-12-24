@@ -71,7 +71,13 @@ class EasyOcrRecognizer(
                 }
                 val boxes = detectBoxes(tile.image)
                 if (boxes.isEmpty()) return@withContext emptyList()
-                val lines = OcrLineLayout.layout(tile.image, boxes)
+                val ctd = ensureCtdSession()
+                val refined = if (ctd == null) {
+                    boxes
+                } else {
+                    OcrLineLayout.refineTallBlocks(tile.image, boxes) { crop -> detectBoxesInSlice(ctd, crop) }
+                }
+                val lines = OcrLineLayout.layout(tile.image, refined)
                 if (lines.isEmpty()) return@withContext emptyList()
 
                 val crops = ArrayList<ArgbImage>(lines.size)

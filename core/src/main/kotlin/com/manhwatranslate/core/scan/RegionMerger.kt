@@ -113,12 +113,39 @@ object RegionMerger {
     fun dedupeLines(lines: List<TextLine>): List<TextLine> {
         val kept = ArrayList<TextLine>()
         for (line in lines.sortedBy { it.box.top }) {
-            val duplicate = kept.any { existing ->
-                existing.box.iou(line.box) > 0.5f || (existing.text == line.text && existing.box.intersects(line.box))
+            if (line.text.isBlank()) continue
+            val existingIndex = kept.indexOfFirst { existing ->
+                existing.box.iou(line.box) > 0.5f ||
+                    (existing.text == line.text && existing.box.intersects(line.box)) ||
+                    sameRow(existing, line)
             }
-            if (!duplicate && line.text.isNotBlank()) kept += line
+            if (existingIndex >= 0) {
+                val existing = kept[existingIndex]
+                val compatible = OcrTextMerge.compatible(existing.text, line.text)
+                val text = if (compatible) {
+                    OcrTextMerge.merge(existing.text, line.text)
+                } else if (line.text.count(Char::isLetter) > existing.text.count(Char::isLetter)) {
+                    line.text
+                } else {
+                    existing.text
+                }
+                kept[existingIndex] = existing.copy(
+                    box = existing.box.union(line.box),
+                    text = text,
+                )
+            } else {
+                kept += line
+            }
         }
         return kept.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+    }
+
+    private fun sameRow(first: TextLine, second: TextLine): Boolean {
+        val overlap = minOf(first.box.bottom, second.box.bottom) - maxOf(first.box.top, second.box.top)
+        if (overlap <= 0) return false
+        val shorter = minOf(first.box.height, second.box.height).coerceAtLeast(1)
+        if (overlap < shorter * 0.45f) return false
+        return first.box.horizontalOverlap(second.box) > 0
     }
 
     /** Manhwa pages read top to bottom; side-by-side bubbles read left to right. */

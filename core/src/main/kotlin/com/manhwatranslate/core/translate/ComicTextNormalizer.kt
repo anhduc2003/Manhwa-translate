@@ -3,10 +3,13 @@ package com.manhwatranslate.core.translate
 import java.text.Normalizer
 
 /**
- * Normalizes OCR comic lettering before feeding neural translators (`NLLB-200`, `VinAI`, `EnViT5`, `OPUS-MT`, local LLMs):
+ * Normalizes OCR comic lettering before feeding translators:
  * - Rejoins hyphenated line-wrapped words (`"CARE-\nFUL"` / `"CARE- FUL"` -> `"CAREFUL"`) before spacing collapse.
  * - Collapses soft line breaks (`\n`, `\r`, `\t`) inside speech bubbles into spaces so tokenizers never emit `<unk>`.
  * - Normalizes Unicode (`NFKC`) to turn fullwidth punctuation / smart quotes into standard tokens.
+ * - Repairs common OCR artifacts in English lettering: a lowercase `l`/`ľ` read for `I` before a
+ *   contraction (`"ľ'm"` -> `"I'm"`), missing apostrophes (`"THATS"` -> `"THAT'S"`), and a trailing
+ *   `J`/`1` read for `!` on a long all-caps line (`"HEREJ"` -> `"HERE!"`).
  * - Converts majority ALL-CAPS English manga/manhwa lettering (even with 1-2 OCR lowercase glitches like `"YOu'RE"`)
  *   into natural sentence case while preserving `"I"`, `"OK"`, `"HP"`, and hyphenated character names (`"Sung-Jin"`).
  * - Provides [splitClauses] so multi-sentence bubbles never lose interjections or trailing sentences in Seq2Seq models.
@@ -19,8 +22,126 @@ object ComicTextNormalizer {
     private val STRAY_EDGES = Regex("""^[|\[\]]+|\s+[|\[\]]+$""")
     private val SPACE_BEFORE_PUNCT = Regex("""\s+([!?.,:;]+)""")
     private val STANDALONE_I = Regex("""\bi(?=('m|'ve|'ll|'d|'s|\b))""", RegexOption.IGNORE_CASE)
-    private val SHORT_KEEP_UPPER = setOf("OK", "HP", "MP", "XP", "SP", "KO", "VIP", "NPC", "GM", "UI", "AI", "IQ", "GG", "VS", "TV")
+    internal val SHORT_KEEP_UPPER = setOf("OK", "HP", "MP", "XP", "SP", "KO", "VIP", "NPC", "GM", "UI", "AI", "IQ", "GG", "VS", "TV")
     private val ABBREVIATIONS = setOf("mr", "mrs", "ms", "dr", "prof", "st", "lv", "no", "jr", "sr", "vs", "etc")
+
+    /** A lowercase L or Slovak ľ read for the pronoun I before a contraction: `ľ'm`, `l've`. */
+    private val OCR_APOSTROPHE_I = Regex("""(?iu)(?<![\p{L}\p{N}])[ľĽlL](?=['’](?:m|ve|ll|d)\b)""")
+
+    /**
+     * `ITS` is only turned into `IT'S` when the next word makes the contraction likely; the
+     * possessive ("its colour") is left alone.
+     */
+    private val ITS_CONTRACTION = Regex(
+        """(?<![\p{L}\p{N}])(?iu:its)(?=\s+(?iu:my|your|his|her|our|their|the|a|an|not|been|be|going|gonna|time|ok|okay|fine|over|just|so|too|all|only|about|because|like|what|how|why|when|where|who|that|this|true|real|me|you|him|us|them)\b)""",
+    )
+
+    private val CONTRACTIONS = listOf(
+        "thats" to "that's",
+        "youre" to "you're",
+        "dont" to "don't",
+        "cant" to "can't",
+        "wont" to "won't",
+        "ive" to "i've",
+        "isnt" to "isn't",
+        "arent" to "aren't",
+        "didnt" to "didn't",
+        "doesnt" to "doesn't",
+        "couldnt" to "couldn't",
+        "wouldnt" to "wouldn't",
+        "shouldnt" to "shouldn't",
+        "whats" to "what's",
+        "lets" to "let's",
+        "hes" to "he's",
+        "shes" to "she's",
+        "theyre" to "they're",
+        "weve" to "we've",
+        "youve" to "you've",
+        "theyve" to "they've",
+        "aint" to "ain't",
+        "werent" to "weren't",
+        "hasnt" to "hasn't",
+        "havent" to "haven't",
+        "hadnt" to "hadn't",
+        "mustnt" to "mustn't",
+        "neednt" to "needn't",
+        "im" to "i'm",
+        "youll" to "you'll",
+        "theyll" to "they'll",
+        "itll" to "it'll",
+        "thatll" to "that'll",
+        "wholl" to "who'll",
+        "whatll" to "what'll",
+        "shouldve" to "should've",
+        "couldve" to "could've",
+        "wouldve" to "would've",
+        "mustve" to "must've",
+        "mightve" to "might've",
+        "wasnt" to "wasn't",
+        "whos" to "who's",
+        "hows" to "how's",
+        "wheres" to "where's",
+        "whens" to "when's",
+        "whys" to "why's",
+        "theres" to "there's",
+        "heres" to "here's",
+    )
+
+    /** Words a recogniser commonly swaps a letter in; only whole-word, case-preserving fixes. */
+    private val OCR_WORD_FIXES: List<Pair<Regex, String>> = listOf(
+        Regex("""(?iu)(?<![\p{L}\p{N}])GOLLEGE(?![\p{L}\p{N}])""") to "COLLEGE",
+        Regex("""(?iu)\(OLLEGE(?![\p{L}\p{N}])""") to "COLLEGE",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Fven(?![\p{L}\p{N}])""") to "Even",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Kinv(?![\p{L}\p{N}])""") to "Kind",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Goov(?![\p{L}\p{N}])""") to "Good",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Viviv(?![\p{L}\p{N}])""") to "Vivid",
+        Regex("""(?iu)(?<![\p{L}\p{N}])shoulv(?![\p{L}\p{N}])""") to "should",
+        Regex("""(?iu)(?<![\p{L}\p{N}])ANV(?![\p{L}\p{N}])""") to "ANY",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Lisł(?![\p{L}\p{N}])""") to "Listen",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Whe\s+hew(?![\p{L}\p{N}])""") to "Whew",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Sulba(?![\p{L}\p{N}])""") to "Sudden",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Het(?=\s+some\b)""") to "Get",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Div(?=\s+(?:things|you|he|she|they|we|it|i|this|that|the|a|an|your|my|his|her|our|their)\b)""") to "Did",
+        Regex("""(?iu)(?<![\p{L}\p{N}])scenel(?![\p{L}\p{N}])""") to "scene!",
+        Regex("""(?iu)\(5(?=\s+[A-Za-z])""") to "Is",
+    )
+
+    /** A digit `1` or a bar `|` read for the pronoun I before a verb or contraction. */
+    private val OCR_ONE_FOR_I = Regex(
+        """(?iu)(?<![\p{L}\p{N}])1(?=\s+(?:was|am|ran|had|think|know|can|will|would|don't|did|have|want|need|love|hate|saw|told|said|feel|felt|got|made|took|came|went|looked|tried|thought|wasn't|couldn't|didn't|haven't|won't|still|just|really|never|always|only|also|guess|suppose|mean|hope|wish|like|go|going|gonna|get|give|put|keep|let|leave|call|try|use|work|show|play|run|move|live|believe|hold|bring|happen|write|sit|stand|lose|pay|meet|learn|change|lead|understand|watch|follow|stop|create|speak|read|allow|add|spend|grow|open|walk|win|offer|remember|consider|appear|buy|wait|serve|die|send|expect|build|stay|fall|cut|reach|kill|remain|suggest|raise|pass|sell|require|report|decide|pull|return|explain|develop|carry|break|receive|agree|support|hit|produce|eat|cover|catch|draw|choose|cause|point|listen|realize|place|close|involve|increase|reduce|describe|notice|turn|start|begin|end|finish|help|talk)\b)""",
+    )
+    private val OCR_ONE_CONTRACTION = Regex("""(?iu)(?<![\p{L}\p{N}])1(?=['’](?:m|ve|ll|d)\b)""")
+    private val OCR_BAR_FOR_I = Regex("""(?<![\p{L}\p{N}])\|(?![\p{L}\p{N}])""")
+    private val OCR_GLUED_I = Regex(
+        """(?iu)(?<![\p{L}\p{N}])I(?=(?:still|think|was|am|had|have|can|could|will|would|should|don't|did|didn't|know|want|need|love|hate|told|said|saw|feel|felt|got|made|took|came|went|looked|tried|thought|suddenly|just|really|never|always|only|also|guess|suppose|mean|hope|wish|like|go|going|gonna|get|give|put|keep|let|leave|call|try|use|work|show|play|run|move|live|believe|hold|bring|happen|write|sit|stand|lose|pay|meet|learn|change|lead|understand|watch|follow|stop|create|speak|read|allow|add|spend|grow|open|walk|win|offer|remember|consider|appear|buy|wait|serve|die|send|expect|build|stay|fall|cut|reach|kill|remain|suggest|raise|pass|sell|require|report|decide|pull|return|explain|develop|carry|break|receive|agree|support|hit|produce|eat|cover|catch|draw|choose|cause|point|listen|realize|place|close|involve|increase|reduce|describe|notice|turn|start|begin|end|finish|help|talk)\b)""",
+    )
+    private val US_PRONOUN = Regex(
+        """(?iu)(?<![\p{L}\p{N}])(with|to|for|of|at|from|about|between|among|tell|ask|join|help|see|meet|like|love|hate|need|want|give|show|teach|let|make|have|get|take|bring|call|visit|excuse|pardon)\s+US(?![\p{L}\p{N}])""",
+    )
+    private val ZERO_WORD_FIXES = listOf(
+        "g0" to "go", "g0es" to "goes", "g0ing" to "going", "g0t" to "got", "g0nna" to "gonna",
+        "s0" to "so", "n0" to "no", "d0" to "do", "d0es" to "does", "d0n't" to "don't",
+        "t0" to "to", "wh0" to "who", "y0u" to "you", "y0ur" to "your", "c0me" to "come",
+        "c0uld" to "could", "w0uld" to "would", "sh0uld" to "should", "ab0ut" to "about",
+        "kn0w" to "know", "pr0bably" to "probably", "l0ve" to "love", "l0ok" to "look",
+        "m0re" to "more", "n0t" to "not", "n0w" to "now", "h0w" to "how", "s0me" to "some",
+        "s0mething" to "something", "s0meone" to "someone", "n0thing" to "nothing",
+        "n0body" to "nobody", "t0day" to "today", "t0m0rrow" to "tomorrow", "t0night" to "tonight",
+        "t0gether" to "together", "st0p" to "stop", "st0ry" to "story", "w0rld" to "world",
+        "w0rk" to "work", "w0rd" to "word", "w0rds" to "words", "h0pe" to "hope",
+        "h0nestly" to "honestly", "m0ment" to "moment", "m0ther" to "mother", "f0r" to "for",
+        "f0rget" to "forget", "bef0re" to "before", "bec0me" to "become", "d0ne" to "done",
+        "d0ing" to "doing", "g0d" to "god", "g0ddamn" to "goddamn", "h0ly" to "holy",
+        "0h" to "oh", "0ops" to "oops", "w0w" to "wow", "w0rried" to "worried", "w0rry" to "worry",
+        "s0rry" to "sorry", "t0uch" to "touch", "t0ugh" to "tough", "en0ugh" to "enough",
+        "thr0ugh" to "through", "th0usand" to "thousand", "y0ung" to "young", "y0uth" to "youth",
+        "y0urself" to "yourself", "y0urselves" to "yourselves", "0k" to "ok", "0kay" to "okay",
+        "0ther" to "other", "0nly" to "only", "0ver" to "over", "0ut" to "out", "0pen" to "open",
+        "0ff" to "off", "0r" to "or", "0ur" to "our", "0f" to "of", "0n" to "on",
+    )
+    private val UNDERSCORE_BEFORE_PUNCT = Regex("""_+(?=[!?.,:;])""")
+    private val DOT_QUESTION = Regex("""\.\s*\?""")
+    private val QUESTION_DOT = Regex("""\?\s*\.""")
 
     fun normalize(text: String): String {
         val dehyphenated = Normalizer.normalize(text, Normalizer.Form.NFKC)
@@ -34,7 +155,8 @@ object ComicTextNormalizer {
             .replace(STRAY_EDGES, "")
             .trim()
         if (collapsed.isEmpty()) return collapsed
-        return if (isAllCapsLatin(collapsed)) toSentenceCase(collapsed) else collapsed
+        val cleaned = cleanOcrArtifacts(collapsed)
+        return if (isAllCapsLatin(cleaned)) toSentenceCase(cleaned) else cleaned
     }
 
     /**
@@ -83,6 +205,90 @@ object ComicTextNormalizer {
         return if (parts.size <= 1) listOf(clean) else parts
     }
 
+    private fun cleanOcrArtifacts(text: String): String {
+        var out = OCR_APOSTROPHE_I.replace(text, "I")
+        out = ITS_CONTRACTION.replace(out) { match ->
+            val matched = match.value
+            when {
+                matched.all { it.isUpperCase() } -> "IT'S"
+                matched.firstOrNull()?.isUpperCase() == true -> "It's"
+                else -> "it's"
+            }
+        }
+        for ((word, replacement) in CONTRACTIONS) {
+            out = replaceWord(out, word, replacement)
+        }
+        out = repairOcrWords(out)
+        out = fixTrailingOcrBang(out)
+        out = out.replace(UNDERSCORE_BEFORE_PUNCT, "")
+        out = out.replace(DOT_QUESTION, "?")
+        out = out.replace(QUESTION_DOT, "?")
+        out = out.replace(SPACE_BEFORE_PUNCT, "$1")
+        return out
+    }
+
+    /**
+     * Repairs the recogniser's word-level misreads without changing the lettering's case, so the
+     * same pass can clean the original OCR line before names are restored from it.
+     */
+    fun repairOcrWords(text: String): String {
+        var out = text
+        for ((pattern, replacement) in OCR_WORD_FIXES) {
+            out = pattern.replace(out) { match -> matchCase(match.value, replacement) }
+        }
+        out = OCR_ONE_FOR_I.replace(out, "I")
+        out = OCR_ONE_CONTRACTION.replace(out, "I")
+        out = OCR_BAR_FOR_I.replace(out, "I")
+        out = OCR_GLUED_I.replace(out, "I ")
+        out = US_PRONOUN.replace(out) { match -> match.groupValues[1] + " us" }
+        for ((word, replacement) in ZERO_WORD_FIXES) {
+            out = replaceWord(out, word, replacement)
+        }
+        return out
+    }
+
+    private fun matchCase(matched: String, replacement: String): String {
+        val letters = matched.filter(Char::isLetter)
+        if (letters.isEmpty()) return replacement
+        return when {
+            letters.all { it.isUpperCase() } -> replacement.uppercase()
+            letters.first().isUpperCase() -> replacement.replaceFirstChar { it.uppercaseChar() }
+            else -> replacement
+        }
+    }
+
+    private fun replaceWord(text: String, word: String, replacement: String): String {
+        val pattern = Regex("""(?<![\p{L}\p{N}])${Regex.escape(word)}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
+        return pattern.replace(text) { match ->
+            val matched = match.value
+            when {
+                matched.all { !it.isLetter() || it.isUpperCase() } && matched.count { it.isLetter() } >= 2 ->
+                    replacement.uppercase()
+                matched.firstOrNull { it.isLetter() }?.isUpperCase() == true ->
+                    replacement.replaceFirstChar { it.uppercaseChar() }
+                else -> replacement
+            }
+        }
+    }
+
+    /**
+     * A long all-caps line ending in `J` or `1` is almost always a `!` the recogniser misread:
+     * `"ON THE LINE HEREJ"` is `"ON THE LINE HERE!"`. Short lines and names are left alone.
+     */
+    private fun fixTrailingOcrBang(text: String): String {
+        if (!isAllCapsLatin(text)) return text
+        val trimmed = text.trim()
+        val words = trimmed.split(Regex("\\s+"))
+        if (words.size < 3) return text
+        val last = words.last()
+        if (last.length < 4) return text
+        val tail = last.last()
+        if ((tail == 'J' || tail == '1') && last.dropLast(1).any { it.isLetter() }) {
+            return trimmed.dropLast(1) + "!"
+        }
+        return text
+    }
+
     private fun isAllCapsLatin(text: String): Boolean {
         var upper = 0
         var lower = 0
@@ -90,7 +296,7 @@ object ComicTextNormalizer {
             if (ch in 'A'..'Z') upper++
             else if (ch in 'a'..'z') lower++
         }
-        return upper >= 4 && (lower == 0 || upper >= lower * 4)
+        return upper >= 4 && (lower == 0 || upper >= lower * 0.65f)
     }
 
     private fun toSentenceCase(text: String): String {
