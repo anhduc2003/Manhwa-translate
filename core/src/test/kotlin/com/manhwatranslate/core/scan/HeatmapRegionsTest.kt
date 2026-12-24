@@ -47,5 +47,8 @@ class HeatmapRegionsTest {
 
         val kept = HeatmapRegions.uncovered(found, listOf(RectI(200, 200, 260, 240)))
         assertEquals(found, kept)
+
+        val partlyCovered = HeatmapRegions.uncovered(found, listOf(RectI(60, 40, 110, 80)))
+        assertEquals(found, partlyCovered)
     }
 }

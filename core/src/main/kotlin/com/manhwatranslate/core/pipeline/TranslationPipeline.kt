@@ -2423,7 +2423,11 @@ class TranslationPipeline(
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
                     if (fallback.backgroundContrast <= LOCAL_GROUND_TEXTURE) {
-                        fillFromLocalGround(working, eraseMask)
+                        if (region.box.width > region.box.height) {
+                            fillFromLocalGround(working, eraseMask)
+                        } else {
+                            fillFromExpandedGround(working, eraseMask)
+                        }
                     } else {
                         val fillEraser = if (backgroundFiller != null) {
                             TextEraser(
@@ -2582,6 +2586,56 @@ class TranslationPipeline(
     private fun fillFromLocalGround(image: ArgbImage, mask: TextMask): Int {
         val boxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
         val source = image.copy()
+        var written = 0
+        for (y in 0 until mask.height) {
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                val pageX = mask.left + x
+                val pageY = mask.top + y
+                val box = boxes.firstOrNull { it.contains(pageX, pageY) } ?: maskRect(mask)
+                val clamped = box.clamped(image.width, image.height) ?: box
+                var color = 0
+                for (radius in intArrayOf(14, 24, 36, 60)) {
+                    val reds = ArrayList<Int>()
+                    val greens = ArrayList<Int>()
+                    val blues = ArrayList<Int>()
+                    val left = maxOf(clamped.left, pageX - radius)
+                    val top = maxOf(clamped.top, pageY - radius)
+                    val right = minOf(clamped.right, pageX + radius + 1)
+                    val bottom = minOf(clamped.bottom, pageY + radius + 1)
+                    for (sy in top until bottom) {
+                        for (sx in left until right) {
+                            val localX = sx - mask.left
+                            val localY = sy - mask.top
+                            if (localX in 0 until mask.width && localY in 0 until mask.height && mask.at(localX, localY)) continue
+                            val pixel = source.get(sx, sy)
+                            if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
+                            if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
+                            reds += Colors.red(pixel)
+                            greens += Colors.green(pixel)
+                            blues += Colors.blue(pixel)
+                        }
+                    }
+                    if (reds.size >= 8) {
+                        reds.sort()
+                        greens.sort()
+                        blues.sort()
+                        val mid = reds.size / 2
+                        color = Colors.opaque(reds[mid], greens[mid], blues[mid])
+                        break
+                    }
+                }
+                if (color == 0) color = mask.backgroundArgb
+                image.set(pageX, pageY, color)
+                written++
+            }
+        }
+        return written
+    }
+
+    private fun fillFromExpandedGround(image: ArgbImage, mask: TextMask): Int {
+        val boxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
+        val source = image.copy()
         val radius = 14
         var written = 0
         for (y in 0 until mask.height) {
@@ -2591,32 +2645,45 @@ class TranslationPipeline(
                 val pageY = mask.top + y
                 val box = boxes.firstOrNull { it.contains(pageX, pageY) } ?: maskRect(mask)
                 val sample = box.expanded(12).clamped(image.width, image.height) ?: box
-                val left = maxOf(sample.left, pageX - radius)
-                val top = maxOf(sample.top, pageY - radius)
-                val right = minOf(sample.right, pageX + radius + 1)
-                val bottom = minOf(sample.bottom, pageY + radius + 1)
-                val reds = ArrayList<Int>()
-                val greens = ArrayList<Int>()
-                val blues = ArrayList<Int>()
-                for (sy in top until bottom) {
-                    for (sx in left until right) {
-                        val localX = sx - mask.left
-                        val localY = sy - mask.top
-                        if (localX in 0 until mask.width && localY in 0 until mask.height && mask.at(localX, localY)) continue
-                        val pixel = source.get(sx, sy)
-                        if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
-                        if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
-                        reds += Colors.red(pixel)
-                        greens += Colors.green(pixel)
-                        blues += Colors.blue(pixel)
+                fun collect(left: Int, top: Int, right: Int, bottom: Int): Triple<ArrayList<Int>, ArrayList<Int>, ArrayList<Int>> {
+                    val reds = ArrayList<Int>()
+                    val greens = ArrayList<Int>()
+                    val blues = ArrayList<Int>()
+                    for (sy in top until bottom) {
+                        for (sx in left until right) {
+                            val localX = sx - mask.left
+                            val localY = sy - mask.top
+                            if (localX in 0 until mask.width && localY in 0 until mask.height && mask.at(localX, localY)) continue
+                            val pixel = source.get(sx, sy)
+                            if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
+                            if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
+                            reds += Colors.red(pixel)
+                            greens += Colors.green(pixel)
+                            blues += Colors.blue(pixel)
+                        }
                     }
+                    return Triple(reds, greens, blues)
                 }
-                if (reds.size < 8) continue
-                reds.sort()
-                greens.sort()
-                blues.sort()
-                val mid = reds.size / 2
-                image.set(pageX, pageY, Colors.opaque(reds[mid], greens[mid], blues[mid]))
+                var samples = collect(
+                    maxOf(sample.left, pageX - radius),
+                    maxOf(sample.top, pageY - radius),
+                    minOf(sample.right, pageX + radius + 1),
+                    minOf(sample.bottom, pageY + radius + 1),
+                )
+                if (samples.first.size < 8) {
+                    samples = collect(sample.left, sample.top, sample.right, sample.bottom)
+                }
+                val (reds, greens, blues) = samples
+                val color = if (reds.size >= 8) {
+                    reds.sort()
+                    greens.sort()
+                    blues.sort()
+                    val mid = reds.size / 2
+                    Colors.opaque(reds[mid], greens[mid], blues[mid])
+                } else {
+                    mask.backgroundArgb
+                }
+                image.set(pageX, pageY, color)
                 written++
             }
         }
