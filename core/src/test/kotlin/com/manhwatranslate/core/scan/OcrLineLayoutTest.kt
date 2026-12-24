@@ -118,4 +118,70 @@ class OcrLineLayoutTest {
             for (x in left until right) image.set(x, y, 0xFF000000.toInt())
         }
     }
+
+    @Test
+    fun `a tall box spanning two lines does not join them`() {
+        val boxes = listOf(
+            RectI(20, 10, 180, 40),
+            RectI(20, 80, 180, 110),
+            RectI(80, 10, 100, 110),
+        )
+        val lines = OcrLineLayout.group(boxes)
+        assertEquals(2, lines.size, "the tall slice bridged two rows: $lines")
+        assertTrue(lines[0].bottom <= 40)
+        assertTrue(lines[1].top >= 80)
+    }
+
+    @Test
+    fun `a tall slice widens the rows it crosses`() {
+        val boxes = listOf(
+            RectI(120, 10, 300, 40),
+            RectI(20, 80, 300, 110),
+            RectI(20, 10, 60, 110),
+        )
+        val lines = OcrLineLayout.group(boxes)
+        assertEquals(2, lines.size)
+        assertEquals(20, lines[0].left, "the left edge of the first row was lost")
+        assertEquals(20, lines[1].left)
+    }
+
+    @Test
+    fun `a tall block is re-detected inside its own crop`() {
+        val image = whiteImage(300, 200)
+        var calls = 0
+        val refined = OcrLineLayout.refineTallBlocks(
+            image = image,
+            boxes = listOf(RectI(10, 10, 210, 160)),
+        ) { crop ->
+            calls++
+            assertEquals(200, crop.width)
+            assertEquals(150, crop.height)
+            listOf(RectI(0, 0, 200, 70), RectI(0, 80, 200, 150))
+        }
+        assertEquals(1, calls)
+        assertEquals(2, refined.size)
+        assertEquals(RectI(10, 10, 210, 80), refined[0])
+        assertEquals(RectI(10, 90, 210, 160), refined[1])
+    }
+
+    @Test
+    fun `a single-line block is not re-detected`() {
+        val image = whiteImage(300, 200)
+        var calls = 0
+        val boxes = listOf(RectI(10, 10, 210, 40))
+        val refined = OcrLineLayout.refineTallBlocks(image, boxes) {
+            calls++
+            emptyList()
+        }
+        assertEquals(0, calls)
+        assertEquals(boxes, refined)
+    }
+
+    @Test
+    fun `a tall block whose re-detection finds nothing is kept`() {
+        val image = whiteImage(300, 200)
+        val boxes = listOf(RectI(10, 10, 210, 160))
+        val refined = OcrLineLayout.refineTallBlocks(image, boxes) { emptyList() }
+        assertEquals(boxes, refined)
+    }
 }

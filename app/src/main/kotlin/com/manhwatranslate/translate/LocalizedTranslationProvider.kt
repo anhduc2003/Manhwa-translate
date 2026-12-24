@@ -23,18 +23,26 @@ class LocalizedTranslationProvider(
     override val id: String = delegate.id
     override val displayName: String = delegate.displayName
     override val recommendedBatchSize: Int = delegate.recommendedBatchSize
+    override val needsDialoguePolish: Boolean = true
 
     override suspend fun translate(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
+    ): List<String> = translateWithSources(texts, texts, sourceLanguage, target)
+
+    override suspend fun translateWithSources(
+        texts: List<String>,
+        sources: List<String>,
+        sourceLanguage: SourceScript,
+        target: TranslationLanguage,
     ): List<String> {
-        val raw = delegate.translate(texts, sourceLanguage, target)
+        val raw = delegate.translateWithSources(texts, sources, sourceLanguage, target)
         if (raw.size != texts.size) return raw
         return raw.mapIndexed { index, translated ->
             ComicStyleLocalizer.localize(
                 translated = translated,
-                source = texts[index],
+                source = sources.getOrElse(index) { texts[index] },
                 target = target,
                 tuning = tuning,
             )

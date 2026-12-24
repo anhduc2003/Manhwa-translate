@@ -28,6 +28,8 @@ object OcrLineLayout {
         val minRunHeight: Int = 4,
         val minLineHeight: Int = 8,
         val minLineWidth: Int = 6,
+        /** Two boxes whose heights differ by more than this are different lettering, not one row. */
+        val maxHeightRatio: Float = 1.8f,
     )
 
     fun layout(
@@ -44,22 +46,21 @@ object OcrLineLayout {
 
     /** Joins boxes on the same row. Two boxes belong together when they overlap vertically and the horizontal gap is small. */
     fun group(boxes: List<RectI>, options: Options = Options()): List<RectI> {
+        val usable = boxes.filter { !it.isEmpty }
+        if (usable.isEmpty()) return emptyList()
+        // A tall narrow box that spans several lines is a vertical slice of a multi-line block,
+        // not a line of its own. It is kept aside and used to widen the rows it crosses, so the
+        // left edge of a caption is not lost when the detector merged those letters vertically.
+        val tallSlices = usable.filter { isTallSlice(it) }
+        val normal = usable.filter { it !in tallSlices }
+        if (normal.isEmpty()) return usable
         val lines = ArrayList<RectI>()
-        for (box in boxes.filter { !it.isEmpty }.sortedWith(compareBy({ it.centerY }, { it.left }))) {
+        for (box in normal.sortedWith(compareBy({ it.centerY }, { it.left }))) {
             var bestIndex = -1
             var bestScore = Float.MAX_VALUE
             for (index in lines.indices) {
                 val line = lines[index]
-                val overlap = min(box.bottom, line.bottom) - max(box.top, line.top)
-                if (overlap < options.verticalOverlap * min(box.height, line.height)) continue
-                // A display sound effect and the bubble's dialogue beside it are not one row of
-                // lettering: their glyphs are drawn at very different sizes. Joining them hands
-                // OCR one crop whose text mixes both, and the bubble's line is then erased and
-                // translated together with the effect.
-                val shorter = min(box.height, line.height).coerceAtLeast(1)
-                if (max(box.height, line.height) > shorter * 2f) continue
-                val gap = max(0, max(box.left, line.left) - min(box.right, line.right))
-                if (gap > options.horizontalGapRatio * max(box.height, line.height)) continue
+                if (!sameRow(box, line, options)) continue
                 val score = abs(box.centerY - line.centerY).toFloat()
                 if (score < bestScore) {
                     bestScore = score
@@ -72,7 +73,61 @@ object OcrLineLayout {
                 lines += box
             }
         }
+        // A box that arrives before the row it belongs to starts its own group and never joins
+        // the row later, leaving a word fragment beside the line it came from. Merge groups that
+        // still describe the same row until no pair is left.
+        mergeSameRow(lines, options)
+        for (slice in tallSlices) {
+            for (index in lines.indices) {
+                val line = lines[index]
+                val overlap = min(slice.bottom, line.bottom) - max(slice.top, line.top)
+                if (overlap < min(slice.height, line.height) * 0.25f) continue
+                val gap = max(0, max(slice.left, line.left) - min(slice.right, line.right))
+                if (gap > options.horizontalGapRatio * max(slice.height, line.height)) continue
+                lines[index] = RectI(
+                    left = min(line.left, slice.left),
+                    top = line.top,
+                    right = max(line.right, slice.right),
+                    bottom = line.bottom,
+                )
+            }
+        }
+        // Widening the rows with the tall slices can close a gap that was too wide before, so
+        // two halves of the same line may now touch.
+        mergeSameRow(lines, options)
         return lines
+    }
+
+    private fun mergeSameRow(lines: MutableList<RectI>, options: Options) {
+        var merged = true
+        while (merged) {
+            merged = false
+            outer@ for (i in lines.indices) {
+                for (j in i + 1 until lines.size) {
+                    if (!sameRow(lines[i], lines[j], options)) continue
+                    lines[i] = lines[i].union(lines[j])
+                    lines.removeAt(j)
+                    merged = true
+                    break@outer
+                }
+            }
+        }
+    }
+
+    private fun isTallSlice(box: RectI): Boolean =
+        box.height >= 80 && box.height > box.width * 1.4f
+
+    private fun sameRow(first: RectI, second: RectI, options: Options): Boolean {
+        val overlap = min(first.bottom, second.bottom) - max(first.top, second.top)
+        if (overlap < options.verticalOverlap * min(first.height, second.height)) return false
+        // A display sound effect and the bubble's dialogue beside it are not one row of
+        // lettering: their glyphs are drawn at very different sizes. Joining them hands OCR one
+        // crop whose text mixes both, and the bubble's line is then erased and translated
+        // together with the effect. A tall box that spans two lines is also not one row.
+        val shorter = min(first.height, second.height).coerceAtLeast(1)
+        if (max(first.height, second.height) > shorter * options.maxHeightRatio) return false
+        val gap = max(0, max(first.left, second.left) - min(first.right, second.right))
+        return gap <= options.horizontalGapRatio * max(first.height, second.height)
     }
 
     /** Splits one detected box into line boxes using the rows that actually carry ink. */
@@ -166,6 +221,85 @@ object OcrLineLayout {
         return RectI(left, clamped.top, right, clamped.bottom)
     }
 
+
+    /**
+     * Re-detects a tall detected block inside its own crop.
+     *
+     * CTD segments lettering on a whole tile; a multi-line caption that is small relative to the
+     * tile comes back as one tall box, and the recogniser cannot read three lines from one crop.
+     * Cropping the block and running the detector again gives it the whole input, so the same
+     * model splits the caption into its word boxes and [layout] can rebuild the lines. A block
+     * that is already a single line is left alone.
+     */
+    fun refineTallBlocks(
+        image: ArgbImage,
+        boxes: List<RectI>,
+        gap: Int = 6,
+        detect: (ArgbImage) -> List<RectI>,
+    ): List<RectI> {
+        if (boxes.isEmpty()) return boxes
+        val components = connectedComponents(boxes, gap)
+        val result = ArrayList<RectI>(boxes.size)
+        for (component in components) {
+            val union = component.reduce { first, second -> first.union(second) }
+            if (component.none { isTallBlock(it) } || union.width < 120 || union.height < 120) {
+                result += component
+                continue
+            }
+            val crop = union.clamped(image.width, image.height)
+            if (crop == null) {
+                result += component
+                continue
+            }
+            val sub = try {
+                detect(image.crop(crop))
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (sub.isEmpty()) {
+                result += component
+                continue
+            }
+            val mapped = sub.map { it.translated(crop.left, crop.top) }
+            val subUnion = mapped.reduce { first, second -> first.union(second) }
+            val covered = subUnion.intersection(union)?.area ?: 0L
+            if (covered < union.area * 0.5f) {
+                result += component
+                continue
+            }
+            result += mapped
+        }
+        return result
+    }
+
+    private fun isTallBlock(box: RectI): Boolean =
+        box.width >= 120 && box.height >= 120 && box.height > box.width * 0.25f
+
+    private fun connectedComponents(boxes: List<RectI>, gap: Int): List<List<RectI>> {
+        val remaining = boxes.toMutableList()
+        val components = ArrayList<List<RectI>>()
+        while (remaining.isNotEmpty()) {
+            val seed = remaining.removeAt(remaining.size - 1)
+            val component = ArrayList<RectI>()
+            component += seed
+            var index = 0
+            while (index < component.size) {
+                val current = component[index++]
+                val expanded = current.expanded(gap)
+                var i = 0
+                while (i < remaining.size) {
+                    if (expanded.intersects(remaining[i])) {
+                        component += remaining.removeAt(i)
+                    } else {
+                        i++
+                    }
+                }
+            }
+            components += component
+        }
+        return components
+    }
+
     private fun dedupe(lines: List<RectI>): List<RectI> {
         val kept = ArrayList<RectI>(lines.size)
         for (line in lines.sortedByDescending { it.area }) {
@@ -173,7 +307,31 @@ object OcrLineLayout {
                 kept += line
             }
         }
-        return kept.sortedWith(compareBy({ it.top }, { it.left }))
+        // A tall box that spans two lines is covered by the union of the lines it crosses even
+        // when neither line alone covers most of it. Keeping it hands the recogniser a crop of
+        // two lines, which it reads as garbage.
+        val filtered = kept.filter { line ->
+            val others = kept.filter { it !== line }
+            if (others.isEmpty()) return@filter true
+            coveredShare(line, others) < 0.7f
+        }
+        return filtered.sortedWith(compareBy({ it.top }, { it.left }))
+    }
+
+    private fun coveredShare(box: RectI, others: List<RectI>): Float {
+        if (box.area <= 0L) return 0f
+        val steps = 8
+        var covered = 0
+        var total = 0
+        for (iy in 0 until steps) {
+            val y = box.top + ((iy + 0.5f) * box.height / steps).toInt()
+            for (ix in 0 until steps) {
+                val x = box.left + ((ix + 0.5f) * box.width / steps).toInt()
+                total++
+                if (others.any { it.contains(x, y) }) covered++
+            }
+        }
+        return if (total == 0) 0f else covered.toFloat() / total.toFloat()
     }
 
     private fun grayscale(image: ArgbImage): FloatArray {

@@ -71,7 +71,19 @@ object RegionGrouper {
         regions: List<TextRegion>,
         options: Options = Options(),
     ): List<TextRegion> {
-        val working = ArrayList(regions)
+        // A word the detector read twice, once inside a larger multi-line block, is already part
+        // of that block's text; keeping it would translate the same word as its own bubble.
+        val deduped = regions.filter { region ->
+            if (region.text.none { it.isLetter() }) return@filter true
+            val text = region.text.trim().lowercase().trim { !it.isLetterOrDigit() }
+            if (text.isEmpty()) return@filter true
+            regions.none { other ->
+                other !== region &&
+                    region.box.coverageBy(other.box) >= 0.7f &&
+                    other.text.lowercase().contains(text)
+            }
+        }
+        val working = ArrayList(deduped)
         var merged = true
         while (merged) {
             merged = false
@@ -101,9 +113,32 @@ object RegionGrouper {
 
     private fun canJoin(image: ArgbImage, a: TextRegion, b: TextRegion, options: Options): Boolean {
         if (kotlin.math.abs(a.rotationDegrees - b.rotationDegrees) > 10f) return false
+        // A page number or a numeric sound effect is not a word of the dialogue it touches; keep
+        // it separate so the classifier can skip it instead of folding it into the sentence.
+        if (a.text.none { it.isLetter() } || b.text.none { it.isLetter() }) return false
         if (crossesPanelCut(a, b, options.horizontalCuts)) return false
         if (options.verticalColumns && isVerticalText(a) && isVerticalText(b)) {
             return canJoinColumns(image, a, b, options)
+        }
+        // Two touching fragments on one row (a word the detector split off the end of a line)
+        // belong to the same line. Side-by-side bubbles have a gap between them and stay apart.
+        val verticalOverlap = minOf(a.box.bottom, b.box.bottom) - maxOf(a.box.top, b.box.top)
+        val shorterBox = minOf(a.box.height, b.box.height).coerceAtLeast(1)
+        if (verticalOverlap >= shorterBox * 0.6f) {
+            val left = if (a.box.left <= b.box.left) a else b
+            val right = if (left === a) b else a
+            val smaller = if (left.box.height <= right.box.height) left else right
+            if (smaller.box.height > smaller.box.width * 1.4f) return false
+            val gap = right.box.left - left.box.right
+            if (gap > maxOf(2, (shorterBox * 0.2f).toInt())) return false
+            val taller = maxOf(left.box.height, right.box.height)
+            if (taller > shorterBox * 1.8f) {
+                val larger = if (left.box.height >= right.box.height) left else right
+                val smaller = if (larger === left) right else left
+                val contained = smaller.box.top >= larger.box.top && smaller.box.bottom <= larger.box.bottom
+                if (!contained) return false
+            }
+            return true
         }
         val upper = if (a.box.top <= b.box.top) a else b
         val lower = if (upper === a) b else a
@@ -307,14 +342,18 @@ object RegionGrouper {
             else -> second
         }
         val rot = if (first.rotationDegrees != 0f && second.rotationDegrees != 0f) dominant.rotationDegrees else 0f
+        val verticalOverlap = minOf(first.box.bottom, second.box.bottom) - maxOf(first.box.top, second.box.top)
+        val shorterBox = minOf(first.box.height, second.box.height).coerceAtLeast(1)
+        val sameRow = verticalOverlap >= shorterBox * 0.6f
+        val text = when {
+            vertical -> lines.joinToString("") { it.text }.trim()
+            sameRow -> lines.joinToString(" ") { it.text }.trim()
+            else -> OcrTextMerge.merge(first.text, second.text)
+        }
         return first.copy(
             box = unionBox,
             lines = lines,
-            text = if (vertical) {
-                lines.joinToString("") { it.text }.trim()
-            } else {
-                listOf(first.text, second.text).filter { it.isNotBlank() }.joinToString(" ")
-            },
+            text = text,
             confidence = minOf(first.confidence ?: 1f, second.confidence ?: 1f),
             font = dominant.font,
             rotationDegrees = rot,

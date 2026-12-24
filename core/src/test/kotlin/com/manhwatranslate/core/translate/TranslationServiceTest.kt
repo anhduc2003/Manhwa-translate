@@ -254,6 +254,52 @@ class TranslationServiceTest {
     }
 
     @Test
+    fun `a digit-only region is skipped`() = runBlocking {
+        val service = TranslationService(FakeProvider(), maxRetries = 0)
+        val result = service.translate(
+            regions = listOf(region(0, "42"), region(1, "Real text")),
+            script = SourceScript.KOREAN,
+            target = TranslationLanguage.VIETNAMESE,
+        )
+        val skipped = result.translations.first { it.regionId == 0 }
+        assertEquals(TranslationStatus.SKIPPED, skipped.status)
+    }
+
+    @Test
+    fun `the original OCR line is passed alongside the normalized text`() = runBlocking {
+        val seen = ArrayList<Pair<String, String>>()
+        val provider = object : TranslationProvider {
+            override val id = "sources"
+            override val displayName = "Sources"
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> = texts.map { "vi:$it" }
+
+            override suspend fun translateWithSources(
+                texts: List<String>,
+                sources: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> {
+                texts.zip(sources).forEach { seen += it }
+                return texts.map { "vi:$it" }
+            }
+        }
+        val service = TranslationService(provider, maxRetries = 0)
+        service.translate(
+            regions = listOf(region(0, "ThIS IS Not About GOLLEGE LIFE")),
+            script = SourceScript.KOREAN,
+            target = TranslationLanguage.VIETNAMESE,
+        )
+        assertEquals(
+            "This is not about college life" to "ThIS IS Not About GOLLEGE LIFE",
+            seen.single(),
+        )
+    }
+
+    @Test
     fun `progress reaches one hundred percent`() = runBlocking {
         val progress = ArrayList<Float>()
         val service = TranslationService(FakeProvider(), maxRetries = 0)
@@ -430,6 +476,56 @@ class TranslationServiceTest {
         assertEquals(listOf(pageLines), provider.contexts.map { it.sourceLines })
     }
 
+    @Test
+    fun `OCR lettering is normalized before the backend sees it`() = runBlocking {
+        val provider = FakeProvider()
+        val service = TranslationService(provider, maxRetries = 0)
+        val result = service.translate(
+            regions = listOf(region(0, "ThIS CRAZY BITCH")),
+            script = SourceScript.LATIN,
+            target = TranslationLanguage.VIETNAMESE,
+        )
+        assertEquals(listOf("This crazy bitch"), provider.batches.flatten())
+        val translation = result.translations.single()
+        assertEquals("ThIS CRAZY BITCH", translation.sourceText)
+        assertEquals("vi:This crazy bitch", translation.translatedText)
+    }
+
+    @Test
+    fun `a failed batch keeps the original OCR reading`() = runBlocking {
+        val provider = FakeProvider(failOn = "boom")
+        val service = TranslationService(provider, maxRetries = 0)
+        val result = service.translate(
+            regions = listOf(region(0, "ThIS boom")),
+            script = SourceScript.LATIN,
+            target = TranslationLanguage.VIETNAMESE,
+        )
+        val translation = result.translations.single()
+        assertEquals("ThIS boom", translation.translatedText)
+        assertEquals(TranslationStatus.FAILED, translation.status)
+    }
+
+    @Test
+    fun `a machine backend that asks for polish gets its decoration removed`() = runBlocking {
+        val provider = object : TranslationProvider {
+            override val id = "machine"
+            override val displayName = "Machine"
+            override val needsDialoguePolish = true
+            override suspend fun translate(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+            ): List<String> = texts.map { "Bản dịch: \"Xin chào\"" }
+        }
+        val service = TranslationService(provider, maxRetries = 0)
+        val result = service.translate(
+            regions = listOf(region(0, "Hello")),
+            script = SourceScript.LATIN,
+            target = TranslationLanguage.VIETNAMESE,
+        )
+        assertEquals("Xin chào", result.translations.single().translatedText)
+    }
+
 }
 
 class BatchFormatterTest {
@@ -475,5 +571,4 @@ class BatchFormatterTest {
         assertEquals(listOf("Này, cậu làm gì thế?", "", "Dừng lại ngay!"), parsed)
         assertEquals(null, BatchFormatter.parseLenient("[[1]] only one", 4))
     }
-
 }

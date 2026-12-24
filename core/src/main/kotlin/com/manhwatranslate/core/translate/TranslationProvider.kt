@@ -27,11 +27,32 @@ interface TranslationProvider {
     /** LLM providers translate the whole page in one call to keep the context. */
     val recommendedBatchSize: Int get() = 8
 
+    /**
+     * True for a machine-translation backend whose output is a bare sentence that still benefits
+     * from the deterministic [DialoguePolish] pass (labels, added quotes, a dropped final `?`).
+     * Prompt-carrying providers are polished by [TranslationService] directly; test doubles and
+     * raw backends keep the default so their answers are not rewritten.
+     */
+    val needsDialoguePolish: Boolean get() = false
+
     suspend fun translate(
         texts: List<String>,
         sourceLanguage: SourceScript,
         target: TranslationLanguage,
     ): List<String>
+
+    /**
+     * Translates [texts] while also receiving the original OCR line for each entry. The pipeline
+     * normalizes lettering before the backend sees it, which lowercases names set in caps; a
+     * localizing wrapper uses [sources] to restore their spelling. Backends that do not care
+     * simply ignore the extra list.
+     */
+    suspend fun translateWithSources(
+        texts: List<String>,
+        sources: List<String>,
+        sourceLanguage: SourceScript,
+        target: TranslationLanguage,
+    ): List<String> = translate(texts, sourceLanguage, target)
 }
 
 /**
