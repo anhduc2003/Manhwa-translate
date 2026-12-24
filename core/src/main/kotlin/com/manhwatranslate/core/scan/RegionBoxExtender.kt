@@ -178,7 +178,7 @@ object RegionBoxExtender {
             }
             val share = inkPixels.toFloat() / height
             if (share > 0.85f) break
-            if (inkPixels >= max(2, height / 40)) {
+            if (inkPixels >= max(2, height / 30)) {
                 edge = if (step > 0) x + 1 else x
                 blank = 0
             } else {

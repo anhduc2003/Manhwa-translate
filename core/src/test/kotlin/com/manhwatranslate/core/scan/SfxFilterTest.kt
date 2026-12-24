@@ -372,6 +372,64 @@ class SfxFilterTest {
     }
 
     @Test
+    fun `a single letter on a spiky white bubble is a sound effect`() {
+        val image = ArgbImage.filled(800, 600, Colors.opaque(255, 255, 255))
+        val box = RectI(260, 240, 320, 290)
+        for (y in 230 until 300) {
+            for (x in 250 until 330) {
+                if (!box.contains(x, y) && (x + y) % 11 < 3) image.set(x, y, Colors.opaque(15, 15, 15))
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "V")),
+            text = "V",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a lone digit on a white bubble border is a sound effect`() {
+        val image = ArgbImage.filled(800, 600, Colors.opaque(255, 255, 255))
+        val box = RectI(300, 300, 320, 314)
+        for (y in 290 until 325) {
+            for (x in 290 until 330) {
+                if ((x + y) % 7 < 2) image.set(x, y, Colors.opaque(20, 20, 20))
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "4")),
+            text = "4",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a large block of short garbage tokens on white is a sound effect`() {
+        val image = ArgbImage.filled(900, 700, Colors.opaque(255, 255, 255))
+        val box = RectI(300, 300, 556, 402)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "kal V U")),
+            text = "kal V U",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
     fun `a lone digit inside a white bubble is dialogue`() {
         val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
         val box = RectI(558, 404, 613, 430)

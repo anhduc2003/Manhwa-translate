@@ -157,6 +157,10 @@ object CreditFilter {
         val caps = region.text.filter { it.isLetter() }.let { it.isNotEmpty() && it.all(Char::isUpperCase) }
         if (!caps) return false
         if (words.any { it in OUTRO_WORDS }) return true
+        // OCR splits decorative display lettering across a space ("RECRUITIN ING"), so the outro
+        // word has to be matched on the letters as well as on the split tokens.
+        val compact = region.text.lowercase().filter { it.isLetter() }
+        if (OUTRO_WORDS.any { compact.contains(it) }) return true
         val roles = words.count { it in ROLE_WORDS }
         if (roles >= 1 && words.any { it in PAID_WORDS }) return true
         if ("paid" in words && (

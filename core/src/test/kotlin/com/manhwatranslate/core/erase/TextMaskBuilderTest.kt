@@ -1001,6 +1001,83 @@ class TextMaskBuilderTest {
     }
 
     @Test
+    fun `a thin outline beside the text keeps its stroke when the ROI reaches it`() {
+        // The ROI reaches half a line height past the OCR box so punctuation outside the box is
+        // still seeded. A vertical bubble border a few pixels past the text then sits partly in
+        // the ROI; the segmenter must still read it as the artist's wall, not as a tall letter.
+        val image = ArgbImage.filled(360, 200, Colors.opaque(252, 252, 252))
+        val ink = Colors.opaque(12, 12, 12)
+        val box = RectI(60, 80, 240, 124)
+        for (stem in 0 until 6) {
+            val left = 70 + stem * 28
+            for (y in 88 until 116) {
+                for (x in left until left + 8) image.set(x, y, ink)
+            }
+        }
+        // The border straddles the ROI's right edge (box.right + half a line height = 262).
+        for (y in 55 until 135) {
+            for (x in 259 until 267) image.set(x, y, ink)
+        }
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HELLO")),
+            text = "HELLO",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(mask.at(72 - mask.left, 100 - mask.top), "the lettering must still be masked")
+        assertFalse(
+            mask.at(262 - mask.left, 70 - mask.top),
+            "the bubble outline above the text was erased with the lettering",
+        )
+        assertFalse(
+            mask.at(262 - mask.left, 120 - mask.top),
+            "the bubble outline beside the text was erased with the lettering",
+        )
+    }
+
+    @Test
+    fun `a thick outline merged with artwork beside the text is not masked`() {
+        // A bubble border can be one connected component with the grey artwork behind it. It is
+        // too thick for the thin-wall test, but almost all of it lies outside the ROI and it is
+        // larger than a glyph, so it is artwork rather than a line OCR boxed short.
+        val image = ArgbImage.filled(360, 220, Colors.opaque(252, 252, 252))
+        val ink = Colors.opaque(12, 12, 12)
+        val grey = Colors.opaque(150, 150, 150)
+        val box = RectI(60, 80, 240, 124)
+        for (stem in 0 until 6) {
+            val left = 70 + stem * 28
+            for (y in 88 until 116) {
+                for (x in left until left + 8) image.set(x, y, ink)
+            }
+        }
+        for (y in 50 until 180) {
+            for (x in 250 until 360) image.set(x, y, grey)
+            for (x in 250 until 256) image.set(x, y, ink)
+        }
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HELLO")),
+            text = "HELLO",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(mask.at(72 - mask.left, 100 - mask.top), "the lettering must still be masked")
+        assertFalse(
+            mask.at(252 - mask.left, 70 - mask.top),
+            "the bubble outline merged with the artwork was erased",
+        )
+        assertFalse(
+            mask.at(262 - mask.left, 70 - mask.top),
+            "the artwork beside the bubble was erased",
+        )
+    }
+
+    @Test
     fun `tightly spaced black lines keep black ink and build a mask`() {
         // A real bubble sets its lines a couple of pixels apart. The collar around one line then
         // contains the next line's black strokes; treating those strokes as the ground or as a

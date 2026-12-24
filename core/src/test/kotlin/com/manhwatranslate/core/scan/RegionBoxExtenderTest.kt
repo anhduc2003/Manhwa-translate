@@ -136,6 +136,30 @@ class RegionBoxExtenderTest {
     }
 
     @Test
+    fun `a horizontal line does not grow into sparse speed lines beside it`() {
+        val image = page()
+        for (y in 104 until 126) {
+            for (x in 100 until 180 step 4) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        // Two thin diagonal speed lines cross each column to the right of the box; a column holds
+        // only a couple of ink pixels, unlike a clipped glyph.
+        for (y in 100 until 200) {
+            image.set(310 + (y - 100) / 2, y, Colors.opaque(12, 12, 12))
+            image.set(330 + (y - 100) / 2, y, Colors.opaque(12, 12, 12))
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 300, 200),
+            lines = listOf(TextLine(RectI(100, 100, 300, 200), "HELLO")),
+            text = "HELLO",
+        )
+
+        val extended = RegionBoxExtender.extend(image, region)
+
+        assertTrue(extended.box.right <= 300, "the speed lines were taken into the box: ${extended.box}")
+    }
+
+    @Test
     fun `a glyph clipped off the right edge of a horizontal line is included`() {
         val image = page()
         for (y in 104 until 126) {

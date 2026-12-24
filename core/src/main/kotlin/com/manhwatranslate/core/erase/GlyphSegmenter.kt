@@ -76,9 +76,6 @@ class GlyphSegmenter(private val options: Options = Options()) {
         /** How far off the paper a grown pixel must sit before it is looked at as foreign. */
         const val FOREIGN_DISTANCE = 52f
 
-        /** A stroke this many line heights long is a container edge rather than a glyph. */
-        const val WALL_EXTENT_FACTOR = 2.2f
-
         /** And it crosses each row it passes fewer times than a row of letters does. */
         const val WALL_RUNS_PER_ROW = 2.2f
 
@@ -388,12 +385,35 @@ class GlyphSegmenter(private val options: Options = Options()) {
             // spans one run per row, so thickness has to agree too, and so does the reach.
             val extends = maxOf(boxHeight, boxWidth).toFloat()
             val meanWidth = area / extends
-            if (extends > lineHeight * WALL_EXTENT_FACTOR &&
+            // A wall can run alongside the text without reaching far past the expanded ROI: the
+            // ROI reaches half a line height past the box so punctuation outside OCR's box is
+            // still seeded, and a bubble border a few pixels beyond the text then picks up seeds
+            // of its own. A thin stroke longer than a glyph that is mostly outside the ROI is the
+            // artist's outline, not a letter, even when its bbox overlaps the ROI's slack.
+            val mostlyOutsideRoi = componentSeeds[id] * 2 < area
+            if (extends > glyphHeight &&
                 meanWidth < lineHeight * WALL_THICKNESS_FACTOR &&
                 runsPerRow[id] < WALL_RUNS_PER_ROW &&
-                farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height)
+                (farFromText(componentLeft[id], componentTop[id], componentRight[id], componentBottom[id], roi, width, height) ||
+                    mostlyOutsideRoi)
             ) {
                 isWall[id] = true
+                continue
+            }
+            // A border merged with the artwork behind it is too thick for the thin-wall test, but
+            // it still carries no letter-sized body and only a few seeds from the ROI's slack.
+            // A hatch or screentone has many runs per row and stays with the sparse rule below.
+            if (mostlyOutsideRoi && runsPerRow[id] < WALL_RUNS_PER_ROW && extends > glyphHeight &&
+                componentBody[id] == 0
+            ) {
+                continue
+            }
+            // The same border can pick up a small letter-sized body from the artwork it touches.
+            // Once it is larger than a glyph and almost all of it lies outside the ROI, it is
+            // artwork, not a line of text that OCR boxed short.
+            if (mostlyOutsideRoi && runsPerRow[id] < WALL_RUNS_PER_ROW && extends > glyphHeight &&
+                componentSeeds[id] * 4 < area
+            ) {
                 continue
             }
             // Lettering drawn with a glow or a drop shadow merges with its own halo into one

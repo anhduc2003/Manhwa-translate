@@ -94,18 +94,35 @@ object SfxFilter {
         // a big shout inside a white bubble keeps its dialogue reading.
         val bubblePaper = surround.dominantShare >= PAPER_SHARE &&
             Colors.luminance(surround.dominantArgb) >= PAPER_LUMINANCE
-        // A lone digit read off a dark drawing is a highlight or a painted mark, not a bubble
-        // line: OCR turns a bright diagonal stroke on clothing into "1" or "2". Keeping it as
-        // dialogue paints a bar over the artwork and leaves the stroke half gone.
+        val hasSentenceCue = region.text.contains("...") || region.text.endsWith("?") || region.text.endsWith("!")
+        // A lone digit read off a drawing is a highlight or a painted mark, not a bubble line:
+        // OCR turns a bright diagonal stroke on clothing into "1" or "2". Keeping it as dialogue
+        // paints a bar over the artwork and leaves the stroke half gone. A digit in a clean white
+        // bubble stays dialogue; a digit on busy art or a bubble border does not.
         val digitOnly = region.text.any { it.isDigit() } && region.text.none { it.isLetter() }
-        if (digitOnly && region.box.width > region.box.height &&
-            !bubblePaper && Colors.luminance(surround.dominantArgb) < 140f
+        if (digitOnly && (
+                (surround.stdDev > 26f && region.box.width >= 12) ||
+                    (region.box.width > region.box.height &&
+                        !bubblePaper && Colors.luminance(surround.dominantArgb) < 140f) ||
+                    (region.box.height > region.box.width * 3 && region.box.width <= 24)
+                )
         ) {
-            reasons += "số đơn trên nền tranh tối"
+            reasons += "số đơn trên nền tranh"
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
-        if (digitOnly && region.box.height > region.box.width * 3 && region.box.width <= 24) {
-            reasons += "số đơn trên nét dọc"
+        // One or two letters on a busy surround are a misread stroke of the drawing, not a line of
+        // dialogue. A real short shout carries its punctuation ("NO!", "ACID?!"), and a clean
+        // bubble has a quiet surround; both keep the dialogue reading.
+        val shortArt = letters in 1..2 && !hasSentenceCue && (!bubblePaper || surround.stdDev > 26f)
+        if (shortArt) {
+            reasons += "chữ ngắn trên nền tranh"
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
+        // A large block of a few short tokens with no sentence punctuation is artwork lettering
+        // ("kal V U"), not a line of dialogue, even when the page behind it is white.
+        val displayArt = relativeHeight >= DISPLAY_HEIGHT && letters <= 6 && words >= 3 && !hasSentenceCue
+        if (displayArt) {
+            reasons += "chữ hiển thị lớn trên tranh"
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
         val capsOnly = region.text.any { it.isLetter() } && region.text.none { it.isLowerCase() }
@@ -163,7 +180,6 @@ object SfxFilter {
         // A sound effect is one shout: "BAM", "CRASH". Two words with a sentence shape are
         // dialogue even when the letters are large and the bubble is drawn on the artwork, which
         // is exactly what a spiky speech balloon looks like from the outside.
-        val hasSentenceCue = region.text.contains("...") || region.text.endsWith("?") || region.text.endsWith("!")
         if ((words >= 2 && letters >= 8) || (words >= 2 && letters >= 5 && (hasSentenceCue || surround.dominantShare >= 0.42f))) {
             reasons += "câu thoại, không phải hiệu ứng"
             return SfxAnalysis(false, 0, reasons)

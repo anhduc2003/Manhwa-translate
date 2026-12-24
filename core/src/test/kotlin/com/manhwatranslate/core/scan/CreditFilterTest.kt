@@ -66,6 +66,7 @@ class CreditFilterTest {
         assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD SERVER")))
         assertTrue(CreditFilter.isPageCredit(region("TO READ CHAPTERS EARLY HERE:")))
         assertTrue(CreditFilter.isPageCredit(region("WE'RE RECRUITING!")))
+        assertTrue(CreditFilter.isPageCredit(region("WE'RE RECRUITIN ING!")))
         assertTrue(CreditFilter.isPageCredit(region("KOREAN TRANSLATOR (NO MTL) - [PAID]")))
         assertTrue(CreditFilter.isPageCredit(region("MANGA SFX LETTERER (DO NOT USE FONTS) - [PAID]")))
         assertTrue(CreditFilter.isPageCredit(region("(DONOT USE FONTS) - [PAID]")))
