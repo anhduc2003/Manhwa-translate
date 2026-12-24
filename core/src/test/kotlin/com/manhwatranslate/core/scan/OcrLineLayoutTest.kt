@@ -43,6 +43,21 @@ class OcrLineLayoutTest {
     }
 
     @Test
+    fun `splits two lines bridged by a few sparse descender rows`() {
+        val image = whiteImage(200, 100)
+        paintRect(image, 20, 10, 180, 25)
+        paintRect(image, 20, 31, 180, 46)
+        // Descenders and ascenders leave a few pixels in the gap; they are not a third line.
+        for (y in 25 until 31) {
+            for (x in 40 until 46) image.set(x, y, 0xFF000000.toInt())
+        }
+        val lines = OcrLineLayout.splitLines(image, RectI(0, 0, 200, 60))
+        assertEquals(2, lines.size)
+        assertTrue(lines[0].bottom <= 27, "line=${lines[0]}")
+        assertTrue(lines[1].top >= 29, "line=${lines[1]}")
+    }
+
+    @Test
     fun `trims a bubble wall caught on the left of a line`() {
         val image = whiteImage(120, 40)
         paintRect(image, 0, 0, 3, 40)

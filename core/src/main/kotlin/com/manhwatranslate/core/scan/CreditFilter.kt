@@ -20,9 +20,9 @@ object CreditFilter {
 
     private val CREDIT_WORDS = setOf(
         "scan", "scans", "scanslation", "scanlations", "scanlation", "scanslations",
-        "translator", "translated", "typesetter", "proofreader", "redraw", "redrawer",
+        "translator", "translated", "typesetter", "typesetting", "proofreader", "redraw", "redrawer",
         "editor", "cleaner", "discord", "patreon", "ko-fi", "kofi", "read", "early",
-        "credits", "chapter", "episode",
+        "credits", "chapter", "episode", "illustrator", "illustration", "lettering", "letterer",
     )
 
     /** A word that names a scanlation group by itself when it appears on a banner. */
@@ -60,6 +60,15 @@ object CreditFilter {
     private val OCR_CONFUSIONS = setOf(
         'f' to 'r', 'r' to 'f', 'f' to 't', 't' to 'f', 'l' to 'i', 'i' to 'l',
         'i' to 'j', 'j' to 'i', 'c' to 'e', 'e' to 'c', 'o' to '0', '0' to 'o',
+        'o' to 'd', 'd' to 'o',
+    )
+
+    /** Roles printed on a chapter's own credit card, beside the artist's name. */
+    private val CREDIT_ROLE_WORDS = setOf(
+        "author", "artist", "illustrator", "illustration", "background", "color", "coloring",
+        "colour", "colouring", "typesetting", "typesetter", "lettering", "letterer", "writer",
+        "story", "art", "director", "producer", "production", "creator", "original", "adapted",
+        "adaptation", "translator", "editor", "cleaner", "redrawer", "proofreader", "encoder",
     )
 
     private val PAGE_NUMBER = Regex("""^\d{1,3}$""")
@@ -94,7 +103,7 @@ object CreditFilter {
         if (scanWord) {
             // A watermark in the middle of a strip writes the group and its domain as two words
             // when OCR loses the dot ("omegascans org"). It is still the group's mark, not dialogue.
-            if (words.size <= 3 && words.any { it in DOMAIN_TAILS }) return true
+            if (words.size <= 3 && words.any { isDomainTail(it) }) return true
             val originalLetters = region.text.filter { it.isLetter() }
             val allCaps = originalLetters.isNotEmpty() && originalLetters.all { it.isUpperCase() }
             val nearEdge = pageHeight > 0 && (
@@ -121,6 +130,26 @@ object CreditFilter {
         // is a credit whatever case it is written in, so this is checked before the caps gate.
         if (words.any { it.startsWith("discord") }) return true
 
+        // The "read early" pitch is a banner whatever case it is set in: OCR reads mixed-case
+        // display lettering as "Do you want to read chapters early?" and the caps gate below used
+        // to let it through to be erased and redrawn over the promo panel.
+        if ("read" in words && ("chapter" in words || "chapters" in words) && "early" in words) return true
+
+        // "OTHER SERIES WE DO!" is a promo strip, not dialogue. OCR drops the leading letters and
+        // reads the zero as a letter ("R SERIES WE D0"), so match the words that remain.
+        val seriesWord = words.any {
+            it == "series" || it == "serie" || it.endsWith("series") || it.endsWith("serie") ||
+                it.endsWith("eries")
+        }
+        if (seriesWord && "we" in words && ("do" in words || "d0" in words)) return true
+
+        // A credit card prints a role beside each name ("AUTHOR | SEXYBEAM", "TYPESETTING | SIKJA").
+        // Two roles, or one role on a line that uses the card's pipe separator, is the card itself.
+        val rolesOnCard = words.count { it in CREDIT_ROLE_WORDS }
+        val pipe = region.text.contains('|')
+        if (rolesOnCard >= 2 && (pipe || words.size >= 4)) return true
+        if (pipe && rolesOnCard >= 1) return true
+
         // A chapter's outro is lettering too: the "read early" pitch and the recruitment ad sit on
         // the last strip over artwork, and translating them paints a block across the artist's
         // panel. They are set in caps and read as channels or roles, which is what separates them
@@ -139,9 +168,17 @@ object CreditFilter {
         }
         if (roles >= 2) return true
         if ("join" in words && ("discord" in words || "server" in words)) return true
-        return "read" in words &&
-            ("chapter" in words || "chapters" in words) &&
-            "early" in words
+        return false
+    }
+
+    private fun isDomainTail(word: String): Boolean {
+        if (word in DOMAIN_TAILS) return true
+        if (word.length < 3) return false
+        return DOMAIN_TAILS.any { tail ->
+            if (tail.length != word.length) return@any false
+            val off = tail.indices.filter { tail[it] != word[it] }
+            off.size == 1 && (tail[off[0]] to word[off[0]]) in OCR_CONFUSIONS
+        }
     }
 
     private fun isCardWord(word: String): Boolean {

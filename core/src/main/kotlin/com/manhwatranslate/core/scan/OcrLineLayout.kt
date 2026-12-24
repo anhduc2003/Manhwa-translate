@@ -23,7 +23,7 @@ object OcrLineLayout {
         val verticalOverlap: Float = 0.45f,
         val horizontalGapRatio: Float = 1.6f,
         val inkDelta: Float = 40f,
-        val rowInkShare: Float = 0.01f,
+        val rowInkShare: Float = 0.04f,
         val columnInkShare: Float = 0.05f,
         val minRunHeight: Int = 4,
         val minLineHeight: Int = 8,

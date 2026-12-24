@@ -114,6 +114,28 @@ class RegionBoxExtenderTest {
     }
 
     @Test
+    fun `a horizontal line does not grow into a tightly set next line`() {
+        val image = page()
+        for (y in 102 until 122) {
+            for (x in 100 until 180 step 4) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        // The next line starts two pixels below the tight OCR box, as on a real bubble.
+        for (y in 124 until 142) {
+            for (x in 100 until 180 step 3) image.set(x, y, Colors.opaque(12, 12, 12))
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(100, 100, 180, 122),
+            lines = listOf(TextLine(RectI(100, 100, 180, 122), "NOW")),
+            text = "NOW",
+        )
+
+        val extended = RegionBoxExtender.extend(image, region)
+
+        assertTrue(extended.box.bottom <= 123, "the next line was taken into the box: ${extended.box}")
+    }
+
+    @Test
     fun `a glyph clipped off the right edge of a horizontal line is included`() {
         val image = page()
         for (y in 104 until 126) {

@@ -35,6 +35,9 @@ class CreditFilterTest {
         assertTrue(CreditFilter.isPageCredit(region("ON OMEGASCANSORG"), pageWidth = 720, pageHeight = 14833))
         // A mid-strip watermark loses its dot and reads as two lowercase words.
         assertTrue(CreditFilter.isPageCredit(region("omegascans org"), pageWidth = 720, pageHeight = 14833))
+        // OCR drops the O of ORG and reads it as D on a mid-strip watermark.
+        assertTrue(CreditFilter.isPageCredit(region("DMEGASCANS DRG"), pageWidth = 720, pageHeight = 14833))
+        assertTrue(CreditFilter.isPageCredit(region("@ WWW.DMEGASCANS DRG"), pageWidth = 720, pageHeight = 14833))
     }
 
     @Test
@@ -68,6 +71,26 @@ class CreditFilterTest {
         assertTrue(CreditFilter.isPageCredit(region("(DONOT USE FONTS) - [PAID]")))
         assertTrue(CreditFilter.isPageCredit(region("(NO MTL) - [PAID]")))
         assertTrue(CreditFilter.isPageCredit(region("JOIN OUR DISCORD FOR MORE INFO: DISCORD,GG/OSCOM")))
+        // Mixed-case promo banners and the "other series" strip on a real chapter's last page.
+        assertTrue(CreditFilter.isPageCredit(region("DO YOU WANT TO READ CHAPTERS EARLY?")))
+        assertTrue(CreditFilter.isPageCredit(region("YOU CAN READ CHAPTERS EARLY BY SUPPORTING US ON OUR WEBSITE!")))
+        assertTrue(CreditFilter.isPageCredit(region("R SERIES WE D0")))
+        assertTrue(CreditFilter.isPageCredit(region("DTHER SERIE ERIES WE D0! / - x")))
+        // The credit card prints roles beside the artist's name, separated by pipes.
+        assertTrue(CreditFilter.isPageCredit(region("AUTHOR | SEXYBEAM")))
+        assertTrue(
+            CreditFilter.isPageCredit(
+                region(
+                    "AUTHOR | SEXYBEAM ILLUSTRATION | PERVERTING BACKGROUND | IROK " +
+                        "COLOR / SODA TYPESETTING | SIKJA",
+                ),
+            ),
+        )
+        assertTrue(
+            CreditFilter.isPageCredit(
+                region("KOREAN TRANSLATOR (NO MANGA SFX LETTERER (DONOT USEFONIS) - [PAID]"),
+            ),
+        )
     }
 
     @Test
@@ -76,6 +99,8 @@ class CreditFilterTest {
         assertFalse(CreditFilter.isPageCredit(region("JOIN ME IN THE CAR.")))
         assertFalse(CreditFilter.isPageCredit(region("READ THE ROOM.")))
         assertFalse(CreditFilter.isPageCredit(region("BULLSHIT.")))
+        assertFalse(CreditFilter.isPageCredit(region("COLOR AND STORY")))
+        assertFalse(CreditFilter.isPageCredit(region("ORIGINAL STORY")))
     }
 
     @Test

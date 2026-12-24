@@ -195,7 +195,13 @@ class TextEraser(
         } else {
             options.modelBudgetMillis
         }
-        if (filler?.prefersFullLetteringMask == true &&
+        // A fitted surface that follows the bubble's own gradient is a better ground than a
+        // per-line strip: the strips sit beside tight OCR boxes, where a white outline or the
+        // neighbouring line can be read as the paper and paint a banded ghost. Line fills are for
+        // the cases the surface cannot explain (a panel border, a translucent bubble over art).
+        val surfaceReliable = mask.surface?.let { it.fitError <= SURFACE_FIT_LIMIT } == true
+        if (!surfaceReliable &&
+            filler?.prefersFullLetteringMask == true &&
             mask.lineBoxes.isNotEmpty() &&
             usesLineGradients(target, mask) &&
             modelMillis < modelBudget
@@ -217,7 +223,7 @@ class TextEraser(
         // A bubble whose ground changes from one line to the next — or a single line cut by a panel
         // border — is the case a line-by-line fill answers. An ordinary bubble on uniform paper
         // keeps the fitted surface or patch path below, where it is already exact.
-        if (usesLineGradients(target, mask)) {
+        if (!surfaceReliable && usesLineGradients(target, mask)) {
             val gradient = fillWithLineGradients(target, mask)
             if (gradient > 0) {
                 val residual = if (options.removeResidualInk) eraseResidualInk(target, mask) else 0
@@ -229,7 +235,7 @@ class TextEraser(
                 )
             }
         }
-        val tinted = fillWithLineTints(target, mask, allowFlat = true)
+        val tinted = if (surfaceReliable) 0 else fillWithLineTints(target, mask, allowFlat = true)
         if (tinted > 0) {
             return EraseStats(
                 mode = EraseMode.SOLID,
@@ -939,10 +945,23 @@ class TextEraser(
         // where it matters; growing the mask by the outline's width covers it geometrically.
         val grown = mask.data.copyOf()
         Morphology.dilateOctagonal(grown, mask.width, mask.height, OUTLINE_GROW)
+        val filled = ByteArray(mask.width * mask.height)
         for (line in lines) {
             val tint = mask.lineTints.firstOrNull { it.box == line }?.argb ?: 0
-            val below = stripColour(source, line.left, line.right, line.bottom, line.bottom + SIDE_SAMPLE - 1)
-            val above = stripColour(source, line.left, line.right, line.top - SIDE_SAMPLE + 1, line.top)
+            // Sample the ground beyond the outline's own width: a white outline around the letters
+            // sits just outside the tight OCR box, and reading it as the paper painted the whole
+            // line white — a ghost of the source lettering on a shaded bubble.
+            val otherLines = lines.filter { it != line }.map { it.expanded(OUTLINE_GROW + 1) }
+            val below = stripColourExcluding(
+                source, line.left, line.right,
+                line.bottom + OUTLINE_GROW, line.bottom + OUTLINE_GROW + SIDE_SAMPLE - 1,
+                otherLines,
+            )
+            val above = stripColourExcluding(
+                source, line.left, line.right,
+                line.top - OUTLINE_GROW - SIDE_SAMPLE + 1, line.top - OUTLINE_GROW,
+                otherLines,
+            )
             val reference = when {
                 tint != 0 -> tint
                 below != null -> below
@@ -964,10 +983,12 @@ class TextEraser(
             val topGround = above?.takeIf { sameGround(it, reference) }
             val bottomGround = below?.takeIf { sameGround(it, reference) }
             for (y in fill.top until fill.bottom) {
-                val leftColour = stripColour(source, fill.left - SIDE_SAMPLE, fill.left - 1, y, y + 1)
-                    ?.takeIf { sameGround(it, reference) }
-                val rightColour = stripColour(source, fill.right, fill.right + SIDE_SAMPLE - 1, y, y + 1)
-                    ?.takeIf { sameGround(it, reference) }
+                val leftColour = stripColourExcluding(
+                    source, fill.left - SIDE_SAMPLE, fill.left - 1, y, y + 1, otherLines,
+                )?.takeIf { sameGround(it, reference) }
+                val rightColour = stripColourExcluding(
+                    source, fill.right, fill.right + SIDE_SAMPLE - 1, y, y + 1, otherLines,
+                )?.takeIf { sameGround(it, reference) }
                 val horizontal = when {
                     leftColour != null && rightColour != null -> leftColour to rightColour
                     leftColour != null -> leftColour to leftColour
@@ -988,7 +1009,7 @@ class TextEraser(
                     if (localX !in 0 until mask.width || localY !in 0 until mask.height) continue
                     val local = localY * mask.width + localX
                     if (grown[local].toInt() == 0) continue
-                    if (ring != null && ring[local].toInt() != 0) continue
+                    if (ring != null && ring[local].toInt() != 0 && mask.data[local].toInt() == 0) continue
                     val colour = if (horizontal != null) {
                         val share = (x - line.left).toFloat() / line.width.coerceAtLeast(1)
                         val side = Colors.blend(horizontal.first, horizontal.second, share.coerceIn(0f, 1f))
@@ -1000,9 +1021,38 @@ class TextEraser(
                         vertical
                     }
                     target.set(x, y, colour)
+                    filled[local] = 1
                     written++
                 }
             }
+        }
+        // A glyph OCR left outside every line box (a leading "I" beside the line it belongs to)
+        // is in the mask but not in any line's fill rectangle. Give it the ground of the nearest
+        // line so the whole mask is painted, not just the part the line boxes cover.
+        for (index in mask.data.indices) {
+            if (mask.data[index].toInt() == 0 || filled[index].toInt() != 0) continue
+            if (ring != null && ring[index].toInt() != 0) continue
+            val x = index % mask.width
+            val y = index / mask.width
+            val pageX = mask.left + x
+            val pageY = mask.top + y
+            val nearest = lines.minByOrNull { line ->
+                val dx = when {
+                    pageX < line.left -> line.left - pageX
+                    pageX >= line.right -> pageX - line.right + 1
+                    else -> 0
+                }
+                val dy = when {
+                    pageY < line.top -> line.top - pageY
+                    pageY >= line.bottom -> pageY - line.bottom + 1
+                    else -> 0
+                }
+                dx * dx + dy * dy
+            }
+            val tint = nearest?.let { line -> mask.lineTints.firstOrNull { it.box == line }?.argb } ?: 0
+            val colour = if (tint != 0) tint else mask.surface?.argbAt(x, y) ?: mask.backgroundArgb
+            target.set(pageX, pageY, colour)
+            written++
         }
         return written
     }
@@ -1025,6 +1075,40 @@ class TextEraser(
         val blues = ArrayList<Int>(reds.size)
         for (y in t until b) {
             for (x in l until r) {
+                val pixel = image.get(x, y)
+                reds += Colors.red(pixel)
+                greens += Colors.green(pixel)
+                blues += Colors.blue(pixel)
+            }
+        }
+        if (reds.isEmpty()) return null
+        reds.sort()
+        greens.sort()
+        blues.sort()
+        val middle = reds.size / 2
+        return Colors.opaque(reds[middle], greens[middle], blues[middle])
+    }
+
+    /** Median colour of a strip, ignoring pixels covered by another line's box and outline. */
+    private fun stripColourExcluding(
+        image: ArgbImage,
+        left: Int,
+        right: Int,
+        top: Int,
+        bottom: Int,
+        exclude: List<RectI>,
+    ): Int? {
+        val l = left.coerceIn(0, image.width)
+        val r = right.coerceIn(0, image.width)
+        val t = top.coerceIn(0, image.height)
+        val b = bottom.coerceIn(0, image.height)
+        if (l >= r || t >= b) return null
+        val reds = ArrayList<Int>()
+        val greens = ArrayList<Int>()
+        val blues = ArrayList<Int>()
+        for (y in t until b) {
+            for (x in l until r) {
+                if (exclude.any { it.contains(x, y) }) continue
                 val pixel = image.get(x, y)
                 reds += Colors.red(pixel)
                 greens += Colors.green(pixel)
@@ -1146,6 +1230,8 @@ class TextEraser(
         const val RING_FAR = 7
         /** A tint or grain difference below this is invisible, so the surface fill is already exact. */
         const val SURFACE_EXACT = 1.5f
+        /** Surface fit error below which the fitted gradient is trusted over per-line strips. */
+        const val SURFACE_FIT_LIMIT = 8f
         /** Two line tints this far apart are two backgrounds, not a gradient of one. */
         const val SPLIT_TINT_MIN = 26f
         /** Above this paper texture the tint differences are grain, not a tone change. */

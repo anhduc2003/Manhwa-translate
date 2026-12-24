@@ -46,9 +46,12 @@ object RegionBoxExtender {
         val bottomReach = if (column) {
             min(MAX_EXTEND_PX, max(48, lineHeight * 2))
         } else {
-            min(8, max(4, lineHeight / 3))
+            // A horizontal line's descenders reach a pixel or two below a tight OCR box. Scanning
+            // further walks straight into the next line when the leading is tight, and the grown
+            // box then masks the top of that line as if it were this line's tail.
+            min(2, max(1, lineHeight / 10))
         }
-        val topReach = if (column) max(8, min(24, lineHeight / 2)) else min(6, max(3, lineHeight / 6))
+        val topReach = if (column) max(8, min(24, lineHeight / 2)) else min(2, max(1, lineHeight / 10))
         val blankRows = if (column) BLANK_ROWS else 2
 
         val bottom = scan(

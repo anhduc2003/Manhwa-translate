@@ -235,7 +235,7 @@ class DesktopEasyOcr(
     private companion object {
         const val REC_BATCH_SIZE = 8
         const val CTD_THRESHOLD = 0.32f
-        const val MIN_CONFIDENCE = 0.14f
+        const val MIN_CONFIDENCE = 0.10f
         const val CONTRAST_RETRY = 0.40f
     }
 }

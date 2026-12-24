@@ -106,6 +106,9 @@ private const val GROUND_SHARE = 0.10f
  */
 private const val CONTAINER_RING_MAX_SHARE = 0.8f
 
+/** How far the mask may grow into a white outline brighter than the bubble paper. */
+private const val BRIGHT_OUTLINE_STEPS = 8
+
 class TextMaskBuilder(
     val options: Options = Options(),
 ) {
@@ -322,6 +325,17 @@ class TextMaskBuilder(
             )
         }
         segmenter.pruneGrown(mask, glyphCore, pixels, width, height, backgroundAt, segmented.inks)
+        expandBrightOutline(
+            mask = mask,
+            pixels = pixels,
+            width = width,
+            height = height,
+            backgroundAt = backgroundAt,
+            roi = roi,
+            corridor = corridor,
+            blocked = segmented.notLettering,
+            steps = BRIGHT_OUTLINE_STEPS,
+        )
         clipToGlyphExtent(mask, glyphCore, width, height, lineHeight)
         absorbLetteringBody(
             mask = mask,
@@ -400,7 +414,17 @@ class TextMaskBuilder(
             bandPx = maxOf(4, minOf(8, lineHeight / 5)),
         )
         if (frameRing != null) clipToRing(mask, frameRing)
-        if (outlineRing != null) clipToRing(mask, outlineRing, maxRingShare = CONTAINER_RING_MAX_SHARE)
+        if (outlineRing != null) {
+            clipToRing(mask, outlineRing, maxRingShare = CONTAINER_RING_MAX_SHARE)
+            clipToInterior(
+                mask = mask,
+                ring = outlineRing,
+                width = width,
+                height = height,
+                seedX = region.box.centerX - bounds.left,
+                seedY = region.box.centerY - bounds.top,
+            )
+        }
 
         val lineTints = measureLineTints(
             region = region,
@@ -881,6 +905,122 @@ class TextMaskBuilder(
      * A region whose mask lies mostly on the "outline" is not lettering inside a container at all —
      * a caption over a drawing whose long strokes read as a wall — so nothing is clipped there.
      */
+    /**
+     * Keeps the mask inside the container the outline encloses. A mask that spills past the wall
+     * paints the page outside the bubble (a white rectangle on the artwork); the flood from the
+     * region's centre through non-ring pixels marks the interior, and anything outside it is
+     * dropped. An outline open to the crop edge is not a closed container, so nothing is clipped.
+     */
+    private fun clipToInterior(
+        mask: ByteArray,
+        ring: ByteArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+    ) {
+        val size = width * height
+        if (mask.size < size || ring.size < size) return
+        var seed = -1
+        val sx = seedX.coerceIn(0, width - 1)
+        val sy = seedY.coerceIn(0, height - 1)
+        if (ring[sy * width + sx].toInt() == 0) {
+            seed = sy * width + sx
+        } else {
+            for (index in 0 until size) {
+                if (mask[index].toInt() != 0 && ring[index].toInt() == 0) {
+                    seed = index
+                    break
+                }
+            }
+        }
+        if (seed < 0) return
+        val inside = ByteArray(size)
+        val queue = IntArray(size)
+        var head = 0
+        var tail = 0
+        inside[seed] = 1
+        queue[tail++] = seed
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            if (x > 0 && inside[index - 1].toInt() == 0 && ring[index - 1].toInt() == 0) {
+                inside[index - 1] = 1
+                queue[tail++] = index - 1
+            }
+            if (x + 1 < width && inside[index + 1].toInt() == 0 && ring[index + 1].toInt() == 0) {
+                inside[index + 1] = 1
+                queue[tail++] = index + 1
+            }
+            if (y > 0 && inside[index - width].toInt() == 0 && ring[index - width].toInt() == 0) {
+                inside[index - width] = 1
+                queue[tail++] = index - width
+            }
+            if (y + 1 < height && inside[index + width].toInt() == 0 && ring[index + width].toInt() == 0) {
+                inside[index + width] = 1
+                queue[tail++] = index + width
+            }
+        }
+        var open = false
+        for (x in 0 until width) {
+            if (inside[x].toInt() != 0 || inside[(height - 1) * width + x].toInt() != 0) {
+                open = true
+                break
+            }
+        }
+        if (!open) {
+            for (y in 0 until height) {
+                if (inside[y * width].toInt() != 0 || inside[y * width + width - 1].toInt() != 0) {
+                    open = true
+                    break
+                }
+            }
+        }
+        if (open) return
+        for (index in 0 until size) {
+            if (mask[index].toInt() != 0 && inside[index].toInt() == 0) mask[index] = 0
+        }
+    }
+
+    /**
+     * Lettering drawn with a white outline on a shaded bubble: the outline is brighter than the
+     * paper around it, so the segmenter reads it as background and the fill leaves a white ghost
+     * of every letter. Grow the mask into neutral pixels that stand brighter than the fitted
+     * background, stopping at artwork and at the container's own wall.
+     */
+    private fun expandBrightOutline(
+        mask: ByteArray,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        backgroundAt: (Int, Int) -> Int,
+        roi: ByteArray,
+        corridor: BooleanArray,
+        blocked: ByteArray,
+        steps: Int,
+    ) {
+        repeat(steps) {
+            val source = mask.copyOf()
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val index = y * width + x
+                    if (source[index].toInt() != 0) continue
+                    if (blocked[index].toInt() != 0) continue
+                    if (roi[index].toInt() == 0 && !corridor[index]) continue
+                    if (!hasSetNeighbor4(source, x, y, width, height)) continue
+                    val pixel = pixels[index]
+                    if (Colors.saturation(pixel) > 48) continue
+                    val background = backgroundAt(x, y)
+                    val bgDist = Colors.distance(pixel, background)
+                    val brighter = Colors.luminance(pixel) > Colors.luminance(background) + 4f
+                    if (bgDist <= 6f && !brighter) continue
+                    mask[index] = 1
+                }
+            }
+        }
+    }
+
     private fun clipToRing(mask: ByteArray, ring: ByteArray, maxRingShare: Float = 1f / 3f) {
         var marked = 0
         var onRing = 0
@@ -1359,6 +1499,7 @@ class TextMaskBuilder(
         if (lines.size < 2) return emptyList()
         return lines.map { line ->
             val local = line.translated(-bounds.left, -bounds.top)
+            val otherLines = lines.filter { it != line }.map { it.expanded(6) }
             // Measure the ground behind the letters, not the letters themselves. A short line set
             // in heavy ink can cover more than half of its own box, so a plain median of the box
             // follows the ink and paints the erased line grey (or whatever colour the artwork
@@ -1372,6 +1513,9 @@ class TextMaskBuilder(
                     for (x in left.coerceAtLeast(0) until right.coerceAtMost(width)) {
                         val index = y * width + x
                         if (mask[index].toInt() != 0) continue
+                        val pageX = bounds.left + x
+                        val pageY = bounds.top + y
+                        if (otherLines.any { it.contains(pageX, pageY) }) continue
                         val pixel = pixels[index]
                         if (Colors.distance(pixel, primaryInk) < 48f) continue
                         if (secondaryInk != 0 && Colors.distance(pixel, secondaryInk) < 48f) continue
@@ -1381,7 +1525,17 @@ class TextMaskBuilder(
                     }
                 }
             }
-            collect(local.left, local.top, local.right, local.bottom)
+            // Sample the ground beside the line, beyond the width of any outline drawn around the
+            // letters. A white outline sits just outside a tight OCR box and is brighter than the
+            // shaded bubble; reading it as the line's ground painted the whole line white and left
+            // a ghost of the source lettering on the page.
+            val gap = 6
+            val side = 6
+            collect(local.left - gap - side, local.top, local.left - gap, local.bottom)
+            collect(local.right + gap, local.top, local.right + gap + side, local.bottom)
+            if (red.size < 16) {
+                collect(local.left, local.top, local.right, local.bottom)
+            }
             if (red.size < maxOf(16, (local.width * local.height) / 20)) {
                 val pad = maxOf(2, local.height / 6)
                 collect(local.left - pad, local.top - pad, local.right + pad, local.bottom + pad)

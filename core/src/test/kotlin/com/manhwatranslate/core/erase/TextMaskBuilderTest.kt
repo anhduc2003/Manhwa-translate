@@ -1069,4 +1069,50 @@ class TextMaskBuilderTest {
             "the dots outside the OCR box were not masked",
         )
     }
+
+    @Test
+    fun `white outline on a shaded bubble is masked with the letters`() {
+        val image = ArgbImage.filled(320, 160, Colors.opaque(228, 228, 228))
+        val white = Colors.opaque(255, 255, 255)
+        val ink = Colors.opaque(12, 12, 12)
+        for (stem in 0 until 5) {
+            val left = 60 + stem * 30
+            for (y in 56 until 104) {
+                for (x in left - 4 until left + 12) image.set(x, y, white)
+            }
+            for (y in 60 until 100) {
+                for (x in left until left + 8) image.set(x, y, ink)
+            }
+        }
+        val box = RectI(56, 56, 212, 104)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "hello")),
+            text = "hello",
+        )
+
+        val mask = requireNotNull(builder.build(image, region))
+
+        assertTrue(mask.at(58 - mask.left, 80 - mask.top), "the white outline was left outside the mask")
+        assertTrue(mask.at(64 - mask.left, 80 - mask.top), "the black stroke was not masked")
+        assertFalse(mask.at(40 - mask.left, 80 - mask.top), "the bubble paper beside the outline was masked")
+    }
+
+    @Test
+    fun `mask stays inside the bubble when the OCR box spills onto the page`() {
+        val scene = roundBubble(letteringNearWall = 8)
+        val region = TextRegion(
+            id = 0,
+            box = RectI(52, 100, 330, 136),
+            lines = listOf(TextLine(RectI(52, 100, 288, 136), "the gate opens")),
+            text = "the gate opens",
+        )
+        val mask = requireNotNull(builder.build(scene.image, region))
+        val at = { x: Int, y: Int -> mask.at(x - mask.left, y - mask.top) }
+
+        assertFalse(at(310, 120), "the page beside the bubble must not be masked")
+        assertFalse(at(320, 110), "the page beside the bubble must not be masked")
+        assertTrue(at(82, 116), "lettering inside the bubble must still be masked")
+    }
 }

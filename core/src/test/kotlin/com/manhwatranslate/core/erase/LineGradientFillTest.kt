@@ -61,6 +61,23 @@ class LineGradientFillTest {
     }
 
     @Test
+    fun `a glyph outside every line box is filled with the nearest line's ground`() {
+        val page = page()
+        val upper = RectI(20, 20, 180, 40)
+        val lower = RectI(20, 75, 180, 95)
+        val mask = mask(upper, lower)
+        // A leading "I" OCR left outside the line box is still in the mask.
+        mask.data[30 * 200 + 10] = 1
+        page.set(10, 30, Colors.opaque(12, 12, 12))
+        TextEraser(EraseOptions(mode = EraseMode.AUTO)).erase(page, mask)
+
+        assertTrue(
+            Colors.luminance(page.get(10, 30)) > 240f,
+            "the glyph outside the line box was left dark: #%08X".format(page.get(10, 30)),
+        )
+    }
+
+    @Test
     fun `the fill does not stop at the bottom of one line`() {
         val page = page()
         val upper = RectI(20, 20, 180, 40)

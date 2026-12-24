@@ -58,6 +58,9 @@ internal object ContainerRing {
     /** How much of the region's box the shape has to cover before it is that text's container. */
     private const val MIN_SHAPE_SHARE = 0.85f
 
+    /** Share of the lettering mask inside the region box the container has to enclose. */
+    private const val MASK_COVER_SHARE = 0.88f
+
     /** Colour distance from the paper at which a pixel counts as ink when sampling the wall. */
     private const val WALL_INK_DISTANCE = 60f
 
@@ -286,7 +289,6 @@ internal object ContainerRing {
             }
         }
         if (insideBoxTotal == 0 || insideBoxCovered < insideBoxTotal * MIN_SHAPE_SHARE) return null
-
         // The shape the outline is drawn from: an ellipse fitted to the visible wall pixels when
         // one describes them, the hull band otherwise.
         val ellipse = fitWall(pixels, pageWidth, win, selected, maskWin, paper)
@@ -299,6 +301,28 @@ internal object ContainerRing {
             }
         } else {
             null
+        }
+        // A hull fitted to the pockets between letters can cover 86% of a wide box while cutting
+        // off the first word, and clipping the mask to it would leave that word on the page. An
+        // ellipse is measured from the wall itself and may legitimately pass through the ends of
+        // a line that crosses the wall, so the mask-coverage guard applies to the hull only.
+        if (shape == null) {
+            var maskTotal = 0
+            var maskCovered = 0
+            for (y in 0 until height) {
+                val pageY = top + y
+                if (pageY !in region.top until region.bottom) continue
+                val wy = pageY - win.top
+                for (x in 0 until width) {
+                    if (mask[y * width + x].toInt() == 0) continue
+                    val pageX = left + x
+                    if (pageX !in region.left until region.right) continue
+                    maskTotal++
+                    val wx = pageX - win.left
+                    if (wy in 0 until h && wx in 0 until w && inside[wy * w + wx].toInt() != 0) maskCovered++
+                }
+            }
+            if (maskTotal > 0 && maskCovered < maskTotal * MASK_COVER_SHARE) return null
         }
 
         val band = bandPx.coerceAtLeast(1)
