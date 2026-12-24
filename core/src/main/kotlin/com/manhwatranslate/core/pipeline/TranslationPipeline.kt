@@ -1650,6 +1650,17 @@ class TranslationPipeline(
         for (region in regions) {
             var duplicate = false
             val isTilted = region.rotationDegrees != 0f
+            if (isTilted) {
+                // A turned pass that swallowed two separate level lines is a merge, not a better
+                // reading of either one: a display sound effect beside a bubble's dialogue is the
+                // common case. Keep the level lines and drop the merged tilted box.
+                val levelHits = kept.count { other ->
+                    other.rotationDegrees == 0f &&
+                        overlaps(other.box, region.box) > 0.25f &&
+                        (other.letterCount > 2 || other.lines.size > 1)
+                }
+                if (levelHits > 1) continue
+            }
             for (index in kept.indices) {
                 val other = kept[index]
                 val overlap = overlaps(other.box, region.box)
@@ -2174,9 +2185,16 @@ class TranslationPipeline(
         region: TextRegion,
         mask: TextMask,
         lettering: EstimatedLettering?,
+        forceInk: Int = 0,
     ): TextRegion = region.copy(
         lines = region.lines.map { line ->
-            line.copy(originalTextColorArgb = InkColorEstimator.forLine(page, mask, line))
+            line.copy(
+                originalTextColorArgb = if (forceInk != 0) {
+                    forceInk
+                } else {
+                    InkColorEstimator.forLine(page, mask, line)
+                },
+            )
         },
         font = lettering?.font ?: region.font,
         originalTextSizePx = lettering?.sizePx ?: region.originalTextSizePx,
@@ -2383,8 +2401,10 @@ class TranslationPipeline(
             // is the second opinion: it reads light/dark per line and keeps only glyph-shaped marks.
             val leftover = lineInkLeftover(page, working, region, mask)
             val reachBefore = maskReachOutsideBox(mask, region.box)
+            val denseOnArt = mask.coverage() > 0.60f && mask.surfaceError > 30f
             if (!stylizedMask && (
-                    (reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
+                    denseOnArt ||
+                        (reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
                         leftover > CONTRAST_FALLBACK_LEFTOVER
                     )
             ) {
@@ -2395,7 +2415,7 @@ class TranslationPipeline(
                     eraseMask = clipped(fallbackFillMask(region, fallback, page))
                     lettering = estimateLettering(page, region, fallback, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
-                    updated = measuredRegion(page, region, fallback, lettering)
+                    updated = measuredRegion(page, region, fallback, lettering, forceInk = fallback.inkArgb)
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
                     val fillEraser = if (backgroundFiller != null) {
@@ -2409,7 +2429,9 @@ class TranslationPipeline(
                     fillEraser.erase(working, eraseMask)
                 }
             }
-            if (!stylizedMask && residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT) {
+            if (!stylizedMask && !usedContrastFallback &&
+                residualInkRatio(working, eraseMask) > RETRY_RESIDUAL_LIMIT
+            ) {
                 val retry = maskBuilder.build(page, region, aggressiveMaskOptions, coverage)?.let { clipped(it) }
                 if (retry != null) {
                     eraser.erase(working, retry)
@@ -2793,8 +2815,10 @@ class TranslationPipeline(
         val paper = mask.backgroundArgb
         val contrast = if (ink != 0 && paper != 0) Colors.contrastRatio(ink, paper) else 0f
         if (ink == 0 || contrast < 1.35f) return lettering
+        val outline = mask.secondaryInkArgb
         val style = lettering.style.copy(
             ink = ink,
+            outline = if (outline != 0) outline else lettering.style.outline,
             gradient = null,
             shadow = null,
         )

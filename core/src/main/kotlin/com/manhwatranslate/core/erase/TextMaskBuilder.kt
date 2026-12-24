@@ -510,6 +510,14 @@ class TextMaskBuilder(
         }
         val selected = ByteArray(width * height)
         var any = false
+        var fillR = 0L
+        var fillG = 0L
+        var fillB = 0L
+        var fillCount = 0
+        var outlineR = 0L
+        var outlineG = 0L
+        var outlineB = 0L
+        var outlineCount = 0
         for (rect in lineRects) {
             val localWidth = rect.width
             val localHeight = rect.height
@@ -552,35 +560,80 @@ class TextMaskBuilder(
                     if (delta <= -threshold || neutralDark) dark[localRow + (x - rect.left)] = true
                 }
             }
-            val lightAccepted = contrastComponents(light, localWidth, localHeight, lineHeight)
-            val darkAccepted = contrastComponents(dark, localWidth, localHeight, lineHeight)
-            val lightScore = contrastScore(lightAccepted, localWidth, localHeight)
-            val darkScore = contrastScore(darkAccepted, localWidth, localHeight)
-            val accepted = if (lightScore >= darkScore) lightAccepted else darkAccepted
-            if (accepted.none { it }) continue
+            val minPaperDistance = maxOf(36f, span * 0.45f)
+            val lightAccepted = contrastComponents(
+                local = light,
+                width = localWidth,
+                height = localHeight,
+                lineHeight = lineHeight,
+                pixels = pixels,
+                cropWidth = width,
+                rect = rect,
+                paper = paper,
+                minPaperDistance = minPaperDistance,
+            )
+            val darkAccepted = contrastComponents(
+                local = dark,
+                width = localWidth,
+                height = localHeight,
+                lineHeight = lineHeight,
+                pixels = pixels,
+                cropWidth = width,
+                rect = rect,
+                paper = paper,
+                minPaperDistance = minPaperDistance,
+            )
+            val lightPixels = lightAccepted.count { it }
+            val darkPixels = darkAccepted.count { it }
+            if (lightPixels == 0 && darkPixels == 0) continue
+            // A letter with an outline is two polarities of one glyph. Keep both so the mask
+            // removes the whole glyph, and tell the fill from the outline by what surrounds it:
+            // the fill's boundary touches the outline, while the outline's outer boundary touches
+            // the paper behind the lettering.
+            val lightIsFill = when {
+                darkPixels == 0 -> true
+                lightPixels == 0 -> false
+                else -> contrastEnclosure(lightAccepted, darkAccepted, localWidth, localHeight) >=
+                    contrastEnclosure(darkAccepted, lightAccepted, localWidth, localHeight)
+            }
             for (y in 0 until localHeight) {
                 for (x in 0 until localWidth) {
-                    if (!accepted[y * localWidth + x]) continue
-                    selected[(rect.top + y) * width + rect.left + x] = 1
+                    val local = y * localWidth + x
+                    val isLight = lightAccepted[local]
+                    val isDark = darkAccepted[local]
+                    if (!isLight && !isDark) continue
+                    val target = (rect.top + y) * width + rect.left + x
+                    selected[target] = 1
                     any = true
+                    val pixel = pixels[target]
+                    val isFill = if (lightIsFill) isLight else isDark
+                    val isOutline = if (lightIsFill) isDark else isLight
+                    if (isFill) {
+                        fillR += Colors.red(pixel)
+                        fillG += Colors.green(pixel)
+                        fillB += Colors.blue(pixel)
+                        fillCount++
+                    }
+                    if (isOutline) {
+                        outlineR += Colors.red(pixel)
+                        outlineG += Colors.green(pixel)
+                        outlineB += Colors.blue(pixel)
+                        outlineCount++
+                    }
                 }
             }
         }
         if (!any) return null
-        var inkR = 0L
-        var inkG = 0L
-        var inkB = 0L
-        var inkCount = 0
-        for (index in selected.indices) {
-            if (selected[index].toInt() == 0) continue
-            val pixel = pixels[index]
-            inkR += Colors.red(pixel)
-            inkG += Colors.green(pixel)
-            inkB += Colors.blue(pixel)
-            inkCount++
+        val ink = if (fillCount > 0) {
+            Colors.opaque((fillR / fillCount).toInt(), (fillG / fillCount).toInt(), (fillB / fillCount).toInt())
+        } else {
+            Colors.opaque((outlineR / outlineCount).toInt(), (outlineG / outlineCount).toInt(), (outlineB / outlineCount).toInt())
         }
-        if (inkCount == 0) return null
-        val ink = Colors.opaque((inkR / inkCount).toInt(), (inkG / inkCount).toInt(), (inkB / inkCount).toInt())
+        val secondary = if (outlineCount > 0 && fillCount > 0) {
+            Colors.opaque((outlineR / outlineCount).toInt(), (outlineG / outlineCount).toInt(), (outlineB / outlineCount).toInt())
+        } else {
+            0
+        }
         val roi = ByteArray(width * height)
         for (rect in lineRects) {
             for (y in rect.top until rect.bottom) {
@@ -602,9 +655,10 @@ class TextMaskBuilder(
             backgroundContrast = 0f,
             inkArgb = ink,
             metrics = metrics,
+            secondaryInkArgb = secondary,
             surfaceError = 0f,
             roiMask = roi,
-            inkColours = listOf(ink),
+            inkColours = listOfNotNull(ink, secondary.takeIf { it != 0 }),
             lineBoxes = region.eraseBoxes.ifEmpty { listOf(region.box) },
         )
     }
@@ -636,38 +690,65 @@ class TextMaskBuilder(
         return Colors.opaque(red[mid], green[mid], blue[mid])
     }
 
-    private fun contrastScore(accepted: BooleanArray, width: Int, height: Int): Int {
-        var components = 0
-        var pixels = 0
-        val seen = BooleanArray(accepted.size)
-        val queue = IntArray(accepted.size)
-        for (start in accepted.indices) {
-            if (!accepted[start] || seen[start]) continue
+    /**
+     * Share of the ring around a polarity's components that is the other polarity. A fill sits
+     * inside its outline, so the ring around each fill letter is outline; the ring around an
+     * outline word is the paper behind it.
+     */
+    private fun contrastEnclosure(
+        own: BooleanArray,
+        other: BooleanArray,
+        width: Int,
+        height: Int,
+    ): Float {
+        val seen = BooleanArray(own.size)
+        val queue = IntArray(own.size)
+        var touching = 0
+        var ring = 0
+        for (start in own.indices) {
+            if (!own[start] || seen[start]) continue
             var head = 0
             var tail = 0
             queue[tail++] = start
             seen[start] = true
-            components++
+            var left = width
+            var top = height
+            var right = -1
+            var bottom = -1
             while (head < tail) {
                 val index = queue[head++]
-                pixels++
                 val x = index % width
                 val y = index / width
-                if (x > 0 && accepted[index - 1] && !seen[index - 1]) {
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x > 0 && own[index - 1] && !seen[index - 1]) {
                     seen[index - 1] = true; queue[tail++] = index - 1
                 }
-                if (x + 1 < width && accepted[index + 1] && !seen[index + 1]) {
+                if (x + 1 < width && own[index + 1] && !seen[index + 1]) {
                     seen[index + 1] = true; queue[tail++] = index + 1
                 }
-                if (y > 0 && accepted[index - width] && !seen[index - width]) {
+                if (y > 0 && own[index - width] && !seen[index - width]) {
                     seen[index - width] = true; queue[tail++] = index - width
                 }
-                if (y + 1 < height && accepted[index + width] && !seen[index + width]) {
+                if (y + 1 < height && own[index + width] && !seen[index + width]) {
                     seen[index + width] = true; queue[tail++] = index + width
                 }
             }
+            val ringLeft = (left - 1).coerceAtLeast(0)
+            val ringTop = (top - 1).coerceAtLeast(0)
+            val ringRight = (right + 1).coerceAtMost(width - 1)
+            val ringBottom = (bottom + 1).coerceAtMost(height - 1)
+            for (y in ringTop..ringBottom) {
+                for (x in ringLeft..ringRight) {
+                    if (x in left..right && y in top..bottom) continue
+                    ring++
+                    if (other[y * width + x]) touching++
+                }
+            }
         }
-        return components * 8 + minOf(pixels, 1500)
+        return if (ring == 0) 0f else touching.toFloat() / ring.toFloat()
     }
 
     /**
@@ -680,6 +761,11 @@ class TextMaskBuilder(
         width: Int,
         height: Int,
         lineHeight: Int,
+        pixels: IntArray,
+        cropWidth: Int,
+        rect: RectI,
+        paper: Int,
+        minPaperDistance: Float,
     ): BooleanArray {
         val labels = IntArray(local.size) { -1 }
         val accepted = BooleanArray(local.size)
@@ -703,6 +789,9 @@ class TextMaskBuilder(
             var top = height
             var right = -1
             var bottom = -1
+            var red = 0L
+            var green = 0L
+            var blue = 0L
             while (head < tail) {
                 val index = queue[head++]
                 val x = index % width
@@ -712,6 +801,10 @@ class TextMaskBuilder(
                 if (x > right) right = x
                 if (y < top) top = y
                 if (y > bottom) bottom = y
+                val pixel = pixels[(rect.top + y) * cropWidth + rect.left + x]
+                red += Colors.red(pixel)
+                green += Colors.green(pixel)
+                blue += Colors.blue(pixel)
                 if (x > 0) {
                     val next = index - 1
                     if (local[next] && labels[next] < 0) {
@@ -743,11 +836,16 @@ class TextMaskBuilder(
             }
             val boxWidth = right - left + 1
             val boxHeight = bottom - top + 1
+            val fillRatio = area.toFloat() / (boxWidth * boxHeight).coerceAtLeast(1).toFloat()
             val divider = boxHeight <= maxOf(2, lineHeight / 2) && boxWidth >= width * 0.65f
-            val slab = boxHeight > lineHeight * 0.55f && boxWidth > width * 0.5f
+            val slab = boxHeight > lineHeight * 0.55f && boxWidth > width * 0.5f && fillRatio > 0.55f
             val tooBig = area > areaLimit
-            val tooWide = boxWidth > maxWidth || boxHeight > maxHeight
-            if (area >= 3 && !divider && !slab && !tooBig && !tooWide) {
+            // A ring around a word is wide and hollow; a background band is wide and solid.
+            val ring = fillRatio < 0.5f && boxHeight <= maxHeight && boxWidth <= maxWidth * 2f
+            val tooWide = (boxWidth > maxWidth || boxHeight > maxHeight) && !ring
+            val mean = Colors.opaque((red / area).toInt(), (green / area).toInt(), (blue / area).toInt())
+            val tooCloseToPaper = Colors.distance(mean, paper) < minPaperDistance
+            if (area >= 3 && !divider && !slab && !tooBig && !tooWide && !tooCloseToPaper) {
                 for (i in 0 until tail) accepted[queue[i]] = true
             }
         }

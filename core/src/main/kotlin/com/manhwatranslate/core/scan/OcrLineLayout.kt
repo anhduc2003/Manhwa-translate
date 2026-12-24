@@ -52,6 +52,12 @@ object OcrLineLayout {
                 val line = lines[index]
                 val overlap = min(box.bottom, line.bottom) - max(box.top, line.top)
                 if (overlap < options.verticalOverlap * min(box.height, line.height)) continue
+                // A display sound effect and the bubble's dialogue beside it are not one row of
+                // lettering: their glyphs are drawn at very different sizes. Joining them hands
+                // OCR one crop whose text mixes both, and the bubble's line is then erased and
+                // translated together with the effect.
+                val shorter = min(box.height, line.height).coerceAtLeast(1)
+                if (max(box.height, line.height) > shorter * 2f) continue
                 val gap = max(0, max(box.left, line.left) - min(box.right, line.right))
                 if (gap > options.horizontalGapRatio * max(box.height, line.height)) continue
                 val score = abs(box.centerY - line.centerY).toFloat()

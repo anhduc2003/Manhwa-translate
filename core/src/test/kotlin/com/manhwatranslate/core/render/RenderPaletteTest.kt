@@ -549,6 +549,24 @@ class RenderPaletteTest {
     }
 
     @Test
+    fun `dark letters ringed in white on a dark sign keep their ink and ring`() {
+        val paper = 0xFF454552.toInt()
+        val ink = 0xFF090909.toInt()
+        val outline = 0xFFF9F9F9.toInt()
+        val palette = RenderPalette.forBlock(
+            page(paper),
+            layout,
+            RenderStyle(),
+            originalTextColorArgb = 0,
+            lettering = LetteringStyle(ink = ink, outline = outline),
+        )
+
+        assertEquals(ink, palette.text, "the white ring carries the contrast, so the dark fill stays")
+        assertEquals(outline, palette.stroke)
+        assertEquals(ink, RenderPalette.forLine(palette, RenderStyle(), ink).text)
+    }
+
+    @Test
     fun `a pale ink the paper cannot carry is darkened on every pale paper, keeping its yellow`() {
         for (paper in listOf(0xFFFFFFFF.toInt(), 0xFFF7F6F2.toInt(), 0xFFEDEDEF.toInt(), 0xFFF4E3A1.toInt())) {
             val palette = RenderPalette.forBlock(

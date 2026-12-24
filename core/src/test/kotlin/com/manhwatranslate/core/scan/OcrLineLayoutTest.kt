@@ -21,6 +21,16 @@ class OcrLineLayoutTest {
     }
 
     @Test
+    fun `does not join a display sound effect to smaller dialogue beside it`() {
+        val boxes = listOf(
+            RectI(10, 0, 120, 90),
+            RectI(130, 40, 220, 80),
+        )
+        val lines = OcrLineLayout.group(boxes)
+        assertEquals(2, lines.size, "a 2x height difference is two blocks, not one row")
+    }
+
+    @Test
     fun `keeps separate rows apart`() {
         val boxes = listOf(
             RectI(10, 10, 120, 30),

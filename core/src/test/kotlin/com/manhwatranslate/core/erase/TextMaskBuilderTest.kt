@@ -805,6 +805,43 @@ class TextMaskBuilderTest {
         assertFalse(mask.at(24 - mask.left, 38 - mask.top), "the panel outside the line is not lettering")
     }
     @Test
+    fun `a line contrast fallback keeps both the dark fill and white outline of a sign`() {
+        val image = ArgbImage.filled(320, 110, Colors.opaque(69, 69, 82))
+        val glyphs = ArrayList<RectI>()
+        for (index in 0 until 7) {
+            val left = 42 + index * 20
+            val glyph = RectI(left, 45, left + 9, 63)
+            glyphs += glyph
+            for (y in glyph.top - 3 until glyph.bottom + 3) {
+                for (x in glyph.left - 3 until glyph.right + 3) image.set(x, y, Colors.opaque(249, 249, 249))
+            }
+            for (y in glyph.top until glyph.bottom) {
+                for (x in glyph.left until glyph.right) image.set(x, y, Colors.opaque(9, 9, 9))
+            }
+        }
+        val line = RectI(32, 36, 200, 74)
+        val region = TextRegion(
+            id = 0,
+            box = line,
+            lines = listOf(TextLine(line, "She stands out.")),
+            text = "She stands out.",
+        )
+
+        val mask = requireNotNull(builder.buildLineContrastFallback(image, region))
+
+        assertTrue(
+            glyphs.all { mask.at(it.centerX - mask.left, it.centerY - mask.top) },
+            "the dark fill of every glyph has to be in the fallback mask",
+        )
+        assertTrue(
+            glyphs.all { mask.at(it.left - 2 - mask.left, it.centerY - mask.top) },
+            "the white outline around every glyph has to be in the fallback mask",
+        )
+        assertTrue(Colors.luminance(mask.inkArgb) < 60f, "the fill is the dark ink, not the white outline")
+        assertTrue(Colors.luminance(mask.secondaryInkArgb) > 200f, "the outline is the white ring")
+    }
+
+    @Test
     fun `plate coverage erases a glyph outside the detected line box`() {
         val image = ArgbImage.filled(300, 300, Colors.opaque(252, 252, 252))
         // A caption plate with a border, one detected glyph, and a second glyph that OCR left

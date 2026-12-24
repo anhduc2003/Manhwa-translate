@@ -204,8 +204,20 @@ object RenderPalette {
         }
 
         // The page's own colour, moved only as far as the floor demands. A block whose ink reads
-        // is lettered in exactly the ink the artist used.
-        val ink = gradient?.meanArgb ?: legibleInk(sourceInk ?: 0, paper.argb, floor)
+        // is lettered in exactly the ink the artist used. An outline that carries the contrast
+        // against the paper keeps the fill colour too: black letters ringed in white on a dark
+        // sign are readable because of the ring, not because the fill was lightened.
+        val outline = measured?.outline ?: 0
+        val ringCarries = sourceInk != null && outline != 0 &&
+            Colors.relativeLuminance(sourceInk) < 0.35f &&
+            Colors.relativeLuminance(paper.argb) < 0.35f &&
+            ringToDraw(outline, sourceInk, paper.argb) != 0 &&
+            Colors.contrastRatio(outline, paper.argb) >= floor
+        val ink = gradient?.meanArgb ?: if (ringCarries) {
+            sourceInk!!
+        } else {
+            legibleInk(sourceInk ?: 0, paper.argb, floor)
+        }
         return drawnIn(
             ink,
             measured,
@@ -230,7 +242,11 @@ object RenderPalette {
         if (block.gradient != null || !style.autoContrast || originalTextColorArgb == 0) return block
         val paper = block.backgroundArgb
         val floor = if (block.contrastFloor > 0f) block.contrastFloor else TextPalette.SMALL_TEXT_CONTRAST
-        val ink = legibleInk(originalTextColorArgb, paper, floor)
+        val ringCarries = block.stroke != 0 &&
+            Colors.relativeLuminance(originalTextColorArgb) < 0.35f &&
+            Colors.relativeLuminance(paper) < 0.35f &&
+            Colors.contrastRatio(block.stroke, paper) >= floor
+        val ink = if (ringCarries) originalTextColorArgb else legibleInk(originalTextColorArgb, paper, floor)
         if (ink == block.text) return block
         val ring = ringToDraw(block.stroke, ink, paper)
         return block.copy(
