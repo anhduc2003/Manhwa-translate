@@ -42,6 +42,12 @@ class TiltedRetryTest {
         return image
     }
 
+    private fun tallPage(barY: Double): ArgbImage {
+        val image = ArgbImage.filled(width, 2000, Colors.opaque(252, 252, 250))
+        drawBar(image, 330.0, barY, 20.0)
+        return image
+    }
+
     private fun drawBar(image: ArgbImage, cx: Double, cy: Double, degrees: Double, length: Double = 220.0) {
         val radians = Math.toRadians(degrees)
         val half = length / 2.0
@@ -256,6 +262,36 @@ class TiltedRetryTest {
         assertTrue(
             result.regions.all { it.rotationDegrees == 0f },
             "nothing on this page is turned: ${result.regions.map { it.rotationDegrees }}",
+        )
+    }
+
+    @Test
+    fun `a turned line in a later band stays at its page position`() {
+        val compositor = CapturingCompositor()
+        val result = runBlocking {
+            pipeline(LevelOnlyRecognizer("HELLO"), compositor).process(
+                tallPage(1800.0),
+                options(listOf(-24f, 24f)).copy(
+                    maxBandHeight = 1000,
+                    bandSearchPx = 0,
+                ),
+            )
+        }
+
+        val tilted = result.regions.filter { it.rotationDegrees != 0f }
+        assertEquals(1, tilted.size, "the turned bar should be read once")
+        val region = tilted.first()
+        assertTrue(
+            abs(region.box.centerY - 1800) < 80,
+            "the turned line must stay at its page position, got ${region.box}",
+        )
+        assertTrue(
+            result.cleanedImage.get(330, 1800).let { Colors.luminance(it) } > 200f,
+            "the original turned line should be erased at its page position",
+        )
+        assertTrue(
+            result.cleanedImage.get(330, 1120).let { Colors.luminance(it) } > 200f,
+            "the band-local duplicate must not erase artwork above the line",
         )
     }
 }

@@ -213,6 +213,11 @@ private const val FALLBACK_REACH_LIMIT = 0.45f
 
 /** Line ink still present after the first fill that makes a line-local mask worth trying. */
 private const val CONTRAST_FALLBACK_LEFTOVER = 0.50f
+/**
+ * Mean Laplacian under a fallback line below which the ground is smooth enough to fill from its
+ * own neighbours. A translucent caption plate is smooth; speed lines and painted art are not.
+ */
+private const val LOCAL_GROUND_TEXTURE = 12f
 
 /**
  * How much of the source lettering a fitted container has to accept. A container that cannot hold
@@ -1434,7 +1439,7 @@ class TranslationPipeline(
             if ((found.size < TILTED_PASS_MIN_LEVEL_BOXES || slanted) && mayBeSlanted &&
                 options.rotationAngles.isNotEmpty()
             ) {
-                mapped += readTilted(tile, options, pageOffsetY)
+                mapped += readTilted(tile, options)
             }
             // Japanese manga is set in columns that some ML Kit builds only read after the page is
             // turned a quarter turn. Try that pass when the page is known Japanese, and once on an
@@ -1443,11 +1448,11 @@ class TranslationPipeline(
                 !mayBeSlanted || !options.comicMode.isManga -> emptyList()
                 !options.script.isAuto && options.script == SourceScript.JAPANESE &&
                     found.size < TILTED_PASS_MIN_LEVEL_BOXES ->
-                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                    readTilted(tile, options, listOf(VERTICAL_SCAN_ANGLE))
                 options.script.isAuto && pageScript == null && found.isEmpty() ->
-                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                    readTilted(tile, options, listOf(VERTICAL_SCAN_ANGLE))
                 pageScript == SourceScript.JAPANESE && found.size < TILTED_PASS_MIN_LEVEL_BOXES ->
-                    readTilted(tile, options, pageOffsetY, listOf(VERTICAL_SCAN_ANGLE))
+                    readTilted(tile, options, listOf(VERTICAL_SCAN_ANGLE))
                 else -> emptyList()
             }
             if (vertical.isNotEmpty()) {
@@ -1591,7 +1596,6 @@ class TranslationPipeline(
     private suspend fun readTilted(
         tile: ImageTile,
         options: PipelineOptions,
-        pageOffsetY: Int,
         angles: List<Float> = options.rotationAngles,
     ): List<TextRegion> {
         if (angles.isEmpty()) return emptyList()
@@ -1634,7 +1638,7 @@ class TranslationPipeline(
                     uprightHeightPx = region.box.height,
                 )
                     .translated(tile.rect.left, tile.rect.top)
-                found += if (pageOffsetY == 0) mapped else mapped.translated(0, -pageOffsetY)
+                found += mapped
             }
         }
         return found
@@ -2412,21 +2416,25 @@ class TranslationPipeline(
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
                     restoreRegion(erased.union(maskRect(fallback)))
                     styleMask = fallback
-                    eraseMask = clipped(fallbackFillMask(region, fallback, page))
+                    eraseMask = clipped(fallback)
                     lettering = estimateLettering(page, region, fallback, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
                     updated = measuredRegion(page, region, fallback, lettering, forceInk = fallback.inkArgb)
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
-                    val fillEraser = if (backgroundFiller != null) {
-                        TextEraser(
-                            options.erase.copy(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
-                            filler = backgroundFiller,
-                        )
+                    if (fallback.backgroundContrast <= LOCAL_GROUND_TEXTURE) {
+                        fillFromLocalGround(working, eraseMask)
                     } else {
-                        eraser
+                        val fillEraser = if (backgroundFiller != null) {
+                            TextEraser(
+                                options.erase.copy(mode = EraseMode.MODEL, matchBackground = options.matchBackgroundColor),
+                                filler = backgroundFiller,
+                            )
+                        } else {
+                            eraser
+                        }
+                        fillEraser.erase(working, eraseMask)
                     }
-                    fillEraser.erase(working, eraseMask)
                 }
             }
             if (!stylizedMask && !usedContrastFallback &&
@@ -2563,84 +2571,59 @@ class TranslationPipeline(
         return rows
     }
 
-    private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
-
     /**
-     * A fallback fill is allowed to take the whole detected line, not just the contrast core.
+     * Fills the mask from the ground immediately around each glyph.
      *
-     * On a tilted UI row the contrast pass can see most of a word and still miss the letters
-     * merged into the row's bright edge. Leaving those behind is the ghost the reader sees under
-     * the translation. The style is still measured from the precise mask; only the fill uses this
-     * wider one, so colours and faces are not read from the panel behind the words.
+     * A translucent caption plate over artwork has no single paper colour: the art shows through
+     * and the plate is a gradient. A neural fill asked to rebuild a whole line of lettering there
+     * can hallucinate an outline or a dark band, while the pixels beside each stroke still carry
+     * the plate's own colour. Sampling those neighbours keeps the plate and removes the words.
      */
-    private fun fallbackFillMask(region: TextRegion, mask: TextMask, page: ArgbImage): TextMask {
-        val boxes = region.eraseBoxes.ifEmpty { listOf(region.box) }
-            .mapNotNull { it.expanded(3).clamped(page.width, page.height) }
-        if (boxes.isEmpty()) return mask
-        val union = boxes.drop(1).fold(boxes.first()) { acc, rect -> acc.union(rect) }
-        val left = minOf(mask.left, union.left)
-        val top = minOf(mask.top, union.top)
-        val right = maxOf(mask.right, union.right)
-        val bottom = maxOf(mask.bottom, union.bottom)
-        val width = right - left
-        val height = bottom - top
-        if (width <= 0 || height <= 0) return mask
-        val data = ByteArray(width * height)
+    private fun fillFromLocalGround(image: ArgbImage, mask: TextMask): Int {
+        val boxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
+        val source = image.copy()
+        val radius = 14
+        var written = 0
         for (y in 0 until mask.height) {
-            val sourceRow = y * mask.width
-            val targetRow = (mask.top + y - top) * width + (mask.left - left)
-            java.lang.System.arraycopy(mask.data, sourceRow, data, targetRow, mask.width)
-        }
-        if (region.rotationDegrees != 0f && region.uprightWidthPx > 0 && region.uprightHeightPx > 0) {
-            // A turned line's axis-aligned box clips its ends: the right side of a phone message
-            // sits above the left side by twenty pixels or more, outside the box the OCR reported.
-            // Fill the oriented rectangle the line actually occupies instead.
-            val radians = Math.toRadians(region.rotationDegrees.toDouble())
-            val cos = kotlin.math.cos(radians)
-            val sin = kotlin.math.sin(radians)
-            val halfW = region.uprightWidthPx / 2.0 + 3
-            val halfH = region.uprightHeightPx / 2.0 + 3
-            val centerX = region.box.centerX.toDouble()
-            val centerY = region.box.centerY.toDouble()
-            for (y in top until bottom) {
-                val py = y - centerY
-                val row = (y - top) * width - left
-                for (x in left until right) {
-                    val px = x - centerX
-                    val localX = cos * px + sin * py
-                    val localY = -sin * px + cos * py
-                    if (kotlin.math.abs(localX) <= halfW && kotlin.math.abs(localY) <= halfH) {
-                        data[row + x] = 1
+            for (x in 0 until mask.width) {
+                if (!mask.at(x, y)) continue
+                val pageX = mask.left + x
+                val pageY = mask.top + y
+                val box = boxes.firstOrNull { it.contains(pageX, pageY) } ?: maskRect(mask)
+                val sample = box.expanded(12).clamped(image.width, image.height) ?: box
+                val left = maxOf(sample.left, pageX - radius)
+                val top = maxOf(sample.top, pageY - radius)
+                val right = minOf(sample.right, pageX + radius + 1)
+                val bottom = minOf(sample.bottom, pageY + radius + 1)
+                val reds = ArrayList<Int>()
+                val greens = ArrayList<Int>()
+                val blues = ArrayList<Int>()
+                for (sy in top until bottom) {
+                    for (sx in left until right) {
+                        val localX = sx - mask.left
+                        val localY = sy - mask.top
+                        if (localX in 0 until mask.width && localY in 0 until mask.height && mask.at(localX, localY)) continue
+                        val pixel = source.get(sx, sy)
+                        if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
+                        if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
+                        reds += Colors.red(pixel)
+                        greens += Colors.green(pixel)
+                        blues += Colors.blue(pixel)
                     }
                 }
-            }
-        } else {
-            for (box in boxes) {
-                for (y in box.top until box.bottom) {
-                    val row = (y - top) * width + (box.left - left)
-                    java.util.Arrays.fill(data, row, row + box.width, 1)
-                }
+                if (reds.size < 8) continue
+                reds.sort()
+                greens.sort()
+                blues.sort()
+                val mid = reds.size / 2
+                image.set(pageX, pageY, Colors.opaque(reds[mid], greens[mid], blues[mid]))
+                written++
             }
         }
-        return TextMask(
-            left = left,
-            top = top,
-            width = width,
-            height = height,
-            data = data,
-            backgroundArgb = mask.backgroundArgb,
-            backgroundContrast = mask.backgroundContrast,
-            inkArgb = mask.inkArgb,
-            surface = mask.surface,
-            metrics = mask.metrics,
-            secondaryInkArgb = mask.secondaryInkArgb,
-            surfaceError = mask.surfaceError,
-            roiMask = null,
-            inkColours = mask.inkColours,
-            pagePixelsInMask = mask.pagePixelsInMask,
-            lineBoxes = mask.lineBoxes,
-        )
+        return written
     }
+
+    private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)
 
     /**
      * Share of the mask that lies outside the box the lettering was reported in.

@@ -1229,4 +1229,53 @@ class TextMaskBuilderTest {
         assertFalse(at(320, 110), "the page beside the bubble must not be masked")
         assertTrue(at(82, 116), "lettering inside the bubble must still be masked")
     }
+
+    @Test
+    fun `a line contrast fallback reads dark caption text on a translucent box over art`() {
+        val image = ArgbImage.filled(360, 120, Colors.opaque(120, 95, 90))
+        // Tinted artwork behind a translucent light caption box.
+        for (y in 0 until image.height) {
+            for (x in 0 until image.width) {
+                val t = x / image.width.toFloat()
+                image.set(x, y, Colors.opaque((120 + 90 * t).toInt(), (95 + 70 * t).toInt(), (90 + 65 * t).toInt()))
+            }
+        }
+        for (y in 28 until 92) {
+            for (x in 20 until 340) {
+                val p = image.get(x, y)
+                image.set(
+                    x, y,
+                    Colors.opaque(
+                        (Colors.red(p) * 0.45f + 205 * 0.55f).toInt(),
+                        (Colors.green(p) * 0.45f + 200 * 0.55f).toInt(),
+                        (Colors.blue(p) * 0.45f + 195 * 0.55f).toInt(),
+                    ),
+                )
+            }
+        }
+        val glyphs = ArrayList<RectI>()
+        for (index in 0 until 12) {
+            val left = 40 + index * 22
+            val glyph = RectI(left, 48, left + 11, 68)
+            glyphs += glyph
+            for (y in glyph.top until glyph.bottom) {
+                for (x in glyph.left until glyph.right) image.set(x, y, Colors.opaque(38, 34, 34))
+            }
+        }
+        val line = RectI(32, 40, 320, 76)
+        val region = TextRegion(
+            id = 0,
+            box = line,
+            lines = listOf(TextLine(line, "FAMOUS STREAMER MS. A DEBT CONTROVERSY")),
+            text = "FAMOUS STREAMER MS. A DEBT CONTROVERSY",
+        )
+
+        val mask = requireNotNull(builder.buildLineContrastFallback(image, region))
+
+        assertTrue(
+            glyphs.all { mask.at(it.centerX - mask.left, it.centerY - mask.top) },
+            "every dark glyph on the caption box has to be in the fallback mask",
+        )
+        assertTrue(Colors.luminance(mask.inkArgb) < 100f, "the caption text is the dark ink, not the box")
+    }
 }
