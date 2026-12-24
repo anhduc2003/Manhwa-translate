@@ -2584,53 +2584,174 @@ class TranslationPipeline(
      * the plate's own colour. Sampling those neighbours keeps the plate and removes the words.
      */
     private fun fillFromLocalGround(image: ArgbImage, mask: TextMask): Int {
-        val boxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
+        val bounds = maskRect(mask).clamped(image.width, image.height) ?: return 0
+        val width = bounds.width
+        val height = bounds.height
         val source = image.copy()
-        var written = 0
-        for (y in 0 until mask.height) {
-            for (x in 0 until mask.width) {
-                if (!mask.at(x, y)) continue
-                val pageX = mask.left + x
-                val pageY = mask.top + y
-                val box = boxes.firstOrNull { it.contains(pageX, pageY) } ?: maskRect(mask)
-                val clamped = box.clamped(image.width, image.height) ?: box
-                var color = 0
-                for (radius in intArrayOf(14, 24, 36, 60)) {
-                    val reds = ArrayList<Int>()
-                    val greens = ArrayList<Int>()
-                    val blues = ArrayList<Int>()
-                    val left = maxOf(clamped.left, pageX - radius)
-                    val top = maxOf(clamped.top, pageY - radius)
-                    val right = minOf(clamped.right, pageX + radius + 1)
-                    val bottom = minOf(clamped.bottom, pageY + radius + 1)
-                    for (sy in top until bottom) {
-                        for (sx in left until right) {
-                            val localX = sx - mask.left
-                            val localY = sy - mask.top
-                            if (localX in 0 until mask.width && localY in 0 until mask.height && mask.at(localX, localY)) continue
-                            val pixel = source.get(sx, sy)
-                            if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
-                            if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
-                            reds += Colors.red(pixel)
-                            greens += Colors.green(pixel)
-                            blues += Colors.blue(pixel)
-                        }
-                    }
-                    if (reds.size >= 8) {
-                        reds.sort()
-                        greens.sort()
-                        blues.sort()
-                        val mid = reds.size / 2
-                        color = Colors.opaque(reds[mid], greens[mid], blues[mid])
-                        break
-                    }
+        val masked = BooleanArray(width * height)
+        var count = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (mask.at(bounds.left + x - mask.left, bounds.top + y - mask.top)) {
+                    masked[y * width + x] = true
+                    count++
                 }
-                if (color == 0) color = mask.backgroundArgb
-                image.set(pageX, pageY, color)
-                written++
             }
         }
-        return written
+        if (count == 0) return 0
+        val lineBoxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
+        fun inLineBox(pageX: Int, pageY: Int): Boolean = lineBoxes.any { it.contains(pageX, pageY) }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (masked[index]) continue
+                val pageX = bounds.left + x
+                val pageY = bounds.top + y
+                if (!inLineBox(pageX, pageY)) continue
+                val pixel = source.get(pageX, pageY)
+                val lum = 0.299f * Colors.red(pixel) + 0.587f * Colors.green(pixel) + 0.114f * Colors.blue(pixel)
+                if (lum > 150f) continue
+                val reds = ArrayList<Int>()
+                val greens = ArrayList<Int>()
+                val blues = ArrayList<Int>()
+                val left = maxOf(0, x - 24)
+                val top = maxOf(0, y - 24)
+                val right = minOf(width, x + 25)
+                val bottom = minOf(height, y + 25)
+                for (sy in top until bottom) {
+                    for (sx in left until right) {
+                        val si = sy * width + sx
+                        if (masked[si]) continue
+                        val sample = source.get(bounds.left + sx, bounds.top + sy)
+                        if (mask.inkArgb != 0 && Colors.distance(sample, mask.inkArgb) < 70f) continue
+                        if (mask.secondaryInkArgb != 0 && Colors.distance(sample, mask.secondaryInkArgb) < 70f) continue
+                        reds += Colors.red(sample)
+                        greens += Colors.green(sample)
+                        blues += Colors.blue(sample)
+                    }
+                }
+                if (reds.size < 8) continue
+                reds.sort(); greens.sort(); blues.sort()
+                val mid = reds.size / 2
+                val medianLum = 0.299f * reds[mid] + 0.587f * greens[mid] + 0.114f * blues[mid]
+                if (medianLum > lum + 25f) {
+                    masked[index] = true
+                    count++
+                }
+            }
+        }
+        val red = FloatArray(width * height)
+        val green = FloatArray(width * height)
+        val blue = FloatArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                val pixel = source.get(bounds.left + x, bounds.top + y)
+                red[index] = Colors.red(pixel).toFloat()
+                green[index] = Colors.green(pixel).toFloat()
+                blue[index] = Colors.blue(pixel).toFloat()
+            }
+        }
+        // Dark artwork showing through a translucent plate is not the plate's own ground. When a
+        // boundary pixel is much darker than the plate around it, diffuse from the plate's local
+        // median instead so the fill does not smear the artwork across the words.
+        val boundaryR = red.copyOf()
+        val boundaryG = green.copyOf()
+        val boundaryB = blue.copyOf()
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (masked[index]) continue
+                val lum = 0.299f * red[index] + 0.587f * green[index] + 0.114f * blue[index]
+                if (lum > 150f) continue
+                val reds = ArrayList<Int>()
+                val greens = ArrayList<Int>()
+                val blues = ArrayList<Int>()
+                val left = maxOf(0, x - 24)
+                val top = maxOf(0, y - 24)
+                val right = minOf(width, x + 25)
+                val bottom = minOf(height, y + 25)
+                for (sy in top until bottom) {
+                    for (sx in left until right) {
+                        val si = sy * width + sx
+                        if (masked[si]) continue
+                        val pixel = source.get(bounds.left + sx, bounds.top + sy)
+                        if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
+                        if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
+                        reds += Colors.red(pixel)
+                        greens += Colors.green(pixel)
+                        blues += Colors.blue(pixel)
+                    }
+                }
+                if (reds.size < 8) continue
+                reds.sort(); greens.sort(); blues.sort()
+                val mid = reds.size / 2
+                val medianLum = 0.299f * reds[mid] + 0.587f * greens[mid] + 0.114f * blues[mid]
+                if (medianLum > lum + 25f) {
+                    boundaryR[index] = reds[mid].toFloat()
+                    boundaryG[index] = greens[mid].toFloat()
+                    boundaryB[index] = blues[mid].toFloat()
+                }
+            }
+        }
+        var sumR = 0f
+        var sumG = 0f
+        var sumB = 0f
+        var open = 0
+        for (index in masked.indices) {
+            if (masked[index]) continue
+            red[index] = boundaryR[index]
+            green[index] = boundaryG[index]
+            blue[index] = boundaryB[index]
+            sumR += red[index]
+            sumG += green[index]
+            sumB += blue[index]
+            open++
+        }
+        val startR = if (open > 0) sumR / open else Colors.red(mask.backgroundArgb).toFloat()
+        val startG = if (open > 0) sumG / open else Colors.green(mask.backgroundArgb).toFloat()
+        val startB = if (open > 0) sumB / open else Colors.blue(mask.backgroundArgb).toFloat()
+        for (index in masked.indices) {
+            if (!masked[index]) continue
+            red[index] = startR
+            green[index] = startG
+            blue[index] = startB
+        }
+        repeat(320) {
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val index = y * width + x
+                    if (!masked[index]) continue
+                    var r = 0f
+                    var g = 0f
+                    var b = 0f
+                    var n = 0
+                    if (x > 0) { r += red[index - 1]; g += green[index - 1]; b += blue[index - 1]; n++ }
+                    if (x + 1 < width) { r += red[index + 1]; g += green[index + 1]; b += blue[index + 1]; n++ }
+                    if (y > 0) { r += red[index - width]; g += green[index - width]; b += blue[index - width]; n++ }
+                    if (y + 1 < height) { r += red[index + width]; g += green[index + width]; b += blue[index + width]; n++ }
+                    red[index] = r / n
+                    green[index] = g / n
+                    blue[index] = b / n
+                }
+            }
+        }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (!masked[index]) continue
+                image.set(
+                    bounds.left + x,
+                    bounds.top + y,
+                    Colors.opaque(
+                        red[index].toInt().coerceIn(0, 255),
+                        green[index].toInt().coerceIn(0, 255),
+                        blue[index].toInt().coerceIn(0, 255),
+                    ),
+                )
+            }
+        }
+        return count
     }
 
     private fun fillFromExpandedGround(image: ArgbImage, mask: TextMask): Int {

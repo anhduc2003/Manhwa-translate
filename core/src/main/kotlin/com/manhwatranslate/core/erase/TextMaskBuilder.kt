@@ -665,12 +665,14 @@ class TextMaskBuilder(
             val linePaper = lineGround?.first ?: paper
             val outlineIsReal = outlineMean != 0 && Colors.distance(outlineMean, linePaper) >= 80f
             val nearFill = fillMask.copyOf()
-            Morphology.dilateOctagonal(nearFill, localWidth, localHeight, if (outlineIsReal) 8 else 3)
+            if (outlineIsReal) {
+                Morphology.dilateOctagonal(nearFill, localWidth, localHeight, 8)
+            }
             for (y in 0 until localHeight) {
                 for (x in 0 until localWidth) {
                     val local = y * localWidth + x
                     val isFill = fillMask[local].toInt() != 0
-                    val isOutline = outlineLocal[local] && nearFill[local].toInt() != 0
+                    val isOutline = outlineIsReal && outlineLocal[local] && nearFill[local].toInt() != 0
                     if (!isFill && !isOutline) continue
                     val target = (rect.top + y) * width + rect.left + x
                     selected[target] = 1
@@ -1030,6 +1032,7 @@ class TextMaskBuilder(
             var red = 0L
             var green = 0L
             var blue = 0L
+            var maxPaperDistance = 0f
             while (head < tail) {
                 val index = queue[head++]
                 val x = index % width
@@ -1043,6 +1046,8 @@ class TextMaskBuilder(
                 red += Colors.red(pixel)
                 green += Colors.green(pixel)
                 blue += Colors.blue(pixel)
+                val paperDistance = Colors.distance(pixel, paper)
+                if (paperDistance > maxPaperDistance) maxPaperDistance = paperDistance
                 if (x > 0) {
                     val next = index - 1
                     if (local[next] && labels[next] < 0) {
@@ -1082,7 +1087,8 @@ class TextMaskBuilder(
             val ring = fillRatio < 0.5f && boxHeight <= maxHeight && boxWidth <= maxWidth * 2f
             val tooWide = (boxWidth > maxWidth || boxHeight > maxHeight) && !ring
             val mean = Colors.opaque((red / area).toInt(), (green / area).toInt(), (blue / area).toInt())
-            val tooCloseToPaper = Colors.distance(mean, paper) < minPaperDistance
+            val tooCloseToPaper = Colors.distance(mean, paper) < minPaperDistance &&
+                !(area <= 12 && maxPaperDistance >= minPaperDistance)
             if (area >= minArea && !divider && !slab && !tooBig && !tooWide && !tooCloseToPaper) {
                 for (i in 0 until tail) accepted[queue[i]] = true
             }
