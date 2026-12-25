@@ -154,6 +154,100 @@ object EasyOcrCodec {
     }
 
     /**
+     * Isolates dark lettering drawn with a light outline over artwork.
+     *
+     * A comic caption can be black glyphs inside a thick white halo on a painted background. The
+     * recogniser sees the halo as part of the stroke and the artwork as part of the line, and the
+     * crop comes back as gibberish or below the confidence floor. Thresholding the dark fill,
+     * dropping components that touch the crop edge (the artwork the line box caught) and trimming
+     * to the remaining ink gives the CRNN a clean black-on-white line.
+     */
+    fun cleanOutlinedText(
+        crop: ArgbImage,
+        threshold: Int = 80,
+        lightFill: Boolean = false,
+    ): ArgbImage? {
+        val width = crop.width
+        val height = crop.height
+        if (width < 4 || height < 4) return null
+        val dark = BooleanArray(width * height)
+        for (i in dark.indices) {
+            val pixel = crop.pixels[i]
+            val lum = 0.299f * Colors.red(pixel) + 0.587f * Colors.green(pixel) + 0.114f * Colors.blue(pixel)
+            dark[i] = if (lightFill) lum >= threshold else lum <= threshold
+        }
+        val seen = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        fun clearComponent(start: Int) {
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            while (head < tail) {
+                val index = queue[head++]
+                dark[index] = false
+                val x = index % width
+                val y = index / width
+                if (x > 0) {
+                    val next = index - 1
+                    if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
+                }
+                if (x + 1 < width) {
+                    val next = index + 1
+                    if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
+                }
+                if (y > 0) {
+                    val next = index - width
+                    if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
+                }
+                if (y + 1 < height) {
+                    val next = index + width
+                    if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
+                }
+            }
+        }
+        for (x in 0 until width) {
+            if (dark[x]) clearComponent(x)
+            val bottom = (height - 1) * width + x
+            if (dark[bottom]) clearComponent(bottom)
+        }
+        for (y in 0 until height) {
+            val left = y * width
+            if (dark[left]) clearComponent(left)
+            val right = left + width - 1
+            if (dark[right]) clearComponent(right)
+        }
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (!dark[y * width + x]) continue
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+        val left = (minX - 2).coerceAtLeast(0)
+        val top = (minY - 2).coerceAtLeast(0)
+        val right = (maxX + 3).coerceAtMost(width)
+        val bottom = (maxY + 3).coerceAtMost(height)
+        val outWidth = right - left
+        val outHeight = bottom - top
+        val out = IntArray(outWidth * outHeight)
+        for (y in 0 until outHeight) {
+            for (x in 0 until outWidth) {
+                val value = if (dark[(top + y) * width + left + x]) 0 else 255
+                out[y * outWidth + x] = (0xFF shl 24) or (value shl 16) or (value shl 8) or value
+            }
+        }
+        return ArgbImage(outWidth, outHeight, out)
+    }
+
+    /**
      * EasyOCR's low-contrast second pass: stretch the 10th..90th percentile range when the crop's
      * contrast is below [CONTRAST_THRESHOLD]. Returns the original image when it is already clear.
      */

@@ -98,4 +98,14 @@ class ComicTextNormalizerTest {
         assertEquals("I think I vaguely remember something.", ComicTextNormalizer.normalize("I THINK I VAGUELY REMEMBER Something."))
         assertEquals("It wasn't this bad when we first met though", ComicTextNormalizer.normalize("It Wasn't This BaD When WE FiRST MET ThouGh"))
     }
+
+    @Test
+    fun `OCR glitches on small artwork lettering are repaired`() {
+        assertEquals("What the heck is this?", ComicTextNormalizer.normalize("What #e hezk is His.?"))
+        assertEquals("Why are they laughing...?", ComicTextNormalizer.normalize("Why are Hey laughing-?"))
+        assertEquals(
+            "Dad said that I have to talk like this, though",
+            ComicTextNormalizer.normalize("Dad Saiv That Ihave TO TALK LIKE This; ThouGH"),
+        )
+    }
 }

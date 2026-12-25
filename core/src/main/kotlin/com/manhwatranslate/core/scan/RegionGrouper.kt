@@ -164,6 +164,9 @@ object RegionGrouper {
         if (mergedHeight(upper.box, lower.box) > boxHeight * options.maxHeightRatio) return false
         val narrower = minOf(upper.box.width, lower.box.width).coerceAtLeast(1)
         if (upper.box.horizontalOverlap(lower.box) < narrower * options.minHorizontalOverlap) return false
+        // Two lines on different grounds are different blocks even when they sit close: a whisper
+        // printed on the artwork beside a bubble is not the bubble's next line.
+        if (kotlin.math.abs(paperAround(image, upper.box) - paperAround(image, lower.box)) > 40f) return false
         return isQuiet(image, upper.box, lower.box, options.quietBandSpread)
     }
 
@@ -226,6 +229,26 @@ object RegionGrouper {
             }
         }
         return true
+    }
+
+    /** Median luminance of a thin ring just outside [box], the ground the lettering sits on. */
+    private fun paperAround(image: ArgbImage, box: RectI): Float {
+        val values = ArrayList<Float>(64)
+        val left = (box.left - 3).coerceIn(0, image.width - 1)
+        val right = (box.right + 2).coerceIn(left + 1, image.width)
+        val top = (box.top - 3).coerceIn(0, image.height - 1)
+        val bottom = (box.bottom + 2).coerceIn(top + 1, image.height)
+        for (x in left until right) {
+            values += Colors.luminance(image.get(x, top))
+            values += Colors.luminance(image.get(x, bottom - 1))
+        }
+        for (y in top until bottom) {
+            values += Colors.luminance(image.get(left, y))
+            values += Colors.luminance(image.get(right - 1, y))
+        }
+        if (values.isEmpty()) return 0f
+        values.sort()
+        return values[values.size / 2]
     }
 
     /** The band between two blocks has to look like bubble paper, not like artwork in between. */

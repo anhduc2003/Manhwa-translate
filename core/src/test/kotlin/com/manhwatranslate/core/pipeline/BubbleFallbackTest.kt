@@ -119,4 +119,41 @@ class BubbleFallbackTest {
             "the whole bubble is usable, not just the lettering box: ${layout.box}",
         )
     }
+
+    @Test
+    fun `a line straddling a flat bubble wall is laid out inside the bubble`() {
+        val image = ArgbImage.filled(width, height, Colors.opaque(0, 0, 0))
+        val cx = 210f
+        val cy = 160f
+        val rx = 150f
+        val ry = 90f
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val u = (x - cx) / rx
+                val v = (y - cy) / ry
+                if (u * u + v * v <= 1f) image.set(x, y, Colors.opaque(255, 255, 255))
+            }
+        }
+        val region = TextRegion(
+            id = 0,
+            box = RectI(120, 220, 320, 260),
+            lines = listOf(TextLine(RectI(120, 220, 320, 260), "WHY ARE THEY LAUGHING")),
+            text = "WHY ARE THEY LAUGHING",
+            originalTextSizePx = 28f,
+        )
+        val layout = pipeline().layoutFor(
+            region,
+            "Sao họ lại cười...?",
+            PipelineOptions(script = SourceScript.LATIN, boxExpansion = 1.15f),
+            image,
+        )
+        assertTrue(
+            layout.box.bottom <= 250,
+            "the translation must stay inside the bubble wall, got ${layout.box}",
+        )
+        assertTrue(
+            layout.box.width > region.box.width,
+            "the bubble's own width is usable, got ${layout.box}",
+        )
+    }
 }

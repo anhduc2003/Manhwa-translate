@@ -104,6 +104,16 @@ object ComicTextNormalizer {
         Regex("""(?iu)(?<![\p{L}\p{N}])Div(?=\s+(?:things|you|he|she|they|we|it|i|this|that|the|a|an|your|my|his|her|our|their)\b)""") to "Did",
         Regex("""(?iu)(?<![\p{L}\p{N}])scenel(?![\p{L}\p{N}])""") to "scene!",
         Regex("""(?iu)\(5(?=\s+[A-Za-z])""") to "Is",
+        Regex("""(?iu)(?<![\p{L}\p{N}])#he(?![\p{L}\p{N}])""") to "the",
+        Regex("""(?iu)(?<![\p{L}\p{N}])#his(?![\p{L}\p{N}])""") to "this",
+        Regex("""(?iu)(?<![\p{L}\p{N}])#is(?![\p{L}\p{N}])""") to "this",
+        Regex("""(?iu)(?<![\p{L}\p{N}])#at(?![\p{L}\p{N}])""") to "that",
+        Regex("""(?iu)(?<![\p{L}\p{N}])#e(?![\p{L}\p{N}])""") to "the",
+        Regex("""(?iu)(?<![\p{L}\p{N}])łe(?![\p{L}\p{N}])""") to "the",
+        Regex("""(?iu)(?<![\p{L}\p{N}])hezk(?![\p{L}\p{N}])""") to "heck",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Ke(?=\s+heck\b)""") to "the",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Saiv(?![\p{L}\p{N}])""") to "said",
+        Regex("""(?iu)(?<![\p{L}\p{N}])Ihave(?![\p{L}\p{N}])""") to "I have",
     )
 
     /** A digit `1` or a bar `|` read for the pronoun I before a verb or contraction. */
@@ -219,10 +229,20 @@ object ComicTextNormalizer {
             out = replaceWord(out, word, replacement)
         }
         out = repairOcrWords(out)
+        out = Regex("""(?iu)(\bis\s+)His(?=\s*[.?!_]|$)""").replace(out) { match ->
+            match.groupValues[1] + "this"
+        }
+        out = Regex("""(?iu)(\bwhy\s+are\s+)Hey(?=\s+laughing\b)""").replace(out) { match ->
+            match.groupValues[1] + "they"
+        }
+        out = Regex("""(?iu)(\bthis);\s+(though)\b""").replace(out) { match ->
+            match.groupValues[1] + ", " + match.groupValues[2]
+        }
         out = fixTrailingOcrBang(out)
         out = out.replace(UNDERSCORE_BEFORE_PUNCT, "")
         out = out.replace(DOT_QUESTION, "?")
         out = out.replace(QUESTION_DOT, "?")
+        out = out.replace(Regex("""(?iu)([A-Za-z])-\?"""), "$1...?")
         out = out.replace(SPACE_BEFORE_PUNCT, "$1")
         return out
     }

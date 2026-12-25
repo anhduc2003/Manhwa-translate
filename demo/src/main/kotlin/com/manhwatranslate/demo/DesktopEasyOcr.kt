@@ -163,6 +163,37 @@ class DesktopEasyOcr(
                 }
             }
         }
+        // Outlined artwork lettering: a dark glyph inside a light halo on painted art defeats the
+        // plain crop. Threshold the dark fill, drop artwork touching the crop edge and trim to the
+        // remaining ink, then keep the reading only when it is more confident than what we had.
+        val cleanRetry = crops.indices.filter { index ->
+            (results[index]?.confidence ?: 0f) < CLEAN_RETRY
+        }
+        for (index in cleanRetry) {
+            for ((lightFill, threshold) in listOf(false to 80, true to 200)) {
+                val cleaned = EasyOcrCodec.cleanOutlinedText(crops[index], threshold, lightFill) ?: continue
+                val packed = EasyOcrCodec.packBatch(listOf(cleaned), targetHeight = recHeight)
+                if (packed.batchSize == 0) continue
+                val shape = longArrayOf(1L, 1L, packed.height.toLong(), packed.width.toLong())
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(packed.data), shape).use { tensor ->
+                    rec.run(mapOf(recInputName to tensor)).use { output ->
+                        val out = output[0] as? OnnxTensor ?: return@use
+                        val outShape = (out.info as? TensorInfo)?.shape ?: return@use
+                        if (outShape.size < 3) return@use
+                        val steps = outShape[1].toInt()
+                        val classes = outShape[2].toInt()
+                        val raw = FloatArray(steps * classes)
+                        out.floatBuffer.rewind()
+                        out.floatBuffer.get(raw)
+                        val candidate = EasyOcrCodec.decode(raw, steps, classes, charset)
+                        val current = results[index]
+                        if (current == null || candidate.confidence > current.confidence) {
+                            results[index] = candidate
+                        }
+                    }
+                }
+            }
+        }
         return results.map { it ?: EasyOcrCodec.DecodedText("", 0f) }
     }
 
@@ -237,5 +268,6 @@ class DesktopEasyOcr(
         const val CTD_THRESHOLD = 0.32f
         const val MIN_CONFIDENCE = 0.10f
         const val CONTRAST_RETRY = 0.40f
+        const val CLEAN_RETRY = 0.35f
     }
 }
