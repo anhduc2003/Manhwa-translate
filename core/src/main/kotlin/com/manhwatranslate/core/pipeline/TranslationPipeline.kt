@@ -1516,7 +1516,7 @@ class TranslationPipeline(
             perTileResults += restResults
         }
         val raw = perTileResults.flatten()
-        return dedupe(raw)
+        return dedupe(raw, page)
     }
 
     /**
@@ -1558,11 +1558,12 @@ class TranslationPipeline(
      * so the reading works on a white bubble and on a dark panel alike.
      */
     private fun inkSlant(image: ArgbImage, box: RectI): Float {
-        val luminances = ArrayList<Float>(box.width * box.height / 4 + 1)
-        var y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
+        val safe = box.clamped(image.width, image.height) ?: return 0f
+        val luminances = ArrayList<Float>(safe.width * safe.height / 4 + 1)
+        var y = safe.top
+        while (y < safe.bottom) {
+            var x = safe.left
+            while (x < safe.right) {
                 luminances += Colors.luminance(image.get(x, y))
                 x += 2
             }
@@ -1574,10 +1575,10 @@ class TranslationPipeline(
         var count = 0L
         var sumX = 0.0
         var sumY = 0.0
-        y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
+        y = safe.top
+        while (y < safe.bottom) {
+            var x = safe.left
+            while (x < safe.right) {
                 if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
                     count++
                     sumX += x
@@ -1593,10 +1594,10 @@ class TranslationPipeline(
         var sxx = 0.0
         var syy = 0.0
         var sxy = 0.0
-        y = box.top
-        while (y < box.bottom) {
-            var x = box.left
-            while (x < box.right) {
+        y = safe.top
+        while (y < safe.bottom) {
+            var x = safe.left
+            while (x < safe.right) {
                 if (kotlin.math.abs(Colors.luminance(image.get(x, y)) - paper) >= INK_FROM_PAPER) {
                     val dx = x - meanX
                     val dy = y - meanY
@@ -1674,9 +1675,13 @@ class TranslationPipeline(
      * a tilted pass unless the level pass only caught a tiny 1-2 character fragment of a slanted
      * line; this prevents a tilted pass from merging level UI boxes or tilting upright bubbles.
      */
-    private fun dedupe(regions: List<TextRegion>): List<TextRegion> {
+    private fun dedupe(regions: List<TextRegion>, page: ArgbImage? = null): List<TextRegion> {
         val kept = ArrayList<TextRegion>(regions.size)
-        for (region in regions) {
+        // Level readings are the page's own lines; a turned pass is a second opinion. Keeping the
+        // level boxes first stops a bad tilted read of a card from swallowing the level lines it
+        // overlaps before they can be compared.
+        val ordered = regions.sortedBy { if (it.rotationDegrees == 0f) 0 else 1 }
+        for (region in ordered) {
             var duplicate = false
             val isTilted = region.rotationDegrees != 0f
             if (isTilted) {
@@ -1722,9 +1727,12 @@ class TranslationPipeline(
                 // compositor need, so it wins even when both read the same number of letters.
                 // One line only: the turned pass also merges a pile of upright lines into one
                 // block of several, and that block is not a better reading of any single one.
+                val levelIsSlanted = page == null ||
+                    kotlin.math.abs(inkSlant(page, other.box)) >= SLANTED_LINE_SLOPE
                 val replacesLevelRead = isTilted && other.rotationDegrees == 0f &&
                     region.lines.size <= 1 &&
                     other.box.height >= other.box.width * SLANTED_BOX_SHAPE &&
+                    levelIsSlanted &&
                     region.letterCount >= other.letterCount
                 if (replaceLevelFragment || fullerSameOrientation || replacesLevelRead) {
                     kept[index] = region
@@ -1841,7 +1849,7 @@ class TranslationPipeline(
                 // The extra crops overlap the lines the first pass already read. Merge the
                 // compatible readings and drop the duplicates before grouping, or one caption
                 // arrives as its own words repeated in a different order.
-                RegionMerger.refine(dedupe(refined + extra), mergerOptions)
+                RegionMerger.refine(dedupe(refined + extra, page), mergerOptions)
             }
         } else {
             refined

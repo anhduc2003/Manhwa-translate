@@ -81,6 +81,21 @@ object RegionMerger {
     }
 
     private fun merge(a: TextRegion, b: TextRegion): TextRegion {
+        // A turned pass reports the axis-aligned corner of a slanted line, which is much taller
+        // than the line itself. Merging it with the level reading of the same line and taking the
+        // union inflates the box over the surrounding card or artwork; the level reading is the
+        // page's own line, so keep its box, lines and text unless it caught only a tiny fragment.
+        val level = when {
+            a.rotationDegrees == 0f && b.rotationDegrees != 0f -> a
+            b.rotationDegrees == 0f && a.rotationDegrees != 0f -> b
+            else -> null
+        }
+        if (level != null && level.letterCount > 2) {
+            val other = if (level === a) b else a
+            return level.copy(
+                confidence = listOfNotNull(level.confidence, other.confidence).average().takeIf { !it.isNaN() }?.toFloat(),
+            )
+        }
         val box = a.box.union(b.box)
         val lines = dedupeLines(a.lines + b.lines)
         val text = if (lines.isNotEmpty()) {
