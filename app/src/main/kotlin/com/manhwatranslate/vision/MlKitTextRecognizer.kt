@@ -175,11 +175,11 @@ class MlKitTextRecognizer : TileRecognizer {
     private fun needsRetry(tile: ImageTile, first: List<TextRegion>): Boolean {
         val pixels = tile.image.width.toLong() * tile.image.height.toLong()
         val isCrop = pixels <= CROP_RETRY_PIXELS
-        if (first.isEmpty()) return isCrop
+        if (first.isEmpty()) return true
         val knownConfidence = first.mapNotNull { it.confidence }
         if (knownConfidence.isNotEmpty() && knownConfidence.all { it < RETRY_CONFIDENCE }) return true
         if (isCrop && first.any { it.confidence == null }) return true
-        return isCrop && first.sumOf { it.letterCount } < CROP_RETRY_LETTERS
+        return first.sumOf { it.letterCount } < CROP_RETRY_LETTERS
     }
 
     /**
@@ -198,9 +198,23 @@ class MlKitTextRecognizer : TileRecognizer {
         val pixels = tile.image.width.toLong() * tile.image.height.toLong()
         val isCrop = pixels <= CROP_RETRY_PIXELS
         val variants = if (isCrop) RETRY_VARIANTS else RETRY_VARIANTS_FULL
+        val maxComponentBoxShare = if (isCrop) CROP_MAX_COMPONENT_BOX_SHARE else TILE_MAX_COMPONENT_BOX_SHARE
         val found = ArrayList<TextRegion>()
         for ((lightFill, threshold) in variants) {
-            val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(prepared, threshold, lightFill) ?: continue
+            val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(
+                prepared,
+                threshold,
+                lightFill,
+                maxComponentBoxShare,
+                dropThinComponents = true,
+            ) ?: continue
+            if (!isCrop) {
+                // A whole tile with no first-pass text is usually artwork. Only spend a cleaned
+                // ML Kit pass when the cleanup isolated a compact, multi-glyph block: a spiky
+                // bubble outline is dropped as one large component, leaving its letters behind.
+                val bboxArea = cleaned.image.width.toLong() * cleaned.image.height.toLong()
+                if (cleaned.componentCount < TILE_RETRY_MIN_COMPONENTS || bboxArea * 10 > pixels * 7) continue
+            }
             // ML Kit's detector wants paper around a line; a tight CRNN crop with two pixels of
             // margin can be missed even when the glyphs are clean. Pad the cleaned image with
             // white and carry the padding into the offset so boxes still land on the page.
@@ -284,6 +298,13 @@ class MlKitTextRecognizer : TileRecognizer {
 
         /** White margin added around a cleaned crop before ML Kit's detector sees it. */
         const val MLKIT_CROP_PADDING = 16
+
+        /** A bubble outline is one large component; drop it while keeping the letters inside. */
+        const val CROP_MAX_COMPONENT_BOX_SHARE = 0.6f
+        const val TILE_MAX_COMPONENT_BOX_SHARE = 0.08f
+
+        /** A whole-tile retry needs a compact block with several glyphs, not one artwork blob. */
+        const val TILE_RETRY_MIN_COMPONENTS = 3
 
         /** A first pass under this confidence is worth a cleaned second look. */
         const val RETRY_CONFIDENCE = 0.6f

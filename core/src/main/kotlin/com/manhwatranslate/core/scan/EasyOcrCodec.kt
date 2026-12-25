@@ -42,6 +42,7 @@ object EasyOcrCodec {
         val image: ArgbImage,
         val left: Int,
         val top: Int,
+        val componentCount: Int = 0,
     )
 
     /**
@@ -173,16 +174,35 @@ object EasyOcrCodec {
         crop: ArgbImage,
         threshold: Int = 80,
         lightFill: Boolean = false,
-    ): ArgbImage? = cleanOutlinedTextCrop(crop, threshold, lightFill)?.image
+        maxComponentBoxShare: Float = 1f,
+        dropThinComponents: Boolean = false,
+    ): ArgbImage? = cleanOutlinedTextCrop(
+        crop,
+        threshold,
+        lightFill,
+        maxComponentBoxShare,
+        dropThinComponents,
+    )?.image
 
     /**
      * Same cleanup as [cleanOutlinedText], keeping the offset of the trimmed crop so a recogniser
      * that reads the cleaned image can map its boxes back onto the original tile.
+     *
+     * [maxComponentBoxShare] drops a connected component whose bounding box covers more than that
+     * share of the crop. A spiky speech balloon is one large connected outline around small
+     * letters; without this, thresholding keeps the spikes and the recogniser still sees a
+     * starburst instead of a line of dialogue. The default 1 keeps every interior component.
+     *
+     * [dropThinComponents] drops long, low-fill strokes such as the separate radial spikes of a
+     * burst balloon. Small punctuation inside the cluster of normal glyphs is kept, so "I'LL"
+     * and the full stop survive while the spikes around them do not.
      */
     fun cleanOutlinedTextCrop(
         crop: ArgbImage,
         threshold: Int = 80,
         lightFill: Boolean = false,
+        maxComponentBoxShare: Float = 1f,
+        dropThinComponents: Boolean = false,
     ): CleanedCrop? {
         val width = crop.width
         val height = crop.height
@@ -195,16 +215,36 @@ object EasyOcrCodec {
         }
         val seen = BooleanArray(width * height)
         val queue = IntArray(width * height)
-        fun clearComponent(start: Int) {
+        val maxBoxArea = if (maxComponentBoxShare < 1f) {
+            (width.toLong() * height.toLong() * maxComponentBoxShare.coerceAtLeast(0f)).toLong()
+        } else {
+            Long.MAX_VALUE
+        }
+        var components = 0
+        var clusterMinX = width
+        var clusterMaxX = -1
+        var clusterMinY = height
+        var clusterMaxY = -1
+        val thinComponents = ArrayList<Component>()
+        fun processComponent(start: Int) {
             var head = 0
             var tail = 0
             queue[tail++] = start
             seen[start] = true
+            var minX = width
+            var maxX = -1
+            var minY = height
+            var maxY = -1
+            var touchesEdge = false
             while (head < tail) {
                 val index = queue[head++]
-                dark[index] = false
                 val x = index % width
                 val y = index / width
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                if (x == 0 || x == width - 1 || y == 0 || y == height - 1) touchesEdge = true
                 if (x > 0) {
                     val next = index - 1
                     if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
@@ -222,17 +262,44 @@ object EasyOcrCodec {
                     if (dark[next] && !seen[next]) { seen[next] = true; queue[tail++] = next }
                 }
             }
+            val boxWidth = maxX - minX + 1
+            val boxHeight = maxY - minY + 1
+            val boxArea = boxWidth.toLong() * boxHeight.toLong()
+            if (touchesEdge || boxArea > maxBoxArea) {
+                for (i in 0 until tail) dark[queue[i]] = false
+                return
+            }
+            if (dropThinComponents && isThinComponent(boxWidth, boxHeight, tail)) {
+                thinComponents += Component(minX, maxX, minY, maxY, queue.copyOf(tail))
+                return
+            }
+            components++
+            if (minX < clusterMinX) clusterMinX = minX
+            if (maxX > clusterMaxX) clusterMaxX = maxX
+            if (minY < clusterMinY) clusterMinY = minY
+            if (maxY > clusterMaxY) clusterMaxY = maxY
         }
-        for (x in 0 until width) {
-            if (dark[x]) clearComponent(x)
-            val bottom = (height - 1) * width + x
-            if (dark[bottom]) clearComponent(bottom)
+        for (index in dark.indices) {
+            if (dark[index] && !seen[index]) processComponent(index)
         }
-        for (y in 0 until height) {
-            val left = y * width
-            if (dark[left]) clearComponent(left)
-            val right = left + width - 1
-            if (dark[right]) clearComponent(right)
+        if (dropThinComponents && thinComponents.isNotEmpty()) {
+            if (components == 0) {
+                components = thinComponents.size
+            } else {
+                val marginX = maxOf(4, (clusterMaxX - clusterMinX + 1) / 4)
+                val marginY = maxOf(4, (clusterMaxY - clusterMinY + 1) / 4)
+                for (component in thinComponents) {
+                    val inside = component.minX >= clusterMinX - marginX &&
+                        component.maxX <= clusterMaxX + marginX &&
+                        component.minY >= clusterMinY - marginY &&
+                        component.maxY <= clusterMaxY + marginY
+                    if (inside) {
+                        components++
+                    } else {
+                        for (index in component.pixels) dark[index] = false
+                    }
+                }
+            }
         }
         var minX = width
         var minY = height
@@ -261,7 +328,25 @@ object EasyOcrCodec {
                 out[y * outWidth + x] = (0xFF shl 24) or (value shl 16) or (value shl 8) or value
             }
         }
-        return CleanedCrop(ArgbImage(outWidth, outHeight, out), left, top)
+        return CleanedCrop(ArgbImage(outWidth, outHeight, out), left, top, components)
+    }
+
+    private data class Component(
+        val minX: Int,
+        val maxX: Int,
+        val minY: Int,
+        val maxY: Int,
+        val pixels: IntArray,
+    )
+
+    private fun isThinComponent(width: Int, height: Int, area: Int): Boolean {
+        val minSide = minOf(width, height)
+        val maxSide = maxOf(width, height)
+        val fill = area.toFloat() / (width.toFloat() * height.toFloat()).coerceAtLeast(1f)
+        if (minSide <= 8) return true
+        if (fill < 0.22f && minSide <= 24) return true
+        if (maxSide >= minSide * 3 && fill < 0.25f) return true
+        return false
     }
 
     /**

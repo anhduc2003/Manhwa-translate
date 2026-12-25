@@ -130,6 +130,78 @@ class EasyOcrCodecTest {
     }
 
     @Test
+    fun `large bubble outline is dropped while letters remain`() {
+        val width = 24
+        val height = 16
+        val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        for (x in 3..20) {
+            pixels[2 * width + x] = 0xFF000000.toInt()
+            pixels[13 * width + x] = 0xFF000000.toInt()
+        }
+        for (y in 2..13) {
+            pixels[y * width + 3] = 0xFF000000.toInt()
+            pixels[y * width + 20] = 0xFF000000.toInt()
+        }
+        for (y in 6..8) {
+            for (x in 8..11) pixels[y * width + x] = 0xFF000000.toInt()
+        }
+        val crop = ArgbImage(width, height, pixels)
+        val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(crop, threshold = 80, maxComponentBoxShare = 0.5f)
+        assertNotNull(cleaned)
+        cleaned!!
+        assertEquals(6, cleaned.left)
+        assertEquals(4, cleaned.top)
+        assertEquals(8, cleaned.image.width)
+        assertEquals(7, cleaned.image.height)
+        assertEquals(1, cleaned.componentCount)
+        assertEquals(0xFF000000.toInt(), cleaned.image.get(2, 2))
+
+        val whole = EasyOcrCodec.cleanOutlinedTextCrop(crop, threshold = 80)
+        assertNotNull(whole)
+        whole!!
+        assertEquals(1, whole.left)
+        assertEquals(0, whole.top)
+        assertEquals(22, whole.image.width)
+        assertEquals(16, whole.image.height)
+    }
+
+    @Test
+    fun `thin spikes around a bubble are dropped while letters and punctuation stay`() {
+        val width = 40
+        val height = 24
+        val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        // A solid glyph block in the middle.
+        for (y in 7..16) {
+            for (x in 15..24) pixels[y * width + x] = 0xFF000000.toInt()
+        }
+        // A thin diagonal spike outside the glyph cluster.
+        for (i in 0..8) pixels[(2 + i) * width + (2 + i)] = 0xFF000000.toInt()
+        // A small punctuation dot inside the cluster.
+        for (y in 14..15) {
+            for (x in 26..27) pixels[y * width + x] = 0xFF000000.toInt()
+        }
+        val crop = ArgbImage(width, height, pixels)
+        val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(
+            crop,
+            threshold = 80,
+            dropThinComponents = true,
+        )
+        assertNotNull(cleaned)
+        cleaned!!
+        assertEquals(13, cleaned.left)
+        assertEquals(5, cleaned.top)
+        assertEquals(17, cleaned.image.width)
+        assertEquals(14, cleaned.image.height)
+        assertEquals(2, cleaned.componentCount)
+
+        val whole = EasyOcrCodec.cleanOutlinedTextCrop(crop, threshold = 80)
+        assertNotNull(whole)
+        whole!!
+        assertEquals(0, whole.left)
+        assertEquals(0, whole.top)
+    }
+
+    @Test
     fun `edge-connected artwork is dropped before trimming`() {
         val width = 20
         val height = 12
