@@ -3,6 +3,7 @@ package com.manhwatranslate.core.scan
 import com.manhwatranslate.core.image.ArgbImage
 import kotlin.math.abs
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -86,5 +87,70 @@ class EasyOcrCodecTest {
         val image = ArgbImage(1, 1, intArrayOf(0xFF808080.toInt()))
         val packed = EasyOcrCodec.packBatch(listOf(image))
         assertTrue(abs(packed.data[0]) < 0.02f)
+    }
+
+    @Test
+    fun `cleaned crop keeps the offset of the trimmed ink`() {
+        val width = 20
+        val height = 12
+        val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        for (y in 4..6) {
+            for (x in 6..9) pixels[y * width + x] = 0xFF000000.toInt()
+        }
+        val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(ArgbImage(width, height, pixels), threshold = 80)
+        assertNotNull(cleaned)
+        cleaned!!
+        assertEquals(4, cleaned.left)
+        assertEquals(2, cleaned.top)
+        assertEquals(8, cleaned.image.width)
+        assertEquals(7, cleaned.image.height)
+        assertEquals(0xFF000000.toInt(), cleaned.image.get(2, 2))
+        assertEquals(0xFFFFFFFF.toInt(), cleaned.image.get(1, 2))
+    }
+
+    @Test
+    fun `light fill isolates white lettering on a dark panel`() {
+        val width = 16
+        val height = 12
+        val pixels = IntArray(width * height) { 0xFF101010.toInt() }
+        for (y in 4..6) {
+            for (x in 5..8) pixels[y * width + x] = 0xFFFFFFFF.toInt()
+        }
+        val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(
+            ArgbImage(width, height, pixels),
+            threshold = 200,
+            lightFill = true,
+        )
+        assertNotNull(cleaned)
+        cleaned!!
+        assertEquals(3, cleaned.left)
+        assertEquals(2, cleaned.top)
+        assertEquals(0xFF000000.toInt(), cleaned.image.get(2, 2))
+        assertEquals(0xFFFFFFFF.toInt(), cleaned.image.get(0, 0))
+    }
+
+    @Test
+    fun `edge-connected artwork is dropped before trimming`() {
+        val width = 20
+        val height = 12
+        val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        for (x in 0 until width) {
+            pixels[x] = 0xFF000000.toInt()
+            pixels[(height - 1) * width + x] = 0xFF000000.toInt()
+        }
+        for (y in 0 until height) {
+            pixels[y * width] = 0xFF000000.toInt()
+            pixels[y * width + width - 1] = 0xFF000000.toInt()
+        }
+        for (y in 4..6) {
+            for (x in 6..9) pixels[y * width + x] = 0xFF000000.toInt()
+        }
+        val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(ArgbImage(width, height, pixels), threshold = 80)
+        assertNotNull(cleaned)
+        cleaned!!
+        assertEquals(4, cleaned.left)
+        assertEquals(2, cleaned.top)
+        assertEquals(8, cleaned.image.width)
+        assertEquals(7, cleaned.image.height)
     }
 }

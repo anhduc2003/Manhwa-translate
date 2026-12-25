@@ -37,6 +37,13 @@ object EasyOcrCodec {
         val confidence: Float,
     )
 
+    /** A cleaned crop and the top-left corner it was trimmed from in the source image. */
+    data class CleanedCrop(
+        val image: ArgbImage,
+        val left: Int,
+        val top: Int,
+    )
+
     /**
      * Parses an EasyOCR gen2 character table. The file is one line of characters in class order;
      * the CTC blank is prepended as class 0.
@@ -166,7 +173,17 @@ object EasyOcrCodec {
         crop: ArgbImage,
         threshold: Int = 80,
         lightFill: Boolean = false,
-    ): ArgbImage? {
+    ): ArgbImage? = cleanOutlinedTextCrop(crop, threshold, lightFill)?.image
+
+    /**
+     * Same cleanup as [cleanOutlinedText], keeping the offset of the trimmed crop so a recogniser
+     * that reads the cleaned image can map its boxes back onto the original tile.
+     */
+    fun cleanOutlinedTextCrop(
+        crop: ArgbImage,
+        threshold: Int = 80,
+        lightFill: Boolean = false,
+    ): CleanedCrop? {
         val width = crop.width
         val height = crop.height
         if (width < 4 || height < 4) return null
@@ -244,7 +261,7 @@ object EasyOcrCodec {
                 out[y * outWidth + x] = (0xFF shl 24) or (value shl 16) or (value shl 8) or value
             }
         }
-        return ArgbImage(outWidth, outHeight, out)
+        return CleanedCrop(ArgbImage(outWidth, outHeight, out), left, top)
     }
 
     /**

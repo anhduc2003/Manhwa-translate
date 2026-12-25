@@ -10,16 +10,20 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.manhwatranslate.core.geometry.RectI
+import com.manhwatranslate.core.image.ArgbImage
 import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TextLine
 import com.manhwatranslate.core.model.TextPart
 import com.manhwatranslate.core.model.TextRegion
 import com.manhwatranslate.core.pipeline.TileRecognizer
+import com.manhwatranslate.core.scan.EasyOcrCodec
 import com.manhwatranslate.core.scan.ImageTile
 import com.manhwatranslate.core.scan.OcrGeometry
 import com.manhwatranslate.core.scan.OcrReadings
 import com.manhwatranslate.core.scan.OcrResolution
 import com.manhwatranslate.core.scan.OcrTileEnhancer
+import com.manhwatranslate.core.scan.RegionMerger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -74,48 +78,250 @@ class MlKitTextRecognizer : TileRecognizer {
         script: SourceScript,
         maxPixels: Int,
     ): List<TextRegion> {
-        val scale = OcrResolution.scale(tile.image.width, tile.image.height, maxPixels)
+        // ML Kit's detector works on a fixed input size, so a tall strip makes every line of
+        // dialogue small on it. Cut the strip into shorter slices before reading, the same way
+        // the pipeline does for its deep preset, and merge the overlapping slice readings back
+        // into one page. A tile that is already short enough is read unchanged.
+        val slices = OcrResolution.slices(
+            tile = tile,
+            maxPixels = maxPixels,
+            maxAspect = MLKIT_MAX_TILE_ASPECT,
+            overlap = MLKIT_SLICE_OVERLAP,
+            maxSlices = MLKIT_MAX_SLICES,
+        )
+        if (slices.size <= 1) return recognizeTile(tile, script, maxPixels)
+        val perSlice = slices.map { slice -> recognizeTile(slice, script, maxPixels) }
+        return RegionMerger.refine(perSlice.flatten())
+    }
+
+    private suspend fun recognizeTile(
+        tile: ImageTile,
+        script: SourceScript,
+        maxPixels: Int,
+    ): List<TextRegion> {
+        val pixels = tile.image.width.toLong() * tile.image.height.toLong()
+        val isSmall = pixels <= SMALL_TILE_PIXELS
+        val scale = OcrResolution.scale(
+            tile.image.width,
+            tile.image.height,
+            maxPixels,
+            maxScale = if (isSmall) SMALL_TILE_UPSCALE else OcrResolution.MAX_UPSCALE,
+        )
         // A page that has been re-encoded a few times comes back with its lettering a few levels
         // off its paper, and the detector then reads one flat tone. The enhancer measures that
         // distance and puts it back for the tiles that lost it; a tile that already spans the range
         // is handed over unchanged. It runs before the upscale so the enlarged bitmap carries the
         // separation instead of an interpolation of a hundred shades of grey.
         val prepared = OcrTileEnhancer.enhance(tile.image).image
-        val source = prepared.toBitmap()
-        val bitmap = if (scale <= 1.01f) {
-            source
-        } else {
-            Bitmap.createScaledBitmap(
-                source,
-                OcrResolution.scaledWidth(source.width, scale),
-                OcrResolution.scaledHeight(source.height, scale),
-                true,
-            ).also { scaled -> if (scaled !== source) source.recycle() }
-        }
+        val bitmap = scaledBitmap(prepared, scale)
         return try {
-            val models = if (script.isAuto) listOf(SourceScript.LATIN, SourceScript.KOREAN, SourceScript.CHINESE, SourceScript.JAPANESE)
-            else listOf(script)
-            val perModel = coroutineScope {
-                models.map { model ->
-                    async(Dispatchers.Default) {
-                        runCatching { recognizeWith(model, bitmap, tile) }
-                            .getOrDefault(emptyList<TextRegion>())
-                    }
-                }.awaitAll()
-            }
-            val mapped = perModel.map { model -> model.map { it.movedToPage(scale, tile) } }
-            if (models.size == 1) mapped.first() else OcrReadings.merge(mapped)
+            val models = modelsFor(script)
+            val first = readModels(models, bitmap, tile, scale, 0, 0)
+            if (!needsRetry(tile, first)) return first
+            val retry = readPreprocessed(models, prepared, tile, maxPixels)
+            mergeRetry(first, retry)
         } finally {
             bitmap.recycle()
         }
     }
 
-    private companion object {
-        const val RECOGNIZE_PIXEL_BUDGET = 2_200_000
+    private fun modelsFor(script: SourceScript): List<SourceScript> =
+        if (script.isAuto) {
+            listOf(SourceScript.LATIN, SourceScript.KOREAN, SourceScript.CHINESE, SourceScript.JAPANESE)
+        } else {
+            listOf(script)
+        }
+
+    private fun scaledBitmap(image: ArgbImage, scale: Float): Bitmap {
+        val source = image.toBitmap()
+        if (scale <= 1.01f) return source
+        val scaled = Bitmap.createScaledBitmap(
+            source,
+            OcrResolution.scaledWidth(source.width, scale),
+            OcrResolution.scaledHeight(source.height, scale),
+            true,
+        )
+        if (scaled !== source) source.recycle()
+        return scaled
     }
 
-    private fun TextRegion.movedToPage(scale: Float, tile: ImageTile): TextRegion {
-        fun toPage(box: RectI) = OcrGeometry.toPage(box, scale, tile.rect.left, tile.rect.top)
+    private suspend fun readModels(
+        models: List<SourceScript>,
+        bitmap: Bitmap,
+        tile: ImageTile,
+        scale: Float,
+        offsetX: Int,
+        offsetY: Int,
+    ): List<TextRegion> {
+        val perModel = coroutineScope {
+            models.map { model ->
+                async(Dispatchers.Default) {
+                    try {
+                        recognizeWith(model, bitmap)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        val mapped = perModel.map { model ->
+            model.map { it.movedToPage(scale, tile, offsetX, offsetY) }
+        }
+        return if (models.size == 1) mapped.first() else OcrReadings.merge(mapped)
+    }
+
+    private fun needsRetry(tile: ImageTile, first: List<TextRegion>): Boolean {
+        val pixels = tile.image.width.toLong() * tile.image.height.toLong()
+        val isCrop = pixels <= CROP_RETRY_PIXELS
+        if (first.isEmpty()) return isCrop
+        val knownConfidence = first.mapNotNull { it.confidence }
+        if (knownConfidence.isNotEmpty() && knownConfidence.all { it < RETRY_CONFIDENCE }) return true
+        return isCrop && first.sumOf { it.letterCount } < CROP_RETRY_LETTERS
+    }
+
+    /**
+     * A second look at the tile after isolating the lettering from its paper or halo. ML Kit's
+     * detector drops stylised bubble text, white-on-dark lettering and dark glyphs inside a thick
+     * outline; thresholding the fill and trimming to the ink gives it a clean black-on-white line
+     * to read. Each variant is mapped back through the trimmed crop's offset, and only readings
+     * that do not lose words from the first pass are kept.
+     */
+    private suspend fun readPreprocessed(
+        models: List<SourceScript>,
+        prepared: ArgbImage,
+        tile: ImageTile,
+        maxPixels: Int,
+    ): List<TextRegion> {
+        val pixels = tile.image.width.toLong() * tile.image.height.toLong()
+        val isCrop = pixels <= CROP_RETRY_PIXELS
+        val variants = if (isCrop) RETRY_VARIANTS else RETRY_VARIANTS_FULL
+        val found = ArrayList<TextRegion>()
+        for ((lightFill, threshold) in variants) {
+            val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(prepared, threshold, lightFill) ?: continue
+            // ML Kit's detector wants paper around a line; a tight CRNN crop with two pixels of
+            // margin can be missed even when the glyphs are clean. Pad the cleaned image with
+            // white and carry the padding into the offset so boxes still land on the page.
+            val padded = padForMlKit(cleaned.image, MLKIT_CROP_PADDING)
+            val offsetX = cleaned.left - MLKIT_CROP_PADDING
+            val offsetY = cleaned.top - MLKIT_CROP_PADDING
+            val variantScale = OcrResolution.scale(
+                padded.width,
+                padded.height,
+                maxPixels,
+                maxScale = RETRY_MAX_UPSCALE,
+            )
+            val bitmap = scaledBitmap(padded, variantScale)
+            val regions = try {
+                readModels(models, bitmap, tile, variantScale, offsetX, offsetY)
+            } finally {
+                bitmap.recycle()
+            }
+            found += regions
+            if (regions.any { region ->
+                    val confidence = region.confidence
+                    region.letterCount >= GOOD_RETRY_LETTERS &&
+                        (confidence == null || confidence >= GOOD_RETRY_CONFIDENCE)
+                }
+            ) {
+                break
+            }
+        }
+        return found
+    }
+
+    private fun padForMlKit(image: ArgbImage, padding: Int): ArgbImage {
+        if (padding <= 0) return image
+        val width = image.width + padding * 2
+        val height = image.height + padding * 2
+        val out = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        for (y in 0 until image.height) {
+            System.arraycopy(
+                image.pixels,
+                y * image.width,
+                out,
+                (y + padding) * width + padding,
+                image.width,
+            )
+        }
+        return ArgbImage(width, height, out)
+    }
+
+    private fun mergeRetry(first: List<TextRegion>, retry: List<TextRegion>): List<TextRegion> {
+        if (retry.isEmpty()) return first
+        val accepted = retry.filter { candidate ->
+            val overlapping = first.filter { OcrReadings.sameBubble(it, candidate) }
+            if (overlapping.isEmpty()) return@filter true
+            // A retry that swallowed several first-pass bubbles is a merge, not a better reading.
+            if (overlapping.count { it.letterCount > 2 } > 1) return@filter false
+            val existing = overlapping.maxByOrNull { it.letterCount } ?: return@filter true
+            // A second look may fix letters, not lose words from a reading that already had them.
+            if (existing.letterCount >= 4 && candidate.letterCount * 2 < existing.letterCount) return@filter false
+            true
+        }
+        if (accepted.isEmpty()) return first
+        return OcrReadings.merge(listOf(first + accepted))
+    }
+
+    private companion object {
+        const val RECOGNIZE_PIXEL_BUDGET = 2_200_000
+
+        /** Tallest tile aspect ML Kit reads whole before cutting it into shorter slices. */
+        const val MLKIT_MAX_TILE_ASPECT = 1.5f
+
+        /** Overlap between ML Kit slices so a line on a seam is whole in one of them. */
+        const val MLKIT_SLICE_OVERLAP = 192
+
+        /** Most slices one tile may be cut into, so a very tall strip cannot multiply OCR calls. */
+        const val MLKIT_MAX_SLICES = 3
+
+        /** Small crops are the pipeline's second look at one bubble; they can take a larger upscale. */
+        const val SMALL_TILE_PIXELS = 400_000L
+        const val SMALL_TILE_UPSCALE = 2.5f
+        const val RETRY_MAX_UPSCALE = 2.5f
+
+        /** White margin added around a cleaned crop before ML Kit's detector sees it. */
+        const val MLKIT_CROP_PADDING = 16
+
+        /** A first pass under this confidence is worth a cleaned second look. */
+        const val RETRY_CONFIDENCE = 0.6f
+
+        /** A crop is also retried when the first pass only caught a tiny fragment. */
+        const val CROP_RETRY_PIXELS = 500_000L
+        const val CROP_RETRY_LETTERS = 4
+
+        /** A cleaned variant that reads this well ends the crop retry early. */
+        const val GOOD_RETRY_CONFIDENCE = 0.65f
+        const val GOOD_RETRY_LETTERS = 3
+
+        /** Dark fill first for ordinary ink, then light fill for white-on-dark lettering. */
+        val RETRY_VARIANTS = listOf(
+            false to 80,
+            false to 140,
+            true to 200,
+            true to 140,
+        )
+
+        /** A whole tile only gets the two broadest passes; a crop gets all four. */
+        val RETRY_VARIANTS_FULL = listOf(
+            false to 80,
+            true to 200,
+        )
+    }
+
+    private fun TextRegion.movedToPage(
+        scale: Float,
+        tile: ImageTile,
+        offsetX: Int = 0,
+        offsetY: Int = 0,
+    ): TextRegion {
+        fun toPage(box: RectI) = OcrGeometry.toPage(
+            box,
+            scale,
+            tile.rect.left + offsetX,
+            tile.rect.top + offsetY,
+        )
         return copy(
             box = toPage(box),
             lines = lines.map { line ->
@@ -130,7 +336,6 @@ class MlKitTextRecognizer : TileRecognizer {
     private suspend fun recognizeWith(
         script: SourceScript,
         bitmap: Bitmap,
-        tile: ImageTile,
     ): List<TextRegion> {
         val client = recognizerFor(script)
         val result = client.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
