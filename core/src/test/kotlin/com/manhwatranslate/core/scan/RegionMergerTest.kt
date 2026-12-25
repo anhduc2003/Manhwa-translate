@@ -75,4 +75,23 @@ class RegionMergerTest {
         val refined = RegionMerger.refine(regions)
         assertEquals(listOf(0, 1), refined.map { it.id })
     }
+
+    @Test
+    fun `a tilted reading does not swallow the level lines of a card`() {
+        val tilted = TextRegion(
+            id = 0,
+            box = RectI(243, 2112, 539, 2320),
+            lines = listOf(TextLine(RectI(243, 2112, 539, 2320), "Uid you like ityesten")),
+            text = "Uid you like ityesten",
+            rotationDegrees = -20f,
+        )
+        val name = region(1, RectI(256, 2127, 391, 2171), "Kim Sujin")
+        val line = region(2, RectI(258, 2196, 589, 2241), "Did you like it yesterday?")
+        val refined = RegionMerger.refine(listOf(tilted, name, line))
+        assertEquals(2, refined.size, refined.joinToString { "${it.box} ${it.text}" })
+        assertEquals("Kim Sujin", refined[0].text)
+        assertEquals(RectI(256, 2127, 391, 2171), refined[0].box)
+        assertEquals("Did you like it yesterday?", refined[1].text)
+        assertEquals(RectI(258, 2196, 589, 2241), refined[1].box)
+    }
 }

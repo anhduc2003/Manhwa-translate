@@ -76,7 +76,10 @@ object RegionBoxExtender {
             threshold = threshold,
             blankRows = blankRows,
         )
-        val horizontalReach = min(MAX_EXTEND_PX, max(24, lineHeight * 2))
+        // A long horizontal line already spans its text; reaching sideways from it walks into
+        // avatars and artwork beside the card, which are the same ink colour as the letters.
+        val wideLine = !column && box.width > lineHeight * 4
+        val horizontalReach = if (wideLine) 0 else min(MAX_EXTEND_PX, max(24, lineHeight * 2))
         val horizontalBlank = max(4, min(16, lineHeight / 3))
         val left = if (column) box.left else scanHorizontal(
             image = image,
