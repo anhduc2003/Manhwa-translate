@@ -569,6 +569,7 @@ class TextMaskBuilder(
                 lineHeight = lineHeight,
                 pixels = pixels,
                 cropWidth = width,
+                cropHeight = height,
                 rect = rect,
                 paper = paper,
                 minPaperDistance = minPaperDistance,
@@ -580,6 +581,7 @@ class TextMaskBuilder(
                 lineHeight = lineHeight,
                 pixels = pixels,
                 cropWidth = width,
+                cropHeight = height,
                 rect = rect,
                 paper = paper,
                 minPaperDistance = minPaperDistance,
@@ -617,6 +619,7 @@ class TextMaskBuilder(
                 lineHeight = lineHeight,
                 pixels = pixels,
                 cropWidth = width,
+                cropHeight = height,
                 rect = rect,
                 paper = paper,
                 minPaperDistance = minPaperDistance,
@@ -718,6 +721,7 @@ class TextMaskBuilder(
         }
         Morphology.close(selected, width, height, 1)
         Morphology.dilateOctagonal(selected, width, height, 2)
+        clearEdgeBorders(selected, width, height)
         val metrics = InkAnalyzer.analyze(core, width, height)
         return TextMask(
             left = bounds.left,
@@ -991,6 +995,75 @@ class TextMaskBuilder(
     }
 
     /**
+     * Drops a card border or panel rule that survived component filtering and was then joined by
+     * the mask's own dilation. Such a mark runs along the crop edge and is long and thin; the
+     * lettering sits inside the crop, so anything touching the edge is not a glyph.
+     */
+    private fun clearEdgeBorders(mask: ByteArray, width: Int, height: Int) {
+        val seen = BooleanArray(mask.size)
+        val queue = IntArray(mask.size)
+        val component = IntArray(mask.size)
+        for (start in mask.indices) {
+            if (mask[start].toInt() == 0 || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            var left = width
+            var top = height
+            var right = -1
+            var bottom = -1
+            while (head < tail) {
+                val index = queue[head++]
+                component[head - 1] = index
+                val x = index % width
+                val y = index / width
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x > 0) {
+                    val next = index - 1
+                    if (mask[next].toInt() != 0 && !seen[next]) {
+                        seen[next] = true
+                        queue[tail++] = next
+                    }
+                }
+                if (x + 1 < width) {
+                    val next = index + 1
+                    if (mask[next].toInt() != 0 && !seen[next]) {
+                        seen[next] = true
+                        queue[tail++] = next
+                    }
+                }
+                if (y > 0) {
+                    val next = index - width
+                    if (mask[next].toInt() != 0 && !seen[next]) {
+                        seen[next] = true
+                        queue[tail++] = next
+                    }
+                }
+                if (y + 1 < height) {
+                    val next = index + width
+                    if (mask[next].toInt() != 0 && !seen[next]) {
+                        seen[next] = true
+                        queue[tail++] = next
+                    }
+                }
+            }
+            val boxWidth = right - left + 1
+            val boxHeight = bottom - top + 1
+            val touchesEdge = left <= 4 || top <= 4 || right >= width - 5 || bottom >= height - 5
+            val frame = boxWidth >= width * 0.8f && boxHeight >= height * 0.8f
+            val borderLine = touchesEdge &&
+                (boxWidth >= boxHeight * 2.5f || boxHeight >= boxWidth * 2.5f)
+            if (frame || borderLine) {
+                for (i in 0 until tail) mask[component[i]] = 0
+            }
+        }
+    }
+
+    /**
      * Keeps compact marks inside a line and drops the panel edge, a row rule or a highlight that
      * runs the width of the line. A word or a stack of touching glyphs still fits these bounds;
      * a UI divider does not.
@@ -1002,6 +1075,7 @@ class TextMaskBuilder(
         lineHeight: Int,
         pixels: IntArray,
         cropWidth: Int,
+        cropHeight: Int,
         rect: RectI,
         paper: Int,
         minPaperDistance: Float,
@@ -1085,7 +1159,21 @@ class TextMaskBuilder(
             val tooBig = area > areaLimit
             // A ring around a word is wide and hollow; a background band is wide and solid.
             val ring = fillRatio < 0.5f && boxHeight <= maxHeight && boxWidth <= maxWidth * 2f
-            val tooWide = (boxWidth > maxWidth || boxHeight > maxHeight) && !ring
+            // A card or panel border is a hollow frame around the whole line, not a glyph: it
+            // spans nearly the full crop in both directions and would erase the artwork the
+            // lettering sits on.
+            val frame = boxWidth >= width * 0.8f && boxHeight >= height * 0.8f
+            // A card border or panel rule runs along the crop edge and is long and thin; the
+            // lettering sits inside the crop, so a mark touching the edge is not a glyph.
+            val cropLeft = rect.left + left
+            val cropTop = rect.top + top
+            val cropRight = rect.left + right
+            val cropBottom = rect.top + bottom
+            val touchesEdge = cropLeft <= 6 || cropTop <= 6 ||
+                cropRight >= cropWidth - 7 || cropBottom >= cropHeight - 7
+            val borderLine = touchesEdge &&
+                (boxWidth >= boxHeight * 2.5f || boxHeight >= boxWidth * 2.5f)
+            val tooWide = ((boxWidth > maxWidth || boxHeight > maxHeight) && !ring) || frame || borderLine
             val mean = Colors.opaque((red / area).toInt(), (green / area).toInt(), (blue / area).toInt())
             val tooCloseToPaper = Colors.distance(mean, paper) < minPaperDistance &&
                 !(area <= 12 && maxPaperDistance >= minPaperDistance)

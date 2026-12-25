@@ -1101,12 +1101,36 @@ class TranslationPipeline(
             region.plate?.clamped(cleaned?.width ?: Int.MAX_VALUE, cleaned?.height ?: Int.MAX_VALUE)
         }
         val plate = plateBox?.takeIf { it.surroundsWithin(inkBox, MAX_PLATE_DIMENSION_GROWTH) }
+        val contour = if (cleaned != null && detected == null && plate == null && !boxIsContainer && region.rotationDegrees == 0f) {
+            fitBubbleEllipse(cleaned, baseBox, region.originalTextColorArgb)
+                ?.takeIf { ellipse ->
+                    val corners = listOf(
+                        ellipse.inside(baseBox.left, baseBox.top),
+                        ellipse.inside(baseBox.right - 1, baseBox.top),
+                        ellipse.inside(baseBox.left, baseBox.bottom - 1),
+                        ellipse.inside(baseBox.right - 1, baseBox.bottom - 1),
+                    )
+                    corners.any { it } && corners.any { !it }
+                }
+                ?.let { ellipse ->
+                    val room = RectI(
+                        expanded.left,
+                        minOf(expanded.top, baseBox.top - baseBox.height),
+                        expanded.right,
+                        expanded.bottom,
+                    )
+                    bubbleContourContainer(ellipse, room)
+                }
+        } else {
+            null
+        }
         // A measured bubble beats a plate: the plate is a colour fit with a rectangle around it,
         // the interior is where the walls are, and a caption plate measured across the whole page
         // would otherwise set a two-line message on the far side of the artwork.
         val container = when {
             boxIsContainer -> containerForBox(baseBox, widthBoundPadding = manualFrame)
             detected != null -> detected
+            contour != null -> contour
             plate != null -> {
                 val pad = maxOf(2f, minOf(plate.width, plate.height) * 0.06f)
                 TextContainer.rectangle(
@@ -1116,7 +1140,7 @@ class TranslationPipeline(
                     paddingPx = pad,
                 )
             }
-            else -> containerForBox(baseBox)
+            else -> containerForBox(if (region.rotationDegrees != 0f) baseBox else inkBox)
         }
         val targetBox = container.bounds
         val typography = BubbleTypographyProfile.infer(region, container, baseBox)
@@ -1209,7 +1233,7 @@ class TranslationPipeline(
             preferredSizePx = explicitSize ?: measuredSize ?: (frameSize ?: 0f),
             // The reader's frame is a text box: its block centres in the box it drew, not on the
             // source lettering's own band, which would drift or stay pinned while the frame grows.
-            capBandCenterYPx = if (manualFrame) null else capBandCenterY(region),
+            capBandCenterYPx = if (manualFrame || contour != null) null else capBandCenterY(region),
             preserveLineBreaks = !(override?.autoWrap ?: true),
         )
         val layout = layoutEngine.layout(drawable, container, layoutStyle)
@@ -2371,10 +2395,8 @@ class TranslationPipeline(
                 mask = built
                 stylizedMask = true
             }
-            if (!stylizedMask && (
-                (pageFurniture && mask.coverage() > 0.40f && mask.surfaceError > 30f) ||
-                    (pageFurniture && mask.surfaceError > 30f && region.letterCount <= 4)
-                )
+            if (!stylizedMask && pageFurniture && mask.surfaceError > 30f &&
+                (region.letterCount <= 4 || mask.coverage() > 0.40f && region.kind != RegionKind.DIALOGUE)
             ) {
                 unerased += region
                 continue
@@ -2426,7 +2448,7 @@ class TranslationPipeline(
             // is the second opinion: it reads light/dark per line and keeps only glyph-shaped marks.
             val leftover = lineInkLeftover(page, working, region, mask)
             val reachBefore = maskReachOutsideBox(mask, region.box)
-            val denseOnArt = mask.coverage() > 0.60f && mask.surfaceError > 30f
+            val denseOnArt = mask.coverage() > 0.25f && mask.surfaceError > 30f
             if (!stylizedMask && (
                     denseOnArt ||
                         (reachBefore > FALLBACK_REACH_LIMIT && reachBefore <= MAX_MASK_REACH_BOXES) ||
@@ -2437,18 +2459,35 @@ class TranslationPipeline(
                 if (fallback != null && fallback.markedCount() >= maxOf(12, lineArea(region) / 100)) {
                     restoreRegion(erased.union(maskRect(fallback)))
                     styleMask = fallback
-                    eraseMask = clipped(fallback)
+                    eraseMask = clipped(fallback) ?: fallback
+                    val textured = fallback.backgroundContrast > LOCAL_GROUND_TEXTURE
+                    val flatTone = Colors.luminance(fallback.backgroundArgb) < 40f ||
+                        Colors.luminance(fallback.backgroundArgb) > 215f
+                    if (textured) {
+                        eraseMask = rectangularMask(eraseMask, listOf(region.box), padding = 4)
+                    }
                     lettering = estimateLettering(page, region, fallback, options)
                         ?.let { trustedFallbackLettering(it, styleMask) }
                     updated = measuredRegion(page, region, fallback, lettering, forceInk = fallback.inkArgb)
                     erased = maskRect(eraseMask)
                     usedContrastFallback = true
-                    if (fallback.backgroundContrast <= LOCAL_GROUND_TEXTURE) {
+                    if (!textured) {
                         if (region.box.width > region.box.height) {
                             fillFromLocalGround(working, eraseMask)
                         } else {
                             fillFromExpandedGround(working, eraseMask)
                         }
+                    } else if (flatTone && fillFromBubbleContour(
+                            working,
+                            eraseMask,
+                            region.box,
+                            fallback.backgroundArgb,
+                        )
+                    ) {
+                        // The line straddles a flat bubble wall: the contour rebuilds the wall
+                        // instead of cutting a rectangular notch through it.
+                    } else if (flatTone) {
+                        fillFromNearestGround(working, eraseMask)
                     } else {
                         val fillEraser = if (backgroundFiller != null) {
                             TextEraser(
@@ -2480,14 +2519,14 @@ class TranslationPipeline(
                 restoreRegion(erased)
                 continue
             }
-            if (residualInkRatio(working, eraseMask) > UNERASED_RESIDUAL_LIMIT) {
+            if (!usedContrastFallback && residualInkRatio(working, eraseMask) > UNERASED_RESIDUAL_LIMIT) {
                 // The fill could not lift the lettering, so the page is put back exactly as the
                 // artist drew it and the region is reported instead of being written over.
                 unerased += region
                 restoreRegion(erased)
                 continue
             }
-            if (!stylizedMask) {
+            if (!stylizedMask && !usedContrastFallback) {
                 cleanPaperHalo(working, eraseMask, region.box)
                 cleanBubbleSpecks(working, eraseMask, mask)
             }
@@ -2604,6 +2643,417 @@ class TranslationPipeline(
      * can hallucinate an outline or a dark band, while the pixels beside each stroke still carry
      * the plate's own colour. Sampling those neighbours keeps the plate and removes the words.
      */
+    private data class BubbleEllipse(
+        val centerX: Float,
+        val centerY: Float,
+        val radiusX: Float,
+        val radiusY: Float,
+        val insideArgb: Int,
+        val outsideArgb: Int,
+    ) {
+        fun value(x: Int, y: Int): Float {
+            val u = (x - centerX) / radiusX
+            val v = (y - centerY) / radiusY
+            return u * u + v * v
+        }
+
+        fun inside(x: Int, y: Int): Boolean = value(x, y) <= 1f
+    }
+
+    /**
+     * Fits the flat bubble around [box] as an ellipse, when the box sits across its wall.
+     *
+     * A line of lettering can straddle the edge of a white bubble on black artwork: the words are
+     * dark on the paper and light on the artwork. The bubble is still visible around the line, so
+     * flood its paper colour, take the outer contour and fit an axis-aligned ellipse. Returns null
+     * when no enclosed flat paper component surrounds the box or the contour is not a clean ellipse.
+     */
+    private fun fitBubbleEllipse(
+        image: ArgbImage,
+        box: RectI,
+        hintInsideArgb: Int,
+    ): BubbleEllipse? {
+        val margin = maxOf(24, maxOf(box.width, box.height))
+        val area = RectI(
+            box.left - margin,
+            box.top - margin,
+            box.right + margin,
+            box.bottom + margin,
+        ).clamped(image.width, image.height) ?: return null
+        val width = area.width
+        val height = area.height
+        val pixels = IntArray(width * height) { index ->
+            image.get(area.left + index % width, area.top + index / width)
+        }
+        val candidates = ArrayList<Int>()
+        fun addCandidate(argb: Int) {
+            if (argb == 0) return
+            if (candidates.none { Colors.distance(it, argb) < 30f }) candidates += argb
+        }
+        addCandidate(hintInsideArgb)
+        val samples = listOf(
+            box.centerX to box.top - 8,
+            box.centerX to box.top - 16,
+            box.centerX to box.bottom + 8,
+            box.left - 8 to box.centerY,
+            box.right + 8 to box.centerY,
+            box.centerX to box.centerY,
+        )
+        for ((x, y) in samples) {
+            if (x in 0 until image.width && y in 0 until image.height) addCandidate(image.get(x, y))
+        }
+        val queue = IntArray(width * height)
+        val component = BooleanArray(width * height)
+        val outsideReach = BooleanArray(width * height)
+        for (candidate in candidates) {
+            val paper = BooleanArray(width * height) { index ->
+                Colors.distance(pixels[index], candidate) < 48f
+            }
+            var seed = -1
+            val centerX = box.centerX - area.left
+            val centerY = box.centerY - area.top
+            val seedRadius = maxOf(8, minOf(box.width, box.height) / 2)
+            for (radius in 0..seedRadius) {
+                for (dy in -radius..radius) {
+                    for (dx in -radius..radius) {
+                        if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) != radius) continue
+                        val x = centerX + dx
+                        val y = centerY + dy
+                        if (x !in 0 until width || y !in 0 until height) continue
+                        val index = y * width + x
+                        if (paper[index]) {
+                            seed = index
+                            break
+                        }
+                    }
+                    if (seed >= 0) break
+                }
+                if (seed >= 0) break
+            }
+            if (seed < 0) continue
+            component.fill(false)
+            var head = 0
+            var tail = 0
+            component[seed] = true
+            queue[tail++] = seed
+            var touchesBorder = false
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (x == 0 || y == 0 || x == width - 1 || y == height - 1) touchesBorder = true
+                if (x > 0 && paper[index - 1] && !component[index - 1]) {
+                    component[index - 1] = true; queue[tail++] = index - 1
+                }
+                if (x + 1 < width && paper[index + 1] && !component[index + 1]) {
+                    component[index + 1] = true; queue[tail++] = index + 1
+                }
+                if (y > 0 && paper[index - width] && !component[index - width]) {
+                    component[index - width] = true; queue[tail++] = index - width
+                }
+                if (y + 1 < height && paper[index + width] && !component[index + width]) {
+                    component[index + width] = true; queue[tail++] = index + width
+                }
+            }
+            val boxArea = box.width.toLong() * box.height
+            if (touchesBorder || tail < maxOf(500L, boxArea)) continue
+            var inBox = 0
+            val boxLeft = box.left - area.left
+            val boxTop = box.top - area.top
+            val boxRight = box.right - area.left
+            val boxBottom = box.bottom - area.top
+            for (y in maxOf(0, boxTop) until minOf(height, boxBottom)) {
+                for (x in maxOf(0, boxLeft) until minOf(width, boxRight)) {
+                    if (component[y * width + x]) inBox++
+                }
+            }
+            if (inBox < boxArea * 0.15) continue
+            // Only the outer contour is the bubble wall; holes left by lettering inside the bubble
+            // are not part of the shape. Flood the non-component pixels from the crop border.
+            outsideReach.fill(false)
+            head = 0
+            tail = 0
+            fun pushOutside(index: Int) {
+                if (!component[index] && !outsideReach[index]) {
+                    outsideReach[index] = true
+                    queue[tail++] = index
+                }
+            }
+            for (x in 0 until width) {
+                pushOutside(x)
+                pushOutside((height - 1) * width + x)
+            }
+            for (y in 0 until height) {
+                pushOutside(y * width)
+                pushOutside(y * width + width - 1)
+            }
+            while (head < tail) {
+                val index = queue[head++]
+                val x = index % width
+                val y = index / width
+                if (x > 0) pushOutside(index - 1)
+                if (x + 1 < width) pushOutside(index + 1)
+                if (y > 0) pushOutside(index - width)
+                if (y + 1 < height) pushOutside(index + width)
+            }
+            val textLeft = box.left - 6 - area.left
+            val textTop = box.top - 6 - area.top
+            val textRight = box.right + 6 - area.left
+            val textBottom = box.bottom + 6 - area.top
+            val pointsX = ArrayList<Int>()
+            val pointsY = ArrayList<Int>()
+            var minX = Int.MAX_VALUE
+            var maxX = Int.MIN_VALUE
+            var minY = Int.MAX_VALUE
+            var maxY = Int.MIN_VALUE
+            for (y in 1 until height - 1) {
+                for (x in 1 until width - 1) {
+                    val index = y * width + x
+                    if (!component[index]) continue
+                    if (!(outsideReach[index - 1] || outsideReach[index + 1] || outsideReach[index - width] || outsideReach[index + width])) continue
+                    if (x in textLeft..textRight && y in textTop..textBottom) continue
+                    val pageX = area.left + x
+                    val pageY = area.top + y
+                    pointsX += pageX
+                    pointsY += pageY
+                    if (pageX < minX) minX = pageX
+                    if (pageX > maxX) maxX = pageX
+                    if (pageY < minY) minY = pageY
+                    if (pageY > maxY) maxY = pageY
+                }
+            }
+            if (pointsX.size < 24) continue
+            val halfW = (maxX - minX) / 2f
+            val halfH = (maxY - minY) / 2f
+            if (halfW < 8f || halfH < 8f) continue
+            val originX = (minX + maxX) / 2f
+            val originY = (minY + maxY) / 2f
+            val matrix = Array(4) { DoubleArray(4) }
+            val rhs = DoubleArray(4)
+            for (i in pointsX.indices) {
+                val nx = ((pointsX[i] - originX) / halfW).toDouble()
+                val ny = ((pointsY[i] - originY) / halfH).toDouble()
+                val row = doubleArrayOf(nx * nx, ny * ny, nx, ny)
+                for (a in 0 until 4) {
+                    rhs[a] += row[a]
+                    for (b in 0 until 4) matrix[a][b] += row[a] * row[b]
+                }
+            }
+            val solution = solveLinear(matrix, rhs) ?: continue
+            val a = solution[0]
+            val c = solution[1]
+            val d = solution[2]
+            val e = solution[3]
+            if (a <= 0.0 || c <= 0.0) continue
+            val centerNx = -d / (2.0 * a)
+            val centerNy = -e / (2.0 * c)
+            val radiusSq = 1.0 + a * centerNx * centerNx + c * centerNy * centerNy
+            if (radiusSq <= 0.0) continue
+            val radiusX = kotlin.math.sqrt(radiusSq / a) * halfW
+            val radiusY = kotlin.math.sqrt(radiusSq / c) * halfH
+            if (radiusX < 8.0 || radiusY < 8.0) continue
+            val centerXPage = originX + centerNx.toFloat() * halfW
+            val centerYPage = originY + centerNy.toFloat() * halfH
+            if (centerXPage < area.left - radiusX || centerXPage > area.right + radiusX ||
+                centerYPage < area.top - radiusY || centerYPage > area.bottom + radiusY
+            ) continue
+            val ellipse = BubbleEllipse(
+                centerX = centerXPage,
+                centerY = centerYPage,
+                radiusX = radiusX.toFloat(),
+                radiusY = radiusY.toFloat(),
+                insideArgb = candidate,
+                outsideArgb = 0,
+            )
+            // The artwork colour outside the bubble: the median of the original pixels inside the
+            // mask box but outside the fitted contour. The box is the only area the fill paints,
+            // so the median there is the colour that belongs behind the line; a mostly flat
+            // outside is required, otherwise the artwork is left to the neural fill.
+            val bounds = RectI(
+                box.left - 4,
+                box.top - 4,
+                box.right + 4,
+                box.bottom + 4,
+            ).clamped(image.width, image.height) ?: continue
+            val outsideRed = ArrayList<Int>()
+            val outsideGreen = ArrayList<Int>()
+            val outsideBlue = ArrayList<Int>()
+            for (y in bounds.top until bounds.bottom) {
+                for (x in bounds.left until bounds.right) {
+                    if (ellipse.inside(x, y)) continue
+                    val pixel = image.get(x, y)
+                    outsideRed += Colors.red(pixel)
+                    outsideGreen += Colors.green(pixel)
+                    outsideBlue += Colors.blue(pixel)
+                }
+            }
+            if (outsideRed.size < 16) continue
+            outsideRed.sort()
+            outsideGreen.sort()
+            outsideBlue.sort()
+            val mid = outsideRed.size / 2
+            val outsideArgb = Colors.opaque(outsideRed[mid], outsideGreen[mid], outsideBlue[mid])
+            var near = 0
+            for (i in outsideRed.indices) {
+                val sample = Colors.opaque(outsideRed[i], outsideGreen[i], outsideBlue[i])
+                if (Colors.distance(sample, outsideArgb) <= 60f) near++
+            }
+            if (near.toFloat() / outsideRed.size < 0.55f) continue
+            return ellipse.copy(outsideArgb = outsideArgb)
+        }
+        return null
+    }
+
+    /**
+     * Rebuilds a flat bubble wall that a rectangular mask cut through.
+     *
+     * A line of lettering can sit across the edge of a white bubble on black artwork: the words
+     * are dark on the paper and light on the artwork, so neither a glyph mask nor a flat fill
+     * removes them without leaving a rim or a rectangular notch. The bubble itself is still
+     * visible around the line, so flood its paper colour, fit the outer contour as an ellipse,
+     * and paint the mask with the paper inside that contour and the artwork colour outside it.
+     * Returns false when the contour is not a clean flat ellipse, leaving the caller its usual
+     * fill.
+     */
+    private fun fillFromBubbleContour(
+        image: ArgbImage,
+        mask: TextMask,
+        box: RectI,
+        insideArgb: Int,
+    ): Boolean {
+        val ellipse = fitBubbleEllipse(image, box, insideArgb) ?: return false
+        val bounds = maskRect(mask).clamped(image.width, image.height) ?: return false
+        var filled = 0
+        for (y in bounds.top until bounds.bottom) {
+            for (x in bounds.left until bounds.right) {
+                if (!mask.at(x - mask.left, y - mask.top)) continue
+                image.set(x, y, if (ellipse.inside(x, y)) ellipse.insideArgb else ellipse.outsideArgb)
+                filled++
+            }
+        }
+        return filled > 0
+    }
+
+    /**
+     * The part of a fitted bubble that belongs to a line straddling its wall: the region's own
+     * expanded box clipped to the ellipse, with the ellipse's row spans. Keeping it near the
+     * original line stops the translation from moving to the middle of a bubble that already
+     * holds another block.
+     */
+    private fun bubbleContourContainer(
+        ellipse: BubbleEllipse,
+        expanded: RectI,
+    ): TextContainer? {
+        val left = kotlin.math.ceil((ellipse.centerX - ellipse.radiusX).toDouble()).toInt()
+        val top = maxOf(expanded.top, kotlin.math.ceil((ellipse.centerY - ellipse.radiusY).toDouble()).toInt())
+        val right = kotlin.math.floor((ellipse.centerX + ellipse.radiusX).toDouble()).toInt()
+        val bottom = minOf(expanded.bottom, kotlin.math.floor((ellipse.centerY + ellipse.radiusY).toDouble()).toInt())
+        if (right - left < 8 || bottom - top < 8) return null
+        val bounds = RectI(left, top, right, bottom)
+        val lefts = IntArray(bounds.height)
+        val rights = IntArray(bounds.height)
+        for (row in 0 until bounds.height) {
+            val y = bounds.top + row
+            val v = (y - ellipse.centerY) / ellipse.radiusY
+            val half = kotlin.math.sqrt((1f - v * v).coerceAtLeast(0f)) * ellipse.radiusX
+            lefts[row] = maxOf(left, kotlin.math.ceil((ellipse.centerX - half).toDouble()).toInt())
+            rights[row] = minOf(right, kotlin.math.floor((ellipse.centerX + half).toDouble()).toInt())
+            if (rights[row] <= lefts[row]) {
+                lefts[row] = left
+                rights[row] = left
+            }
+        }
+        val widest = (0 until bounds.height).maxOfOrNull { rights[it] - lefts[it] } ?: 0
+        if (widest < 8) return null
+        return TextContainer.ofSpans(
+            bounds = bounds,
+            paddingPx = 0f,
+            outlinePx = 0f,
+            foundOutline = true,
+            lefts = lefts,
+            rights = rights,
+        )
+    }
+
+    private fun solveLinear(matrix: Array<DoubleArray>, rhs: DoubleArray): DoubleArray? {
+        val n = rhs.size
+        val a = Array(n) { matrix[it].copyOf() }
+        val b = rhs.copyOf()
+        for (column in 0 until n) {
+            var pivot = column
+            for (row in column + 1 until n) {
+                if (kotlin.math.abs(a[row][column]) > kotlin.math.abs(a[pivot][column])) pivot = row
+            }
+            if (kotlin.math.abs(a[pivot][column]) < 1e-9) return null
+            if (pivot != column) {
+                val row = a[column]; a[column] = a[pivot]; a[pivot] = row
+                val value = b[column]; b[column] = b[pivot]; b[pivot] = value
+            }
+            for (row in column + 1 until n) {
+                val factor = a[row][column] / a[column][column]
+                for (col in column until n) a[row][col] -= factor * a[column][col]
+                b[row] -= factor * b[column]
+            }
+        }
+        val result = DoubleArray(n)
+        for (row in n - 1 downTo 0) {
+            var sum = b[row]
+            for (col in row + 1 until n) sum -= a[row][col] * result[col]
+            result[row] = sum / a[row][row]
+        }
+        return result
+    }
+
+    /**
+     * Fills a rectangular mask with the colour of the nearest unmasked pixel. On a flat two-tone
+     * ground (a white bubble over black artwork) this rebuilds the bubble edge along the mask's
+     * boundary instead of cutting a rectangular notch or smearing a median across it.
+     */
+    private fun fillFromNearestGround(image: ArgbImage, mask: TextMask): Int {
+        val bounds = maskRect(mask).clamped(image.width, image.height) ?: return 0
+        val width = bounds.width
+        val height = bounds.height
+        val masked = BooleanArray(width * height)
+        var count = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (mask.at(bounds.left + x - mask.left, bounds.top + y - mask.top)) {
+                    masked[y * width + x] = true
+                    count++
+                }
+            }
+        }
+        if (count == 0) return 0
+        val visited = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        var head = 0
+        var tail = 0
+        for (index in masked.indices) {
+            if (!masked[index]) {
+                visited[index] = true
+                queue[tail++] = index
+            }
+        }
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            val color = image.get(bounds.left + x, bounds.top + y)
+            fun visit(nx: Int, ny: Int) {
+                val next = ny * width + nx
+                if (visited[next]) return
+                visited[next] = true
+                image.set(bounds.left + nx, bounds.top + ny, color)
+                queue[tail++] = next
+            }
+            if (x > 0) visit(x - 1, y)
+            if (x + 1 < width) visit(x + 1, y)
+            if (y > 0) visit(x, y - 1)
+            if (y + 1 < height) visit(x, y + 1)
+        }
+        return count
+    }
+
     private fun fillFromLocalGround(image: ArgbImage, mask: TextMask): Int {
         val bounds = maskRect(mask).clamped(image.width, image.height) ?: return 0
         val width = bounds.width
@@ -2622,6 +3072,26 @@ class TranslationPipeline(
         if (count == 0) return 0
         val lineBoxes = mask.lineBoxes.ifEmpty { listOf(maskRect(mask)) }
         fun inLineBox(pageX: Int, pageY: Int): Boolean = lineBoxes.any { it.contains(pageX, pageY) }
+        val inkLum = if (mask.inkArgb != 0) Colors.luminance(mask.inkArgb) else 0f
+        val darkInk = mask.inkArgb != 0 && inkLum < 128f
+        fun isInk(pixel: Int): Boolean {
+            if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) return true
+            if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) return true
+            if (mask.inkArgb != 0) {
+                val lum = Colors.luminance(pixel)
+                if (darkInk && lum < 150f) return true
+                if (!darkInk && lum > 150f) return true
+            }
+            return false
+        }
+        // Dark artwork showing through a translucent plate is not the plate's own ground. When a
+        // boundary pixel is much darker than the plate around it, mark it as part of the hole so
+        // the fill does not smear the artwork across the words.
+        val sampleRadius = 24
+        val sampleSize = (2 * sampleRadius + 1) * (2 * sampleRadius + 1)
+        val reds = IntArray(sampleSize)
+        val greens = IntArray(sampleSize)
+        val blues = IntArray(sampleSize)
         for (y in 0 until height) {
             for (x in 0 until width) {
                 val index = y * width + x
@@ -2630,30 +3100,30 @@ class TranslationPipeline(
                 val pageY = bounds.top + y
                 if (!inLineBox(pageX, pageY)) continue
                 val pixel = source.get(pageX, pageY)
-                val lum = 0.299f * Colors.red(pixel) + 0.587f * Colors.green(pixel) + 0.114f * Colors.blue(pixel)
+                val lum = Colors.luminance(pixel)
                 if (lum > 150f) continue
-                val reds = ArrayList<Int>()
-                val greens = ArrayList<Int>()
-                val blues = ArrayList<Int>()
-                val left = maxOf(0, x - 24)
-                val top = maxOf(0, y - 24)
-                val right = minOf(width, x + 25)
-                val bottom = minOf(height, y + 25)
+                var n = 0
+                val left = maxOf(0, x - sampleRadius)
+                val top = maxOf(0, y - sampleRadius)
+                val right = minOf(width, x + sampleRadius + 1)
+                val bottom = minOf(height, y + sampleRadius + 1)
                 for (sy in top until bottom) {
                     for (sx in left until right) {
                         val si = sy * width + sx
                         if (masked[si]) continue
                         val sample = source.get(bounds.left + sx, bounds.top + sy)
-                        if (mask.inkArgb != 0 && Colors.distance(sample, mask.inkArgb) < 70f) continue
-                        if (mask.secondaryInkArgb != 0 && Colors.distance(sample, mask.secondaryInkArgb) < 70f) continue
-                        reds += Colors.red(sample)
-                        greens += Colors.green(sample)
-                        blues += Colors.blue(sample)
+                        if (isInk(sample)) continue
+                        reds[n] = Colors.red(sample)
+                        greens[n] = Colors.green(sample)
+                        blues[n] = Colors.blue(sample)
+                        n++
                     }
                 }
-                if (reds.size < 8) continue
-                reds.sort(); greens.sort(); blues.sort()
-                val mid = reds.size / 2
+                if (n < 8) continue
+                reds.sort(0, n)
+                greens.sort(0, n)
+                blues.sort(0, n)
+                val mid = n / 2
                 val medianLum = 0.299f * reds[mid] + 0.587f * greens[mid] + 0.114f * blues[mid]
                 if (medianLum > lum + 25f) {
                     masked[index] = true
@@ -2661,115 +3131,45 @@ class TranslationPipeline(
                 }
             }
         }
-        val red = FloatArray(width * height)
-        val green = FloatArray(width * height)
-        val blue = FloatArray(width * height)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                val pixel = source.get(bounds.left + x, bounds.top + y)
-                red[index] = Colors.red(pixel).toFloat()
-                green[index] = Colors.green(pixel).toFloat()
-                blue[index] = Colors.blue(pixel).toFloat()
-            }
-        }
-        // Dark artwork showing through a translucent plate is not the plate's own ground. When a
-        // boundary pixel is much darker than the plate around it, diffuse from the plate's local
-        // median instead so the fill does not smear the artwork across the words.
-        val boundaryR = red.copyOf()
-        val boundaryG = green.copyOf()
-        val boundaryB = blue.copyOf()
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                if (masked[index]) continue
-                val lum = 0.299f * red[index] + 0.587f * green[index] + 0.114f * blue[index]
-                if (lum > 150f) continue
-                val reds = ArrayList<Int>()
-                val greens = ArrayList<Int>()
-                val blues = ArrayList<Int>()
-                val left = maxOf(0, x - 24)
-                val top = maxOf(0, y - 24)
-                val right = minOf(width, x + 25)
-                val bottom = minOf(height, y + 25)
-                for (sy in top until bottom) {
-                    for (sx in left until right) {
-                        val si = sy * width + sx
-                        if (masked[si]) continue
-                        val pixel = source.get(bounds.left + sx, bounds.top + sy)
-                        if (mask.inkArgb != 0 && Colors.distance(pixel, mask.inkArgb) < 70f) continue
-                        if (mask.secondaryInkArgb != 0 && Colors.distance(pixel, mask.secondaryInkArgb) < 70f) continue
-                        reds += Colors.red(pixel)
-                        greens += Colors.green(pixel)
-                        blues += Colors.blue(pixel)
-                    }
-                }
-                if (reds.size < 8) continue
-                reds.sort(); greens.sort(); blues.sort()
-                val mid = reds.size / 2
-                val medianLum = 0.299f * reds[mid] + 0.587f * greens[mid] + 0.114f * blues[mid]
-                if (medianLum > lum + 25f) {
-                    boundaryR[index] = reds[mid].toFloat()
-                    boundaryG[index] = greens[mid].toFloat()
-                    boundaryB[index] = blues[mid].toFloat()
-                }
-            }
-        }
-        var sumR = 0f
-        var sumG = 0f
-        var sumB = 0f
-        var open = 0
-        for (index in masked.indices) {
-            if (masked[index]) continue
-            red[index] = boundaryR[index]
-            green[index] = boundaryG[index]
-            blue[index] = boundaryB[index]
-            sumR += red[index]
-            sumG += green[index]
-            sumB += blue[index]
-            open++
-        }
-        val startR = if (open > 0) sumR / open else Colors.red(mask.backgroundArgb).toFloat()
-        val startG = if (open > 0) sumG / open else Colors.green(mask.backgroundArgb).toFloat()
-        val startB = if (open > 0) sumB / open else Colors.blue(mask.backgroundArgb).toFloat()
-        for (index in masked.indices) {
-            if (!masked[index]) continue
-            red[index] = startR
-            green[index] = startG
-            blue[index] = startB
-        }
-        repeat(320) {
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-                    val index = y * width + x
-                    if (!masked[index]) continue
-                    var r = 0f
-                    var g = 0f
-                    var b = 0f
-                    var n = 0
-                    if (x > 0) { r += red[index - 1]; g += green[index - 1]; b += blue[index - 1]; n++ }
-                    if (x + 1 < width) { r += red[index + 1]; g += green[index + 1]; b += blue[index + 1]; n++ }
-                    if (y > 0) { r += red[index - width]; g += green[index - width]; b += blue[index - width]; n++ }
-                    if (y + 1 < height) { r += red[index + width]; g += green[index + width]; b += blue[index + width]; n++ }
-                    red[index] = r / n
-                    green[index] = g / n
-                    blue[index] = b / n
-                }
-            }
-        }
+        // Fill each masked pixel from the median of its own neighbourhood. A translucent card is a
+        // gradient, not one colour: diffusing a global average across the whole line leaves a
+        // lighter or darker ghost of the original words, while the local median follows the card.
+        val fillRadius = 10
+        val fillSize = (2 * fillRadius + 1) * (2 * fillRadius + 1)
+        val fillR = IntArray(fillSize)
+        val fillG = IntArray(fillSize)
+        val fillB = IntArray(fillSize)
         for (y in 0 until height) {
             for (x in 0 until width) {
                 val index = y * width + x
                 if (!masked[index]) continue
-                image.set(
-                    bounds.left + x,
-                    bounds.top + y,
-                    Colors.opaque(
-                        red[index].toInt().coerceIn(0, 255),
-                        green[index].toInt().coerceIn(0, 255),
-                        blue[index].toInt().coerceIn(0, 255),
-                    ),
-                )
+                var n = 0
+                val left = maxOf(0, x - fillRadius)
+                val top = maxOf(0, y - fillRadius)
+                val right = minOf(width, x + fillRadius + 1)
+                val bottom = minOf(height, y + fillRadius + 1)
+                for (sy in top until bottom) {
+                    for (sx in left until right) {
+                        val si = sy * width + sx
+                        if (masked[si]) continue
+                        val sample = source.get(bounds.left + sx, bounds.top + sy)
+                        if (isInk(sample)) continue
+                        fillR[n] = Colors.red(sample)
+                        fillG[n] = Colors.green(sample)
+                        fillB[n] = Colors.blue(sample)
+                        n++
+                    }
+                }
+                val color = if (n >= 4) {
+                    fillR.sort(0, n)
+                    fillG.sort(0, n)
+                    fillB.sort(0, n)
+                    val mid = n / 2
+                    Colors.opaque(fillR[mid], fillG[mid], fillB[mid])
+                } else {
+                    mask.backgroundArgb
+                }
+                image.set(bounds.left + x, bounds.top + y, color)
             }
         }
         return count
@@ -2830,6 +3230,53 @@ class TranslationPipeline(
             }
         }
         return written
+    }
+
+    /**
+     * A mask covering whole line boxes rather than glyph shapes. Outlined lettering on artwork
+     * leaves a thin rim of its halo outside a glyph mask, and a neural fill asked to rebuild a
+     * glyph-shaped hole can reproduce that rim; a rectangle over the line lets the fill rebuild
+     * the artwork underneath instead.
+     */
+    private fun rectangularMask(base: TextMask, boxes: List<RectI>, padding: Int): TextMask {
+        val left = minOf(base.left, boxes.minOf { it.left - padding })
+        val top = minOf(base.top, boxes.minOf { it.top - padding })
+        val right = maxOf(base.right, boxes.maxOf { it.right + padding })
+        val bottom = maxOf(base.bottom, boxes.maxOf { it.bottom + padding })
+        val width = right - left
+        val height = bottom - top
+        val data = ByteArray(width * height)
+        for (box in boxes) {
+            val boxLeft = maxOf(left, box.left - padding)
+            val boxTop = maxOf(top, box.top - padding)
+            val boxRight = minOf(right, box.right + padding)
+            val boxBottom = minOf(bottom, box.bottom + padding)
+            for (y in boxTop until boxBottom) {
+                val row = (y - top) * width
+                for (x in boxLeft until boxRight) data[row + (x - left)] = 1
+            }
+        }
+        val sameBounds = left == base.left && top == base.top && width == base.width && height == base.height
+        return TextMask(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            data = data,
+            backgroundArgb = base.backgroundArgb,
+            backgroundContrast = base.backgroundContrast,
+            inkArgb = base.inkArgb,
+            surface = if (sameBounds) base.surface else null,
+            metrics = base.metrics,
+            secondaryInkArgb = base.secondaryInkArgb,
+            surfaceError = base.surfaceError,
+            roiMask = if (sameBounds) base.roiMask else null,
+            inkColours = base.inkColours,
+            pagePixelsInMask = base.pagePixelsInMask,
+            frame = if (sameBounds) base.frame else null,
+            lineTints = base.lineTints,
+            lineBoxes = base.lineBoxes,
+        )
     }
 
     private fun maskRect(mask: TextMask): RectI = RectI(mask.left, mask.top, mask.right, mask.bottom)

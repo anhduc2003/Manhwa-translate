@@ -269,4 +269,19 @@ class RegionGrouperTest {
 
         assertEquals(2, grouped.size, "a bubble wall in the gap was ignored")
     }
+
+    @Test
+    fun `a line on artwork does not join a bubble line across a flat band`() {
+        val image = whitePage()
+        for (y in 130 until 150) {
+            for (x in 0 until image.width) image.set(x, y, Colors.opaque(128, 128, 128))
+        }
+        for (y in 150 until 200) {
+            for (x in 0 until image.width) image.set(x, y, Colors.opaque(0, 0, 0))
+        }
+        val upper = block(RectI(80, 100, 300, 130), "DAD SAID THAT")
+        val lower = block(RectI(80, 160, 300, 190), "WHY ARE THEY LAUGHING")
+        val grouped = RegionGrouper.group(image, listOf(upper, lower))
+        assertEquals(2, grouped.size, grouped.joinToString())
+    }
 }
