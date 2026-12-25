@@ -178,6 +178,7 @@ class MlKitTextRecognizer : TileRecognizer {
         if (first.isEmpty()) return isCrop
         val knownConfidence = first.mapNotNull { it.confidence }
         if (knownConfidence.isNotEmpty() && knownConfidence.all { it < RETRY_CONFIDENCE }) return true
+        if (isCrop && first.any { it.confidence == null }) return true
         return isCrop && first.sumOf { it.letterCount } < CROP_RETRY_LETTERS
     }
 
