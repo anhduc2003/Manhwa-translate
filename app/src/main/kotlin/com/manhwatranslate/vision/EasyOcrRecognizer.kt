@@ -190,7 +190,12 @@ class EasyOcrRecognizer(
         }
         for (index in cleanRetry) {
             for ((lightFill, threshold) in listOf(false to 80, true to 200)) {
-                val cleaned = EasyOcrCodec.cleanOutlinedText(crops[index], threshold, lightFill) ?: continue
+                val cleaned = EasyOcrCodec.cleanOutlinedText(
+                    crops[index],
+                    threshold,
+                    lightFill,
+                    dropThinComponents = true,
+                ) ?: continue
                 val packed = EasyOcrCodec.packBatch(listOf(cleaned), targetHeight = targetHeight)
                 if (packed.batchSize == 0) continue
                 val shape = longArrayOf(1L, 1L, packed.height.toLong(), packed.width.toLong())
