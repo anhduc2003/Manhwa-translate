@@ -111,6 +111,34 @@ class TranslationServiceTest {
     }
 
     @Test
+    fun `a prompt-carrying provider receives the original lettering`() = runBlocking {
+        val provider = object : ContextualTranslationProvider {
+            val batches = ArrayList<List<String>>()
+            override val id = "llm"
+            override val displayName = "LLM"
+            override val recommendedBatchSize = 8
+            override val preservesLettering: Boolean = true
+
+            override suspend fun translateWithContext(
+                texts: List<String>,
+                sourceLanguage: SourceScript,
+                target: TranslationLanguage,
+                context: TranslationContext,
+            ): List<String> {
+                batches += texts
+                return texts.map { "vi:$it" }
+            }
+        }
+        val service = TranslationService(provider, maxRetries = 0)
+        service.translate(
+            listOf(region(0, "BUT SUJIN;")),
+            SourceScript.LATIN,
+            TranslationLanguage.VIETNAMESE,
+        )
+        assertEquals(listOf("BUT SUJIN;"), provider.batches.single())
+    }
+
+    @Test
     fun `a failed batch keeps the original text and reports a warning`() = runBlocking {
         val provider = FakeProvider(failOn = "boom")
         val service = TranslationService(provider, maxRetries = 0)

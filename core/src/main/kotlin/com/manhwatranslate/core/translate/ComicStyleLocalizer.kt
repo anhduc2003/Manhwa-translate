@@ -52,13 +52,14 @@ object ComicStyleLocalizer {
         viPhrase("những người này") to "bọn họ",
     )
 
-    // Avoid turning noun compounds ("bạn bè", "bạn thân", "bạn học", "bạn gái") into pronouns.
+    // Avoid turning noun compounds ("bạn bè", "bạn thân", "bạn học", "bạn gái") and a friend
+    // ("bạn tôi", "bạn ấy", "bạn của tôi") into pronouns.
     private val SECOND_PERSON_BAN = Regex(
-        """(?<![\p{L}\p{N}])bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ))(?![\p{L}\p{N}])""",
+        """(?<![\p{L}\p{N}])bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ|tôi|mình|ấy|hắn|của|anh|chị|em|ông|bà|cô|chú|bác))(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
     private val SECOND_PERSON_CAU_OR_BAN = Regex(
-        """(?<![\p{L}\p{N}])(?:cậu|bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ)))(?![\p{L}\p{N}])""",
+        """(?<![\p{L}\p{N}])(?:cậu|bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ|tôi|mình|ấy|hắn|của|anh|chị|em|ông|bà|cô|chú|bác)))(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
     private val FIRST_PERSON_TOI = Regex(
@@ -230,6 +231,12 @@ object ComicStyleLocalizer {
          * rule twice rewrites a term whose translation starts with its source ("Em" -> "Em gái").
          */
         applyGlossary: Boolean = true,
+        /**
+         * Off for prompt-carrying models: they already keep character names, and a blind
+         * case-insensitive replacement can capitalise an ordinary Vietnamese word that happens to
+         * match a name ("ngày mai" -> "ngày Mai").
+         */
+        restoreNames: Boolean = true,
     ): String {
         var out = if (applyGlossary) applyGlossary(translated, tuning.glossaryRules).trim() else translated.trim()
         if (out.isEmpty()) return out
@@ -250,7 +257,7 @@ object ComicStyleLocalizer {
         }
 
         out = repairSourceIdioms(out, source)
-        out = restoreSourceNames(out, source)
+        if (restoreNames) out = restoreSourceNames(out, source)
         if (tuning.comicStyle == ComicTranslationStyle.NATURAL_CASUAL ||
             tuning.comicStyle == ComicTranslationStyle.ACTION_RAW
         ) {

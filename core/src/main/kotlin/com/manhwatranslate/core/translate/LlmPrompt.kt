@@ -92,14 +92,20 @@ object LlmPrompt {
         // An explicitly picked language wins: a Spanish or Indonesian page told it is English
         // gets an English-shaped translation, which is what made those sources read worse.
         val sourceRule = if (language != SourceLanguage.AUTO) {
+            val via = if (language == SourceLanguage.ENGLISH) "" else " không qua tiếng Anh"
+            val pronounNote = if (vietnamese) {
+                " và chọn đại từ xưng hô tiếng Việt theo đúng vai vế của từ xưng hô gốc"
+            } else {
+                ""
+            }
             "\nNgôn ngữ nguồn: ${language.promptName}. Dịch thẳng từ ${language.promptName} sang " +
-                "${target.label}, không qua tiếng Anh; giữ nguyên tên riêng và từ xưng hô gốc." +
+                "${target.label}$via; giữ nguyên tên riêng$pronounNote." +
                 registerNote(language)
         } else when (source) {
-            SourceScript.LATIN -> "\nNgôn ngữ nguồn: tiếng Anh (Latinh). Dịch sát nghĩa sang ${target.label}, giữ tên riêng."
-            SourceScript.CHINESE -> "\nNgôn ngữ nguồn: tiếng Trung. Dịch sát nghĩa sang ${target.label}."
-            SourceScript.JAPANESE -> "\nNgôn ngữ nguồn: tiếng Nhật. Dịch sát nghĩa sang ${target.label}."
-            SourceScript.KOREAN -> "\nNgôn ngữ nguồn: tiếng Hàn. Dịch sát nghĩa sang ${target.label}."
+            SourceScript.LATIN -> "\nNgôn ngữ nguồn: tiếng Anh (Latinh). Dịch tự nhiên, đúng nghĩa và sắc thái sang ${target.label}, giữ tên riêng."
+            SourceScript.CHINESE -> "\nNgôn ngữ nguồn: tiếng Trung. Dịch tự nhiên, đúng nghĩa và sắc thái sang ${target.label}."
+            SourceScript.JAPANESE -> "\nNgôn ngữ nguồn: tiếng Nhật. Dịch tự nhiên, đúng nghĩa và sắc thái sang ${target.label}."
+            SourceScript.KOREAN -> "\nNgôn ngữ nguồn: tiếng Hàn. Dịch tự nhiên, đúng nghĩa và sắc thái sang ${target.label}."
             SourceScript.AUTO -> ""
         }
 

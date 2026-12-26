@@ -187,7 +187,14 @@ object DialogueQuality {
         return ASCII_WORD.findAll(text).count { match ->
             val word = match.value.lowercase()
             val inSource = sourceWords[word] ?: return@count false
-            word !in LATIN_LOANWORDS && !(mixedCase && inSource.value.first().isUpperCase())
+            if (word in LATIN_LOANWORDS) return@count false
+            if (mixedCase && inSource.value.first().isUpperCase()) return@count false
+            // In an all-caps source every word is capitalised, so a word the translation keeps
+            // in title case mid-sentence is a character name, not an English leftover.
+            val before = text.substring(0, match.range.first).trimEnd()
+            val atSentenceStart = before.isEmpty() || before.last() in ".!?…"
+            val keptName = !mixedCase && match.value.first().isUpperCase() && !atSentenceStart
+            !keptName
         }
     }
 

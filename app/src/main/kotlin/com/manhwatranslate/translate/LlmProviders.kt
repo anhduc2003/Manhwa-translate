@@ -31,6 +31,7 @@ class OpenAiTranslationProvider(
 
     override val id: String = "openai"
     override val displayName: String = "OpenAI ($model)"
+    override val preservesLettering: Boolean = true
 
     // A whole page in one call keeps the speaker/relationship context in a single generation.
     override val recommendedBatchSize: Int = 64
@@ -50,7 +51,7 @@ class OpenAiTranslationProvider(
     }
 
     private suspend fun complete(payload: JsonObject): String {
-        val response = HttpJson.post(
+        val response = HttpJson.postAi(
             url = endpoint,
             body = payload.toString(),
             headers = requestHeaders(),
@@ -84,6 +85,7 @@ class OpenAiTranslationProvider(
                 target = target,
                 tuning = effective,
                 applyComicStyle = false,
+                restoreNames = false,
             )
         }
     }
@@ -195,6 +197,7 @@ class GeminiTranslationProvider(
 
     override val id: String = "gemini"
     override val displayName: String = "Gemini ($model)"
+    override val preservesLettering: Boolean = true
     override val recommendedBatchSize: Int = 64
 
     override suspend fun translateWithContext(
@@ -207,7 +210,7 @@ class GeminiTranslationProvider(
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=$apiKey"
         val payload = geminiPayload(texts, target, context, tuning, sourceLanguage, source)
-        val content = geminiContent(HttpJson.post(endpoint, payload.toString()))
+        val content = geminiContent(HttpJson.postAi(endpoint, payload.toString()))
         val parsed = LlmPrompt.parse(content, texts.size)
         val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
         return parsed.mapIndexed { index, translated ->
@@ -217,6 +220,7 @@ class GeminiTranslationProvider(
                 target = target,
                 tuning = effective,
                 applyComicStyle = false,
+                restoreNames = false,
             )
         }
     }
@@ -242,7 +246,7 @@ class GeminiTranslationProvider(
             script = script,
             sourceLanguage = this.source,
         )
-        val content = geminiContent(HttpJson.post(endpoint, payload.toString()))
+        val content = geminiContent(HttpJson.postAi(endpoint, payload.toString()))
         return DialoguePolish.firstDialogueBlock(content).takeIf { it.isNotBlank() }
     }
 
@@ -283,12 +287,17 @@ internal fun geminiPayload(
 ): JsonObject = buildJsonObject {
     val language = if (source != SourceLanguage.AUTO) source else SourceLanguage.forPage(script, texts)
     val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
-    val prompt = LlmPrompt.system(target, effective, source = script, language = language) +
-        "\n\n" + LlmPrompt.user(texts, context)
+    put("systemInstruction", buildJsonObject {
+        put("parts", buildJsonArray {
+            add(buildJsonObject { put("text", LlmPrompt.system(target, effective, source = script, language = language)) })
+        })
+    })
     put("contents", buildJsonArray {
         add(
             buildJsonObject {
-                put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
+                put("parts", buildJsonArray {
+                    add(buildJsonObject { put("text", LlmPrompt.user(texts, context)) })
+                })
             },
         )
     })
@@ -336,12 +345,17 @@ internal fun geminiRepairPayload(
         SourceLanguage.forPage(script, listOf(source))
     }
     val effective = context.comicMode?.let { tuning.copy(comicMode = it) } ?: tuning
-    val prompt = LlmPrompt.system(target, effective, source = script, language = language) +
-        "\n\n" + LlmPrompt.repairUser(source, draft, issues, target)
+    put("systemInstruction", buildJsonObject {
+        put("parts", buildJsonArray {
+            add(buildJsonObject { put("text", LlmPrompt.system(target, effective, source = script, language = language)) })
+        })
+    })
     put("contents", buildJsonArray {
         add(
             buildJsonObject {
-                put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
+                put("parts", buildJsonArray {
+                    add(buildJsonObject { put("text", LlmPrompt.repairUser(source, draft, issues, target)) })
+                })
             },
         )
     })

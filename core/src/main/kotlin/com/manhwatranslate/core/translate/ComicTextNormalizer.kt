@@ -149,11 +149,25 @@ object ComicTextNormalizer {
         "0ther" to "other", "0nly" to "only", "0ver" to "over", "0ut" to "out", "0pen" to "open",
         "0ff" to "off", "0r" to "or", "0ur" to "our", "0f" to "of", "0n" to "on",
     )
+    /**
+     * EasyOCR reads a `t` as Polish `ł` on English lettering ("słart", "wiłh", "ouł"). The app
+     * does not translate Polish, so the stroke is repaired unless the line carries other Polish
+     * letters that prove it really is Polish.
+     */
+    private val POLISH_MARKS = Regex("""[ąćęńśźżĄĆĘŃŚŹŻ]""")
+    private val OCR_L_STROKE_WORDS = listOf(
+        Regex("""(?iu)(?<![\p{L}\p{N}])łałer(?![\p{L}\p{N}])""") to "later",
+    )
     private val UNDERSCORE_BEFORE_PUNCT = Regex("""_+(?=[!?.,:;])""")
     private val DOT_QUESTION = Regex("""\.\s*\?""")
     private val QUESTION_DOT = Regex("""\?\s*\.""")
 
-    fun normalize(text: String): String {
+    /**
+     * Cleans OCR lettering before translation. [sentenceCase] converts all-caps scan lettering
+     * into sentence case for machine translators; prompt-carrying models read the original
+     * casing better, so they keep names and emphasis intact.
+     */
+    fun normalize(text: String, sentenceCase: Boolean = true): String {
         val dehyphenated = Normalizer.normalize(text, Normalizer.Form.NFKC)
             .replace(HYPHEN_LINE_WRAP, "$1$2")
             .replace(HYPHEN_SPACE_SPLIT, "$1$2")
@@ -166,7 +180,7 @@ object ComicTextNormalizer {
             .trim()
         if (collapsed.isEmpty()) return collapsed
         val cleaned = cleanOcrArtifacts(collapsed)
-        return if (isAllCapsLatin(cleaned)) toSentenceCase(cleaned) else cleaned
+        return if (sentenceCase && isAllCapsLatin(cleaned)) toSentenceCase(cleaned) else cleaned
     }
 
     /**
@@ -255,6 +269,12 @@ object ComicTextNormalizer {
         var out = text
         for ((pattern, replacement) in OCR_WORD_FIXES) {
             out = pattern.replace(out) { match -> matchCase(match.value, replacement) }
+        }
+        if (!POLISH_MARKS.containsMatchIn(out)) {
+            for ((pattern, replacement) in OCR_L_STROKE_WORDS) {
+                out = pattern.replace(out) { match -> matchCase(match.value, replacement) }
+            }
+            out = out.replace('ł', 't').replace('Ł', 'T')
         }
         out = OCR_ONE_FOR_I.replace(out, "I")
         out = OCR_ONE_CONTRACTION.replace(out, "I")

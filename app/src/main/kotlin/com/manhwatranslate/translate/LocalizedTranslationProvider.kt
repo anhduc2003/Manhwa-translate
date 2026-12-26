@@ -24,6 +24,7 @@ class LocalizedTranslationProvider(
     override val displayName: String = delegate.displayName
     override val recommendedBatchSize: Int = delegate.recommendedBatchSize
     override val needsDialoguePolish: Boolean = true
+    override val preservesLettering: Boolean get() = delegate.preservesLettering
 
     override suspend fun translate(
         texts: List<String>,

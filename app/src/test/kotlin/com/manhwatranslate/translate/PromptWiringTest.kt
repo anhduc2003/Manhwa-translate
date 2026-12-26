@@ -65,6 +65,7 @@ class PromptWiringTest {
         assertTrue(body.contains("tao–mày"), body)
         assertTrue(body.contains("BLOCK_NONE"), body)
         assertTrue(body.contains("\"temperature\":0.4"), body)
+        assertTrue(body.contains("\"systemInstruction\""), body)
     }
 
     @Test

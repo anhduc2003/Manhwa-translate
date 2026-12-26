@@ -245,6 +245,18 @@ class LlmPromptHelpersTest {
     }
 
     @Test
+    fun `an English page is asked for Vietnamese pronouns instead of keeping the source ones`() {
+        val prompt = LlmPrompt.system(
+            target = TranslationLanguage.VIETNAMESE,
+            language = SourceLanguage.ENGLISH,
+            source = SourceScript.LATIN,
+        )
+        assertTrue(prompt.contains("chọn đại từ xưng hô tiếng Việt"), prompt)
+        assertFalse(prompt.contains("giữ nguyên tên riêng và từ xưng hô gốc"), prompt)
+        assertFalse(prompt.contains("Dịch sát nghĩa"), prompt)
+    }
+
+    @Test
     fun `a Spanish page is told the Spanish register rules`() {
         val prompt = LlmPrompt.system(
             target = TranslationLanguage.VIETNAMESE,

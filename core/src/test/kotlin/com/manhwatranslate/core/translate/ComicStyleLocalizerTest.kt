@@ -149,6 +149,43 @@ class ComicStyleLocalizerTest {
     }
 
     @Test
+    fun `a friend is not turned into a second-person pronoun`() {
+        assertEquals(
+            "Bạn tôi",
+            ComicStyleLocalizer.localize(
+                translated = "bạn của tôi",
+                source = "my friend",
+                target = TranslationLanguage.VIETNAMESE,
+                tuning = TranslationTuning(comicStyle = ComicTranslationStyle.NATURAL_CASUAL),
+            ),
+        )
+        assertEquals(
+            "Bạn ấy",
+            ComicStyleLocalizer.localize(
+                translated = "bạn ấy",
+                source = "that friend",
+                target = TranslationLanguage.VIETNAMESE,
+                tuning = TranslationTuning(comicStyle = ComicTranslationStyle.NATURAL_CASUAL),
+            ),
+        )
+    }
+
+    @Test
+    fun `a prompt model's output is not rewritten with source names`() {
+        assertEquals(
+            "Mai gặp lại cậu vào ngày mai nhé.",
+            ComicStyleLocalizer.localize(
+                translated = "Mai gặp lại cậu vào ngày mai nhé.",
+                source = "See you tomorrow, Mai.",
+                target = TranslationLanguage.VIETNAMESE,
+                tuning = TranslationTuning(comicStyle = ComicTranslationStyle.NATURAL_CASUAL),
+                applyComicStyle = false,
+                restoreNames = false,
+            ),
+        )
+    }
+
+    @Test
     fun `comic idioms are repaired instead of left literal`() {
         assertEquals("Bình tĩnh lại đi!!", localize("Get yourself together!!", "Hãy CÙNG NHAU!!"))
         assertEquals("Bình tĩnh lại đi!!", localize("Get yourself together!!", "Hãy hòa mình vào nhau!!"))
