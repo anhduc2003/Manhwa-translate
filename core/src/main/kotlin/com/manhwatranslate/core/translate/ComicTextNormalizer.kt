@@ -122,8 +122,10 @@ object ComicTextNormalizer {
     )
     private val OCR_ONE_CONTRACTION = Regex("""(?iu)(?<![\p{L}\p{N}])1(?=['’](?:m|ve|ll|d)\b)""")
     private val OCR_BAR_FOR_I = Regex("""(?<![\p{L}\p{N}])\|(?![\p{L}\p{N}])""")
+    /** A stray `1` the detector read off a mark before a sentence: `1 THIS IS JUST SEX`. */
+    private val LEADING_ONE_NOISE = Regex("""^\s*1\s+(?=[A-Z])""")
     private val OCR_GLUED_I = Regex(
-        """(?iu)(?<![\p{L}\p{N}])I(?=(?:still|think|was|am|had|have|can|could|will|would|should|don't|did|didn't|know|want|need|love|hate|told|said|saw|feel|felt|got|made|took|came|went|looked|tried|thought|suddenly|just|really|never|always|only|also|guess|suppose|mean|hope|wish|like|go|going|gonna|get|give|put|keep|let|leave|call|try|use|work|show|play|run|move|live|believe|hold|bring|happen|write|sit|stand|lose|pay|meet|learn|change|lead|understand|watch|follow|stop|create|speak|read|allow|add|spend|grow|open|walk|win|offer|remember|consider|appear|buy|wait|serve|die|send|expect|build|stay|fall|cut|reach|kill|remain|suggest|raise|pass|sell|require|report|decide|pull|return|explain|develop|carry|break|receive|agree|support|hit|produce|eat|cover|catch|draw|choose|cause|point|listen|realize|place|close|involve|increase|reduce|describe|notice|turn|start|begin|end|finish|help|talk)\b)""",
+        """(?iu)(?<![\p{L}\p{N}])I(?=(?:still|think|was|am|had|have|can|could|will|would|should|don't|did|didn't|know|want|need|love|hate|told|said|saw|feel|felt|got|made|took|came|went|looked|tried|thought|suddenly|just|really|never|always|only|also|even|guess|suppose|mean|hope|wish|like|go|going|gonna|get|give|put|keep|let|leave|call|try|use|work|show|play|run|move|live|believe|hold|bring|happen|write|sit|stand|lose|pay|meet|learn|change|lead|understand|watch|follow|stop|create|speak|read|allow|add|spend|grow|open|walk|win|offer|remember|consider|appear|buy|wait|serve|die|send|expect|build|stay|fall|cut|reach|kill|remain|suggest|raise|pass|sell|require|report|decide|pull|return|explain|develop|carry|break|receive|agree|support|hit|produce|eat|cover|catch|draw|choose|cause|point|listen|realize|place|close|involve|increase|reduce|describe|notice|turn|start|begin|end|finish|help|talk)\b)""",
     )
     private val US_PRONOUN = Regex(
         """(?iu)(?<![\p{L}\p{N}])(with|to|for|of|at|from|about|between|among|tell|ask|join|help|see|meet|like|love|hate|need|want|give|show|teach|let|make|have|get|take|bring|call|visit|excuse|pardon)\s+US(?![\p{L}\p{N}])""",
@@ -243,6 +245,7 @@ object ComicTextNormalizer {
             out = replaceWord(out, word, replacement)
         }
         out = repairOcrWords(out)
+        out = LEADING_ONE_NOISE.replace(out, "")
         out = Regex("""(?iu)(\bis\s+)His(?=\s*[.?!_]|$)""").replace(out) { match ->
             match.groupValues[1] + "this"
         }

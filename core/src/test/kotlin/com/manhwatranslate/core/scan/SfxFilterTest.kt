@@ -444,4 +444,88 @@ class SfxFilterTest {
 
         assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
     }
+
+    @Test
+    fun `a short vowel-less OCR hallucination in a bubble is a sound effect`() {
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
+        val box = RectI(300, 280, 430, 320)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "Skz")),
+            text = "Skz",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a short two-word OCR hallucination on busy artwork is a sound effect`() {
+        val image = ArgbImage(1000, 600, IntArray(1000 * 600) { index ->
+            val x = index % 1000
+            val y = index / 1000
+            if ((x / 6 + y / 6) % 2 == 0) Colors.opaque(10, 10, 10) else Colors.opaque(250, 250, 250)
+        })
+        val box = RectI(280, 200, 720, 300)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "LAiKI Ilu")),
+            text = "LAiKI Ilu",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a two-digit OCR noise in a bubble is a sound effect`() {
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
+        val box = RectI(300, 280, 350, 310)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "00")),
+            text = "00",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a vowel-less moan with punctuation is a sound effect`() {
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
+        val box = RectI(300, 280, 430, 320)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "HNG!")),
+            text = "HNG!",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertTrue(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
+
+    @Test
+    fun `a short vowel-containing moan in a bubble stays dialogue`() {
+        val image = ArgbImage.filled(1000, 600, Colors.opaque(250, 250, 250))
+        val box = RectI(300, 280, 430, 320)
+        val region = TextRegion(
+            id = 0,
+            box = box,
+            lines = listOf(TextLine(box, "Haa")),
+            text = "Haa",
+        )
+
+        val analysis = SfxFilter.analyze(image, region, image.width, SfxSensitivity.LOW)
+
+        assertFalse(analysis.isSoundEffect, "score ${analysis.score} ${analysis.reasons}")
+    }
 }

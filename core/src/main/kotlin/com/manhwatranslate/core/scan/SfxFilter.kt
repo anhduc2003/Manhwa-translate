@@ -34,6 +34,11 @@ object SfxFilter {
     /** Glyph height, as a share of the page width, at which lettering is display type. */
     private const val DISPLAY_HEIGHT = 0.07f
 
+    /** Short Latin strings that are real words/abbreviations even without a vowel. */
+    private val VOWELLESS_ALLOWED = setOf(
+        "TV", "MR", "DR", "ST", "VS", "HP", "MP", "XP", "SP", "KO", "VIP", "NPC", "GM", "UI", "AI", "IQ", "GG",
+    )
+
     fun analyze(
         image: ArgbImage,
         region: TextRegion,
@@ -95,19 +100,33 @@ object SfxFilter {
         val bubblePaper = surround.dominantShare >= PAPER_SHARE &&
             Colors.luminance(surround.dominantArgb) >= PAPER_LUMINANCE
         val hasSentenceCue = region.text.contains("...") || region.text.endsWith("?") || region.text.endsWith("!")
+        val latinOnly = region.text.any { it in 'A'..'Z' || it in 'a'..'z' } &&
+            region.text.none { it.isLetter() && it !in 'A'..'Z' && it !in 'a'..'z' }
         // A lone digit read off a drawing is a highlight or a painted mark, not a bubble line:
         // OCR turns a bright diagonal stroke on clothing into "1" or "2". Keeping it as dialogue
         // paints a bar over the artwork and leaves the stroke half gone. A digit in a clean white
         // bubble stays dialogue; a digit on busy art or a bubble border does not.
         val digitOnly = region.text.any { it.isDigit() } && region.text.none { it.isLetter() }
+        val zeroRun = region.text.trim().length >= 2 && region.text.trim().all { it == '0' }
         if (digitOnly && (
-                (surround.stdDev > 26f && region.box.width >= 12) ||
+                zeroRun ||
+                    (surround.stdDev > 26f && region.box.width >= 12) ||
                     (region.box.width > region.box.height &&
                         !bubblePaper && Colors.luminance(surround.dominantArgb) < 140f) ||
                     (region.box.height > region.box.width * 3 && region.box.width <= 24)
                 )
         ) {
             reasons += "số đơn trên nền tranh"
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
+        // A short Latin string with no vowel is a recogniser reading a moan or a painted effect
+        // ("HNNNG", "Skz", "k"), not a word. A real short shout carries a vowel ("NO!", "WHAT?");
+        // known vowel-less abbreviations are allowlisted.
+        val vowelLessNoise = latinOnly && letters in 1..5 && words <= 2 &&
+            region.text.none { it.lowercaseChar() in "aeiouy" } &&
+            region.text.trim().uppercase() !in VOWELLESS_ALLOWED
+        if (vowelLessNoise) {
+            reasons += "chữ ngắn không có nguyên âm (nhiễu OCR/hiệu ứng)"
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
         // One or two letters on a busy surround are a misread stroke of the drawing, not a line of
@@ -118,6 +137,22 @@ object SfxFilter {
             reasons += "chữ ngắn trên nền tranh"
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
+        // Two short tokens on busy artwork with no sentence punctuation are usually the recogniser
+        // reading a painted effect ("LAiKI Ilu"), not a line of dialogue. The odd internal capitals
+        // are the tell: a real two-word shout is either all caps or normal sentence case, and a
+        // real line carries its punctuation ("THEN FASTER...").
+        val oddCaps = region.text.split(Regex("\\s+")).any { word ->
+            val wordLetters = word.filter(Char::isLetter)
+            wordLetters.length >= 3 &&
+                wordLetters.drop(1).count { it.isUpperCase() } >= 2 &&
+                wordLetters.any { it.isLowerCase() }
+        }
+        val busyArtShort = !bubblePaper && surround.stdDev > 52f &&
+            words <= 2 && letters <= 8 && !hasSentenceCue && oddCaps
+        if (busyArtShort) {
+            reasons += "cụm chữ ngắn trên nền tranh (nhiễu OCR/hiệu ứng)"
+            return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
+        }
         // A large block of a few short tokens with no sentence punctuation is artwork lettering
         // ("kal V U"), not a line of dialogue, even when the page behind it is white.
         val displayArt = relativeHeight >= DISPLAY_HEIGHT && letters <= 6 && words >= 3 && !hasSentenceCue
@@ -126,9 +161,12 @@ object SfxFilter {
             return SfxAnalysis(true, maxOf(score, SfxSensitivity.HIGH.threshold), reasons)
         }
         val capsOnly = region.text.any { it.isLetter() } && region.text.none { it.isLowerCase() }
+        val hugeBubbleDisplay = relativeHeight >= 0.12f && words <= 2 && letters <= 6 && !hasSentenceCue
         val displayType = (letters <= 2 && relativeHeight > 0.06f) ||
-            (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && capsOnly)
-        if (displayType && !bubblePaper) {
+            (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && capsOnly) ||
+            (relativeHeight >= DISPLAY_HEIGHT && words <= 2 && letters <= 6 && !hasSentenceCue && !bubblePaper) ||
+            hugeBubbleDisplay
+        if (displayType && (!bubblePaper || hugeBubbleDisplay)) {
             reasons += "chữ hiển thị lớn trên tranh"
             // A definite reading, so the reported score does not depend on the setting: mixing the
             // threshold into it made the low setting report a higher score than the high one.
