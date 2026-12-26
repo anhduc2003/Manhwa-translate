@@ -117,8 +117,15 @@ class MlKitTextRecognizer : TileRecognizer {
         return try {
             val models = modelsFor(script)
             val first = readModels(models, bitmap, tile, scale, 0, 0)
-            if (!needsRetry(tile, first)) return first
-            val retry = readPreprocessed(models, prepared, tile, maxPixels)
+            val isCrop = pixels <= CROP_RETRY_PIXELS
+            val retry = when {
+                // A crop is already a second look at one bubble. Its first pass can be confidently
+                // wrong when a burst balloon's spikes look like strokes, so always give the cleaned
+                // crop a chance instead of trusting a high-confidence misread.
+                isCrop -> readPreprocessed(models, prepared, tile, maxPixels)
+                needsRetry(tile, first) -> readPreprocessed(models, prepared, tile, maxPixels)
+                else -> readMissedCluster(models, prepared, tile, maxPixels, first)
+            }
             mergeRetry(first, retry)
         } finally {
             bitmap.recycle()
@@ -215,24 +222,7 @@ class MlKitTextRecognizer : TileRecognizer {
                 val bboxArea = cleaned.image.width.toLong() * cleaned.image.height.toLong()
                 if (cleaned.componentCount < TILE_RETRY_MIN_COMPONENTS || bboxArea * 10 > pixels * 7) continue
             }
-            // ML Kit's detector wants paper around a line; a tight CRNN crop with two pixels of
-            // margin can be missed even when the glyphs are clean. Pad the cleaned image with
-            // white and carry the padding into the offset so boxes still land on the page.
-            val padded = padForMlKit(cleaned.image, MLKIT_CROP_PADDING)
-            val offsetX = cleaned.left - MLKIT_CROP_PADDING
-            val offsetY = cleaned.top - MLKIT_CROP_PADDING
-            val variantScale = OcrResolution.scale(
-                padded.width,
-                padded.height,
-                maxPixels,
-                maxScale = RETRY_MAX_UPSCALE,
-            )
-            val bitmap = scaledBitmap(padded, variantScale)
-            val regions = try {
-                readModels(models, bitmap, tile, variantScale, offsetX, offsetY)
-            } finally {
-                bitmap.recycle()
-            }
+            val regions = readCleanedVariant(models, cleaned, tile, maxPixels)
             found += regions
             if (regions.any { region ->
                     val confidence = region.confidence
@@ -244,6 +234,90 @@ class MlKitTextRecognizer : TileRecognizer {
             }
         }
         return found
+    }
+
+    /**
+     * A whole tile can already contain one high-confidence bubble while another bubble on the
+     * same tile was missed. Clean the tile, check whether any cleaned ink sits outside the boxes
+     * the first pass already explained, and only then spend another ML Kit pass on the cleaned
+     * image. This recovers a burst balloon even when the missed-text detector is off or missed it.
+     */
+    private suspend fun readMissedCluster(
+        models: List<SourceScript>,
+        prepared: ArgbImage,
+        tile: ImageTile,
+        maxPixels: Int,
+        first: List<TextRegion>,
+    ): List<TextRegion> {
+        val pixels = tile.image.width.toLong() * tile.image.height.toLong()
+        val localBoxes = first.map { it.box.translated(-tile.rect.left, -tile.rect.top) }
+        val found = ArrayList<TextRegion>()
+        for ((lightFill, threshold) in RETRY_VARIANTS_FULL) {
+            val cleaned = EasyOcrCodec.cleanOutlinedTextCrop(
+                prepared,
+                threshold,
+                lightFill,
+                TILE_MAX_COMPONENT_BOX_SHARE,
+                dropThinComponents = true,
+            ) ?: continue
+            val bboxArea = cleaned.image.width.toLong() * cleaned.image.height.toLong()
+            if (cleaned.componentCount < TILE_RETRY_MIN_COMPONENTS || bboxArea * 10 > pixels * 7) continue
+            if (!hasUncoveredInk(cleaned, localBoxes)) continue
+            val regions = readCleanedVariant(models, cleaned, tile, maxPixels)
+            found += regions
+            if (regions.any { region ->
+                    val confidence = region.confidence
+                    region.letterCount >= GOOD_RETRY_LETTERS &&
+                        (confidence == null || confidence >= GOOD_RETRY_CONFIDENCE)
+                }
+            ) {
+                break
+            }
+        }
+        return found
+    }
+
+    private fun hasUncoveredInk(cleaned: EasyOcrCodec.CleanedCrop, boxes: List<RectI>): Boolean {
+        val image = cleaned.image
+        var total = 0
+        var uncovered = 0
+        for (y in 0 until image.height) {
+            val tileY = cleaned.top + y
+            for (x in 0 until image.width) {
+                val pixel = image.pixels[y * image.width + x]
+                if ((pixel and 0xFF) >= 128) continue
+                total++
+                val tileX = cleaned.left + x
+                if (boxes.none { it.contains(tileX, tileY) }) uncovered++
+            }
+        }
+        return total > 0 && uncovered * 100 >= total * 15
+    }
+
+    private suspend fun readCleanedVariant(
+        models: List<SourceScript>,
+        cleaned: EasyOcrCodec.CleanedCrop,
+        tile: ImageTile,
+        maxPixels: Int,
+    ): List<TextRegion> {
+        // ML Kit's detector wants paper around a line; a tight CRNN crop with two pixels of
+        // margin can be missed even when the glyphs are clean. Pad the cleaned image with
+        // white and carry the padding into the offset so boxes still land on the page.
+        val padded = padForMlKit(cleaned.image, MLKIT_CROP_PADDING)
+        val offsetX = cleaned.left - MLKIT_CROP_PADDING
+        val offsetY = cleaned.top - MLKIT_CROP_PADDING
+        val variantScale = OcrResolution.scale(
+            padded.width,
+            padded.height,
+            maxPixels,
+            maxScale = RETRY_MAX_UPSCALE,
+        )
+        val bitmap = scaledBitmap(padded, variantScale)
+        return try {
+            readModels(models, bitmap, tile, variantScale, offsetX, offsetY)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun padForMlKit(image: ArgbImage, padding: Int): ArgbImage {
@@ -276,7 +350,27 @@ class MlKitTextRecognizer : TileRecognizer {
             true
         }
         if (accepted.isEmpty()) return first
-        return OcrReadings.merge(listOf(first + accepted))
+        val merged = ArrayList(first)
+        for (candidate in accepted) {
+            val overlapping = merged.filter { OcrReadings.sameBubble(it, candidate) }
+            if (overlapping.isEmpty()) {
+                merged += candidate
+                continue
+            }
+            if (overlapping.count { it.letterCount > 2 } > 1) continue
+            val existing = overlapping.maxByOrNull { it.letterCount } ?: continue
+            val candidateConfidence = candidate.confidence ?: 0f
+            val existingConfidence = existing.confidence ?: 0f
+            // A cleaned reading that explains more of the bubble beats a confident misread of
+            // the spikes; at equal length the more confident reading wins.
+            val better = candidate.letterCount > existing.letterCount ||
+                (candidate.letterCount == existing.letterCount && candidateConfidence >= existingConfidence)
+            if (better) {
+                merged.remove(existing)
+                merged += candidate
+            }
+        }
+        return OcrReadings.merge(listOf(merged))
     }
 
     private companion object {
