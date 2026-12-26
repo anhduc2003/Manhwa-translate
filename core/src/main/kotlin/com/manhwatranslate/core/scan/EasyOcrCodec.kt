@@ -221,10 +221,7 @@ object EasyOcrCodec {
             Long.MAX_VALUE
         }
         var components = 0
-        var clusterMinX = width
-        var clusterMaxX = -1
-        var clusterMinY = height
-        var clusterMaxY = -1
+        val normalBoxes = ArrayList<Component>()
         val thinComponents = ArrayList<Component>()
         fun processComponent(start: Int) {
             var head = 0
@@ -274,10 +271,7 @@ object EasyOcrCodec {
                 return
             }
             components++
-            if (minX < clusterMinX) clusterMinX = minX
-            if (maxX > clusterMaxX) clusterMaxX = maxX
-            if (minY < clusterMinY) clusterMinY = minY
-            if (maxY > clusterMaxY) clusterMaxY = maxY
+            normalBoxes += Component(minX, maxX, minY, maxY, IntArray(0))
         }
         for (index in dark.indices) {
             if (dark[index] && !seen[index]) processComponent(index)
@@ -286,14 +280,18 @@ object EasyOcrCodec {
             if (components == 0) {
                 components = thinComponents.size
             } else {
-                val marginX = maxOf(4, (clusterMaxX - clusterMinX + 1) / 4)
-                val marginY = maxOf(4, (clusterMaxY - clusterMinY + 1) / 4)
+                val heights = normalBoxes.map { it.maxY - it.minY + 1 }.sorted()
+                val medianHeight = heights[heights.size / 2].coerceAtLeast(1)
+                val reach = maxOf(3, medianHeight / 5)
                 for (component in thinComponents) {
-                    val inside = component.minX >= clusterMinX - marginX &&
-                        component.maxX <= clusterMaxX + marginX &&
-                        component.minY >= clusterMinY - marginY &&
-                        component.maxY <= clusterMaxY + marginY
-                    if (inside) {
+                    val left = component.minX - reach
+                    val right = component.maxX + reach
+                    val top = component.minY - reach
+                    val bottom = component.maxY + reach
+                    val nearGlyph = normalBoxes.any { box ->
+                        !(box.maxX < left || box.minX > right || box.maxY < top || box.minY > bottom)
+                    }
+                    if (nearGlyph) {
                         components++
                     } else {
                         for (index in component.pixels) dark[index] = false
