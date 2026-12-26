@@ -35,6 +35,13 @@ interface TranslationProvider {
      */
     val needsDialoguePolish: Boolean get() = false
 
+    /**
+     * True for a prompt-carrying model that reads the page's original lettering better than
+     * sentence-cased OCR text. Keeping the source's capitals preserves character names and
+     * emphasis; the prompt already tells the model not to mirror all-caps in the translation.
+     */
+    val preservesLettering: Boolean get() = false
+
     suspend fun translate(
         texts: List<String>,
         sourceLanguage: SourceScript,

@@ -110,6 +110,16 @@ class DialogueQualityTest {
     }
 
     @Test
+    fun `a name kept mid-sentence from an all-caps source is not an English leftover`() {
+        val issues = DialogueQuality.inspect(
+            "HAND ME THE SWORD, ROSE.",
+            "Đưa thanh kiếm cho tôi, Rose.",
+            target,
+        )
+        assertFalse(issues.any { it.kind == DialogueIssueKind.UNTRANSLATED_WORD })
+    }
+
+    @Test
     fun `a loanword Vietnamese already uses is not an English leftover`() {
         val issues = DialogueQuality.inspect(
             "Turn on the TV, the show is starting.",

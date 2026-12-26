@@ -230,6 +230,12 @@ object ComicStyleLocalizer {
          * rule twice rewrites a term whose translation starts with its source ("Em" -> "Em gái").
          */
         applyGlossary: Boolean = true,
+        /**
+         * Off for prompt-carrying models: they already keep character names, and a blind
+         * case-insensitive replacement can capitalise an ordinary Vietnamese word that happens to
+         * match a name ("ngày mai" -> "ngày Mai").
+         */
+        restoreNames: Boolean = true,
     ): String {
         var out = if (applyGlossary) applyGlossary(translated, tuning.glossaryRules).trim() else translated.trim()
         if (out.isEmpty()) return out
@@ -250,7 +256,7 @@ object ComicStyleLocalizer {
         }
 
         out = repairSourceIdioms(out, source)
-        out = restoreSourceNames(out, source)
+        if (restoreNames) out = restoreSourceNames(out, source)
         if (tuning.comicStyle == ComicTranslationStyle.NATURAL_CASUAL ||
             tuning.comicStyle == ComicTranslationStyle.ACTION_RAW
         ) {

@@ -100,6 +100,31 @@ class ComicTextNormalizerTest {
     }
 
     @Test
+    fun `prompt normalization keeps the source lettering and names`() {
+        assertEquals("BUT SUJIN;", ComicTextNormalizer.normalize("BUT SUJIN;", sentenceCase = false))
+        assertEquals("I'm not wearing it.", ComicTextNormalizer.normalize("ľ'm not wearing it.", sentenceCase = false))
+        assertEquals("DON'T SEE WHY I CAN'T DO THE SAME.", ComicTextNormalizer.normalize("DONT SEE WHY | CANT DO THE SAME.", sentenceCase = false))
+    }
+
+    @Test
+    fun `a Polish stroke read for t on English lettering is repaired`() {
+        assertEquals(
+            "Let's go to that cafe",
+            ComicTextNormalizer.normalize("Leł's g0 ło łhał cafe", sentenceCase = false),
+        )
+        assertEquals(
+            "What should we film first? What do you usually watch?",
+            ComicTextNormalizer.normalize("Whał should we film firsł? What do you usually wałch?", sentenceCase = false),
+        )
+        assertEquals(
+            "Should we just go all out and start with it?",
+            ComicTextNormalizer.normalize("Should we just go all ouł and słart wiłh it?", sentenceCase = false),
+        )
+        assertEquals("If you change your mind later", ComicTextNormalizer.normalize("If you change your mind łałer", sentenceCase = false))
+        assertEquals("Łódź", ComicTextNormalizer.normalize("Łódź", sentenceCase = false))
+    }
+
+    @Test
     fun `OCR glitches on small artwork lettering are repaired`() {
         assertEquals("What the heck is this?", ComicTextNormalizer.normalize("What #e hezk is His.?"))
         assertEquals("Why are they laughing...?", ComicTextNormalizer.normalize("Why are Hey laughing-?"))

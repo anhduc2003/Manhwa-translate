@@ -149,6 +149,21 @@ class ComicStyleLocalizerTest {
     }
 
     @Test
+    fun `a prompt model's output is not rewritten with source names`() {
+        assertEquals(
+            "Mai gặp lại cậu vào ngày mai nhé.",
+            ComicStyleLocalizer.localize(
+                translated = "Mai gặp lại cậu vào ngày mai nhé.",
+                source = "See you tomorrow, Mai.",
+                target = TranslationLanguage.VIETNAMESE,
+                tuning = TranslationTuning(comicStyle = ComicTranslationStyle.NATURAL_CASUAL),
+                applyComicStyle = false,
+                restoreNames = false,
+            ),
+        )
+    }
+
+    @Test
     fun `comic idioms are repaired instead of left literal`() {
         assertEquals("Bình tĩnh lại đi!!", localize("Get yourself together!!", "Hãy CÙNG NHAU!!"))
         assertEquals("Bình tĩnh lại đi!!", localize("Get yourself together!!", "Hãy hòa mình vào nhau!!"))

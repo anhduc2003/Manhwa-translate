@@ -103,7 +103,12 @@ class TranslationService(
         // Normalizing once here means every backend, the memory and the quality gate see the same
         // clean sentence, while the region keeps the original reading for the page record.
         val sourceTexts = workable.associate { region ->
-            region.id to ComicTextNormalizer.normalize(region.text.trim()).ifBlank { region.text.trim() }
+            val raw = region.text.trim()
+            val normalized = ComicTextNormalizer.normalize(
+                raw,
+                sentenceCase = !provider.preservesLettering,
+            ).ifBlank { raw }
+            region.id to normalized
         }
         val originalByNormalized = HashMap<String, String>()
         workable.forEach { region ->
