@@ -52,13 +52,14 @@ object ComicStyleLocalizer {
         viPhrase("những người này") to "bọn họ",
     )
 
-    // Avoid turning noun compounds ("bạn bè", "bạn thân", "bạn học", "bạn gái") into pronouns.
+    // Avoid turning noun compounds ("bạn bè", "bạn thân", "bạn học", "bạn gái") and a friend
+    // ("bạn tôi", "bạn ấy", "bạn của tôi") into pronouns.
     private val SECOND_PERSON_BAN = Regex(
-        """(?<![\p{L}\p{N}])bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ))(?![\p{L}\p{N}])""",
+        """(?<![\p{L}\p{N}])bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ|tôi|mình|ấy|hắn|của|anh|chị|em|ông|bà|cô|chú|bác))(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
     private val SECOND_PERSON_CAU_OR_BAN = Regex(
-        """(?<![\p{L}\p{N}])(?:cậu|bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ)))(?![\p{L}\p{N}])""",
+        """(?<![\p{L}\p{N}])(?:cậu|bạn(?!\s+(?:bè|thân|học|gái|trai|đời|tình|cùng|đồng|nhỏ|lớn|mới|cũ|tôi|mình|ấy|hắn|của|anh|chị|em|ông|bà|cô|chú|bác)))(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
     private val FIRST_PERSON_TOI = Regex(
