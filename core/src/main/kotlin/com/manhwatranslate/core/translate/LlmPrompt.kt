@@ -27,8 +27,9 @@ object LlmPrompt {
         } else when (tuning.comicStyle) {
             ComicTranslationStyle.NATURAL_CASUAL ->
                 "Ưu tiên tôi–cậu cho quan hệ ngang hàng/thân thiết; em–anh cho yêu đương; " +
-                    "con–mẹ/bố/cô/chú/bác/ông/bà cho gia đình. Không dùng tao–mày trừ khi " +
-                    "nguyên văn thật sự thô lỗ hoặc thách thức."
+                    "con–mẹ/bố/cô/chú/bác/ông/bà cho gia đình. Với quan hệ chủ–tớ, đe dọa, " +
+                    "sở hữu hoặc thoại 18+ áp đặt, dùng tao–mày/ta–ngươi nếu nguyên văn thể " +
+                    "hiện rõ; không mặc định tôi–cậu cho mọi cảnh."
             ComicTranslationStyle.ACTION_RAW ->
                 "Ưu tiên tao–mày cho quan hệ ngang hàng đối kháng/đường phố; nhưng vẫn giữ " +
                     "vai vế với người lớn, người lạ và gia đình (con/cháu/tôi – cô/chú/anh/chị). " +
@@ -156,9 +157,9 @@ object LlmPrompt {
             QUY TẮC XƯNG HÔ (bắt buộc):
             - Mỗi cặp quan hệ dùng MỘT cặp đại từ nhất quán trong cùng một cảnh (mặc định cả trang). Không đổi giữa tôi/cậu/tao/mày/anh/em/cô/chị tùy tiện từng dòng.
             - Chỉ đổi cặp khi cảnh đổi rõ rệt (xa cách → thân mật, bình thường → cãi vã, hoặc vai vế đổi); đổi một lần rồi giữ tiếp, không quay lại cặp cũ giữa cảnh.
-            - Mặc định quan hệ ngang hàng/thân thiết: tôi – cậu. Ví dụ: nhân vật nữ AI xưng "tôi", gọi nam chính là "cậu"; nam chính xưng "tôi", gọi cô ấy là "cậu".
+            - Mặc định quan hệ ngang hàng/thân thiết: tôi – cậu. Nếu nguyên văn cho thấy vai vế rõ rệt (chủ–tớ, cấp trên–cấp dưới, đe dọa, sở hữu, 18+ áp đặt), chọn cặp đại từ phù hợp với vai vế đó thay vì máy móc dùng tôi – cậu.
             - Yêu đương/thân mật: em – anh (nếu vai vế nữ lớn hơn: chị – em). Gia đình: con – mẹ/bố/cô/chú/bác/ông/bà; cháu – ông/bà/cô/chú. Trang trọng/người lạ: tôi – anh/chị. Bạn bè thân: tôi – cậu hoặc mình – cậu.
-            - Chỉ dùng tao – mày khi nguyên văn thể hiện rõ sự thô lỗ, chửi thề, thách thức hoặc quan hệ đường phố; không dùng chỉ vì câu ngắn, câu cảm thán hay lời độc thoại.
+            - Chỉ dùng tao – mày khi nguyên văn thể hiện rõ sự thô lỗ, chửi thề, thách thức, đe dọa, sở hữu hoặc quan hệ chủ–tớ/đường phố; không dùng chỉ vì câu ngắn, câu cảm thán hay lời độc thoại.
             - Chỉ dùng ta – ngươi khi bối cảnh cổ trang/kỳ ảo/uy quyền và nguyên văn có đại từ cổ; không dùng cho isekai hiện đại nếu thoại đời thường.
             - Khi nhân vật nói với nhiều người, đổi cặp theo người nghe; với cùng một người thì giữ nguyên.
             - Lời dẫn, độc thoại, chú thích: dùng "cậu ấy/anh ấy/cô ấy/hắn" nhất quán; không dùng đại từ thoại trong lời dẫn.
@@ -168,10 +169,11 @@ object LlmPrompt {
             VĂN PHONG:
             - Dịch nghĩa và sắc thái, không dịch từng từ; câu thoại ngắn, nhịp tự nhiên như truyện tranh.
             - Dùng quán ngữ thoại Việt Nam (đấy, thế, chứ, đâu, rồi, mà, nhé) vừa phải; ưu tiên từ thuần Việt/đời thường, tránh từ Hán-Việt nặng và cấu trúc văn viết.
+            - Tránh giữ cấu trúc danh từ tiếng Anh kiểu "cơ thể của X", "việc làm của X" khi tiếng Việt có cách nói gọn và tự nhiên hơn.
             - Đừng thêm "hãy", "bạn", "tôi" máy móc; có thể bỏ chủ ngữ khi câu vẫn rõ.
             - $styleRule
             - Giữ đúng mức độ chửi thề/thô tục của nguyên văn; không làm nhẹ hay nặng hơn.
-            - Từ tượng thanh chuyển thành từ tương đương tiếng Việt.
+            - Từ tượng thanh chuyển thành từ tương đương tiếng Việt. Tiếng rên/thở ngắn (Haa, Hnnng, Hng...) giữ âm tự nhiên tương đương, không dịch thành từ có nghĩa khác.
             - Không thêm chú thích, giải thích, không giữ nguyên câu gốc.
             - Câu thoại phải vừa bong bóng; không lan man.$capsRule
 

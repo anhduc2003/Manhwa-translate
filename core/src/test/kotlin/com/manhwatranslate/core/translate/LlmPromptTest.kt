@@ -24,6 +24,14 @@ class LlmPromptTest {
     }
 
     @Test
+    fun `a dominant relationship is not forced into the default tôi-cậu pair`() {
+        val prompt = LlmPrompt.system(TranslationLanguage.VIETNAMESE, TranslationTuning())
+        assertTrue(prompt.contains("chủ–tớ"))
+        assertTrue(prompt.contains("18+ áp đặt"))
+        assertTrue(prompt.contains("không mặc định tôi–cậu cho mọi cảnh"))
+    }
+
+    @Test
     fun `the prompt names the medium so manga and manhwa keep their own voice`() {
         val manga = LlmPrompt.system(
             TranslationLanguage.VIETNAMESE,

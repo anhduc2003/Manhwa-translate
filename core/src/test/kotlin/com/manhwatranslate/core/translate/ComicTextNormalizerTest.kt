@@ -72,6 +72,8 @@ class ComicTextNormalizerTest {
             ComicTextNormalizer.normalize("IStill Can't BELIEVE That IT REaLLY Happened THoUGH_?"),
         )
         assertEquals("I think I had my first time last night", ComicTextNormalizer.normalize("IThINk I HaD MY FIRST TIME LaST NiGht"))
+        assertEquals("I even went as far as to buy stockings", ComicTextNormalizer.normalize("Ieven went as far as to buy stockings"))
+        assertEquals("This is just sex", ComicTextNormalizer.normalize("1 THIS IS JUST SEX"))
         assertEquals("So cute.", ComicTextNormalizer.normalize("S0 CUTE."))
         assertEquals("I suddenly feel anxious", ComicTextNormalizer.normalize("I suddenly feel anxious"))
     }
