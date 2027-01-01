@@ -40,6 +40,8 @@ import com.manhwatranslate.vision.EasyOcrModelStore
 import com.manhwatranslate.vision.EasyOcrRecognizer
 import com.manhwatranslate.vision.OnnxTextDetector
 import com.manhwatranslate.vision.OptionalModelStore
+import com.manhwatranslate.jcc.JccMetaRepository
+import com.manhwatranslate.jcc.JccTextTranslator
 import com.manhwatranslate.update.UpdateChecker
 import com.manhwatranslate.update.UpdateDownloader
 import com.manhwatranslate.update.UpdateRepository
@@ -53,6 +55,10 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val settingsRepository = SettingsRepository(appContext)
+
+    /** Golden Spatula meta assistant: bundled seed, automatic live refresh and on-demand tips. */
+    val jccMetaRepository by lazy { JccMetaRepository(appContext, appScope) }
+    val jccTextTranslator = JccTextTranslator(this)
 
     /** Checks GitHub for a newer release, downloads its APK and hands it to the system installer. */
     val updateRepository = UpdateRepository(

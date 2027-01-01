@@ -61,6 +61,12 @@
             android:foregroundServiceType="mediaProjection"
             android:stopWithTask="false" />
 
+        <service
+            android:name=".jcc.JccAssistantService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection"
+            android:stopWithTask="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

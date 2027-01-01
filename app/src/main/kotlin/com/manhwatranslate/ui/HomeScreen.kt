@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -130,6 +131,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
     onOpenLiveScreen: () -> Unit = {},
+    onOpenJccAssistant: () -> Unit = {},
     onOpenChapter: (String) -> Unit = {},
     updateState: UpdateState = UpdateState(),
     onOpenUpdate: () -> Unit = {},
@@ -191,6 +193,7 @@ fun HomeScreen(
         onOpenSettings = onOpenSettings,
         onOpenWebReader = onOpenWebReader,
         onOpenLiveScreen = onOpenLiveScreen,
+        onOpenJccAssistant = onOpenJccAssistant,
         onSelectComicModePreference = { preference ->
             viewModel.updateSettings { it.withComicModePreference(preference) }
         },
@@ -312,6 +315,7 @@ internal fun HomeContent(
     onOpenSettings: () -> Unit,
     onOpenWebReader: () -> Unit,
     onOpenLiveScreen: () -> Unit = {},
+    onOpenJccAssistant: () -> Unit = {},
     onSelectComicModePreference: (ComicModePreference) -> Unit = {},
     onOpenPage: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
@@ -446,6 +450,13 @@ internal fun HomeContent(
                                 item(key = "liveScreen") {
                                     LiveScreenEntryCard(
                                         onClick = onOpenLiveScreen,
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+
+                                item(key = "jccAssistant") {
+                                    JccAssistantEntryCard(
+                                        onClick = onOpenJccAssistant,
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
@@ -655,6 +666,57 @@ private fun LiveScreenEntryCard(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Dịch game và ứng dụng khác bằng lớp phủ theo thời gian thực",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun JccAssistantEntryCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    GroupCard(modifier = modifier, glowBorder = true) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconTile(icon = Icons.Outlined.SportsEsports, gradient = true)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Trợ lý 金铲铲之战",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AccentPill(text = "Meta", maxWidth = 64.dp)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Meta tự cập nhật, cách đặt bài và gợi ý lõi trong trận",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
