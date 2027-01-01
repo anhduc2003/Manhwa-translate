@@ -112,9 +112,9 @@ class LiveScreenTextTest {
 
     @Test
     fun `capture resolution keeps the aspect ratio and caps the long side`() {
-        assertEquals(720 to 1600, LiveScreenText.captureSize(1080, 2400, 1600))
-        assertEquals(1600 to 720, LiveScreenText.captureSize(2400, 1080, 1600))
-        assertEquals(720 to 1600, LiveScreenText.captureSize(720, 1600, 1600))
+        assertEquals(864 to 1920, LiveScreenText.captureSize(1080, 2400, 1920))
+        assertEquals(1920 to 864, LiveScreenText.captureSize(2400, 1080, 1920))
+        assertEquals(720 to 1600, LiveScreenText.captureSize(720, 1600, 1920))
         assertEquals(1 to 1, LiveScreenText.captureSize(0, 1600, 1600))
     }
 
@@ -141,13 +141,24 @@ class LiveScreenTextTest {
     }
 
     @Test
-    fun `fingerprint changes when the visible text or layout changes`() {
+    fun `fingerprint follows words, not tiny box or punctuation changes`() {
         val box = RectI(0, 0, 100, 40)
-        val a = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Start", box)), 720, 1600)
-        val b = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Start", box)), 1080, 2400)
-        val c = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Continue", box)), 720, 1600)
-        assertNotEquals(a, b)
-        assertNotEquals(a, c)
-        assertEquals(a, LiveScreenText.fingerprint(listOf(LiveOcrBlock("Start", box)), 720, 1600))
+        val moved = RectI(3, 2, 104, 43)
+        val a = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Start", box)))
+        val sameWordsMoved = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Start", moved)))
+        val sameWordsPunctuation = LiveScreenText.fingerprint(listOf(LiveOcrBlock("start.", box)))
+        val changed = LiveScreenText.fingerprint(listOf(LiveOcrBlock("Continue", box)))
+        assertEquals(a, sameWordsMoved)
+        assertEquals(a, sameWordsPunctuation)
+        assertNotEquals(a, changed)
+    }
+
+    @Test
+    fun `cache key ignores case and trailing punctuation`() {
+        assertEquals(
+            LiveScreenText.cacheKey("Playback Settings"),
+            LiveScreenText.cacheKey("  playback settings. "),
+        )
+        assertEquals("playback settings", LiveScreenText.cacheKey("Playback Settings"))
     }
 }

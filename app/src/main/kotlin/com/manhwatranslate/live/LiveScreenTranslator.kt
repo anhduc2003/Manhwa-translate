@@ -38,10 +38,21 @@ class LiveScreenTranslator(private val container: AppContainer) {
     private var serviceVariant: String? = null
     private var globalRetryAfter = 0L
 
+    /** Drops the LRU and provider instance when the user changes backend, target or prompt. */
+    fun clearCache() {
+        synchronized(lock) {
+            cache.clear()
+            failedUntil.clear()
+            globalRetryAfter = 0L
+            service = null
+            serviceVariant = null
+        }
+    }
+
     /** Translations already in the LRU for these exact blocks, without any network call. */
     fun cachedBlocks(blocks: List<LiveOcrBlock>): List<LiveBlock> = synchronized(lock) {
         blocks.mapNotNull { block ->
-            val translated = cache[block.text] ?: return@mapNotNull null
+            val translated = cache[LiveScreenText.cacheKey(block.text)] ?: return@mapNotNull null
             LiveBlock(block.text, translated, block.box)
         }
     }
@@ -86,7 +97,8 @@ class LiveScreenTranslator(private val container: AppContainer) {
         val missing = ArrayList<String>()
         synchronized(lock) {
             for (text in texts) {
-                if (cache[text] == null && now >= (failedUntil[text] ?: 0L) && now >= globalRetryAfter) {
+                val key = LiveScreenText.cacheKey(text)
+                if (cache[key] == null && now >= (failedUntil[key] ?: 0L) && now >= globalRetryAfter) {
                     missing += text
                 }
             }
@@ -133,7 +145,7 @@ class LiveScreenTranslator(private val container: AppContainer) {
                 val retryAt = now + RETRY_COOLDOWN_MS
                 synchronized(lock) {
                     globalRetryAfter = retryAt
-                    missing.forEach { failedUntil[it] = retryAt }
+                    missing.forEach { failedUntil[LiveScreenText.cacheKey(it)] = retryAt }
                     pruneFailed(now)
                 }
             } else {
@@ -142,14 +154,15 @@ class LiveScreenTranslator(private val container: AppContainer) {
                 var failedCount = 0
                 synchronized(lock) {
                     missing.forEachIndexed { index, text ->
+                        val key = LiveScreenText.cacheKey(text)
                         val translation = byId[index]
                         val translated = translation?.translatedText?.trim().orEmpty()
                         if (translation != null && translation.status == TranslationStatus.DONE && translated.isNotEmpty()) {
-                            cache[text] = translated
-                            failedUntil.remove(text)
+                            cache[key] = translated
+                            failedUntil.remove(key)
                             newlyTranslated++
                         } else {
-                            failedUntil[text] = now + RETRY_COOLDOWN_MS
+                            failedUntil[key] = now + RETRY_COOLDOWN_MS
                             failedCount++
                         }
                     }
@@ -171,7 +184,7 @@ class LiveScreenTranslator(private val container: AppContainer) {
         var complete = true
         synchronized(lock) {
             for (block in blocks) {
-                val translation = cache[block.text]
+                val translation = cache[LiveScreenText.cacheKey(block.text)]
                 if (translation != null) {
                     translatedBlocks += LiveBlock(
                         sourceText = block.text,

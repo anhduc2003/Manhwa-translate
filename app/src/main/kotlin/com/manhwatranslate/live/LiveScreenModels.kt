@@ -137,20 +137,21 @@ object LiveScreenText {
         return leftAligned || centerAligned
     }
 
-    /** Stable signature of the visible text and layout; unchanged frames skip translation. */
-    fun fingerprint(blocks: List<LiveOcrBlock>, captureWidth: Int, captureHeight: Int): String =
-        buildString {
-            append(captureWidth).append('x').append(captureHeight)
-            for (block in blocks) {
-                append('|')
-                append(block.text)
-                append('@')
-                append(block.box.left).append(',')
-                append(block.box.top).append(',')
-                append(block.box.right).append(',')
-                append(block.box.bottom)
-            }
-        }
+    /**
+     * OCR/cache key that ignores case, extra spacing and trailing punctuation. Games and
+     * launchers often repaint a label with slightly different punctuation between frames; the
+     * same words must still hit the same translation instead of flickering.
+     */
+    fun cacheKey(text: String): String =
+        clean(text).lowercase().trimEnd('.', '!', '?', ':', ';', ',')
+
+    /**
+     * Stable signature of the visible text only. Box jitter or a small movement must reuse the
+     * existing translation and just move its plate; only a real change in visible words should
+     * trigger new translation work.
+     */
+    fun fingerprint(blocks: List<LiveOcrBlock>): String =
+        blocks.joinToString("\u001F") { cacheKey(it.text) }
 
     /** Caps the captured long side while preserving aspect ratio for faster OCR. */
     fun captureSize(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {

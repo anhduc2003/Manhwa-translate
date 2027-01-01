@@ -48,8 +48,8 @@ class LiveOverlayView(context: Context) : View(context) {
     private val padding = 5f * density
     private val margin = 4f * density
     private val cornerRadius = 8f * density
-    private val maxTextSize = 20f * scaledDensity
-    private val minTextSize = 11f * scaledDensity
+    private val maxTextSize = 22f * scaledDensity
+    private val minTextSize = 12f * scaledDensity
 
     private var blocks: List<LiveBlock> = emptyList()
     private var captureWidth = 0
@@ -87,7 +87,7 @@ class LiveOverlayView(context: Context) : View(context) {
             val desiredWidth = (box.width * 1.2f).roundToInt().coerceAtLeast(box.width)
             val contentWidth = minOf(desiredWidth.toFloat(), maxContentWidth).coerceAtLeast(1f)
             val innerWidth = (contentWidth - padding * 2f).toInt().coerceAtLeast(1)
-            val baseSize = (box.height * 0.62f).coerceIn(minTextSize, maxTextSize)
+            val baseSize = (box.height * 0.7f).coerceIn(minTextSize, maxTextSize)
             val layout = layoutFor(translated, innerWidth, baseSize)
             val contentHeight = maxOf(box.height.toFloat(), layout.height + padding * 2f)
                 .coerceAtMost((height - 2f * margin).coerceAtLeast(1f))

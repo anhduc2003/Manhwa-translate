@@ -38,13 +38,16 @@ import com.manhwatranslate.MainActivity
 import com.manhwatranslate.ManhwaTranslateApp
 import com.manhwatranslate.R
 import com.manhwatranslate.core.model.SourceLanguage
+import com.manhwatranslate.core.model.SourceScript
 import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.data.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,11 +85,19 @@ class LiveScreenTranslateService : Service() {
     @Volatile private var captureWidth = 0
     @Volatile private var captureHeight = 0
     @Volatile private var lastFrameAt = 0L
+    @Volatile private var networkCheckedAt = 0L
+    @Volatile private var networkAvailable = true
     @Volatile private var lastFingerprint: String? = null
     @Volatile private var pendingFingerprint: String? = null
+    @Volatile private var lastSeenFingerprint: String? = null
+    @Volatile private var lastSeenFingerprintAt = 0L
+    @Volatile private var latestBlocks: List<LiveOcrBlock> = emptyList()
     @Volatile private var lastTranslated: List<LiveBlock> = emptyList()
+    @Volatile private var appliedVariant: String? = null
 
     private val processing = AtomicBoolean(false)
+    private val translationLock = Any()
+    private var translationJob: Job? = null
     private val generation = AtomicInteger(0)
     private val captureScheduled = AtomicBoolean(false)
 
@@ -207,6 +218,7 @@ class LiveScreenTranslateService : Service() {
             return
         }
         virtualDisplay = display
+        cancelTranslation()
         isRunning = true
         isPaused = false
         lastFingerprint = null
@@ -225,6 +237,7 @@ class LiveScreenTranslateService : Service() {
     private fun setPaused(paused: Boolean) {
         if (!isRunning || released) return
         isPaused = paused
+        cancelTranslation()
         lastFingerprint = null
         pendingFingerprint = null
         lastTranslated = emptyList()
@@ -248,6 +261,7 @@ class LiveScreenTranslateService : Service() {
         isRunning = false
         isPaused = false
         generation.incrementAndGet()
+        cancelTranslation()
         pendingFingerprint = null
         releaseProjection()
         removeOverlays()
@@ -363,6 +377,7 @@ class LiveScreenTranslateService : Service() {
 
         // Our own screen is not a game: skip OCR and clear the overlay while the app is visible.
         if ((application as ManhwaTranslateApp).isAppVisible) {
+            cancelTranslation()
             lastFingerprint = null
             pendingFingerprint = null
             lastTranslated = emptyList()
@@ -373,6 +388,16 @@ class LiveScreenTranslateService : Service() {
 
         val settingsSnapshot = liveSettingsFor(settings)
         val script = LiveScreenText.scriptFor(sourceLanguage, settingsSnapshot.sourceScript)
+        val variant = settingsSnapshot.translationVariant() + "|live|" + sourceLanguage.name + "|" + script.name
+        if (variant != appliedVariant) {
+            appliedVariant = variant
+            cancelTranslation()
+            translator.clearCache()
+            lastFingerprint = null
+            pendingFingerprint = null
+            lastTranslated = emptyList()
+            postOverlay(emptyList(), width, height, frameGeneration)
+        }
         val raw = try {
             ocr.recognize(bitmap, script)
         } catch (cancelled: CancellationException) {
@@ -386,6 +411,7 @@ class LiveScreenTranslateService : Service() {
         val filtered = LiveScreenText.filterBlocks(raw, width, height, settingsSnapshot.target)
         val blocks = LiveScreenText.mergeWrappedBlocks(filtered, width, height)
         if (blocks.isEmpty()) {
+            cancelTranslation()
             lastFingerprint = null
             pendingFingerprint = null
             lastTranslated = emptyList()
@@ -394,38 +420,139 @@ class LiveScreenTranslateService : Service() {
             return
         }
 
-        val fingerprint = LiveScreenText.fingerprint(blocks, width, height)
-        if (fingerprint == lastFingerprint && lastTranslated.isNotEmpty()) {
-            postOverlay(lastTranslated, width, height, frameGeneration)
-            return
+        latestBlocks = blocks
+        val fingerprint = LiveScreenText.fingerprint(blocks)
+        if (fingerprint == lastFingerprint) {
+            // Same words, possibly nudged by animation/OCR jitter: move the existing plates
+            // without clearing them or calling the backend again.
+            val remapped = translator.cachedBlocks(blocks)
+            if (remapped.size == blocks.size) {
+                lastTranslated = remapped
+                postOverlay(remapped, width, height, frameGeneration)
+                return
+            }
         }
         if (fingerprint != pendingFingerprint) {
             // New screen content: replace stale boxes with only the cached translations that
-            // still match the new layout, then wait for the missing lines before drawing them.
+            // still match the new layout, then translate after the screen settles.
             val cached = translator.cachedBlocks(blocks)
             lastFingerprint = null
             pendingFingerprint = fingerprint
             lastTranslated = cached
             postOverlay(cached, width, height, frameGeneration)
+            val now = SystemClock.elapsedRealtime()
+            val stable = fingerprint == lastSeenFingerprint && now - lastSeenFingerprintAt >= STABLE_SCREEN_MS
+            lastSeenFingerprint = fingerprint
+            lastSeenFingerprintAt = now
+            scheduleTranslation(
+                blocks = blocks,
+                fingerprint = fingerprint,
+                script = script,
+                settings = settingsSnapshot,
+                width = width,
+                height = height,
+                frameGeneration = frameGeneration,
+                delayMs = if (stable) 0L else STABLE_DELAY_MS,
+            )
+        } else {
+            val cached = translator.cachedBlocks(blocks)
+            if (cached.isNotEmpty()) {
+                lastTranslated = cached
+                postOverlay(cached, width, height, frameGeneration)
+            }
+            val jobActive = synchronized(translationLock) { translationJob?.isActive == true }
+            if (!jobActive) {
+                val now = SystemClock.elapsedRealtime()
+                val stable = fingerprint == lastSeenFingerprint && now - lastSeenFingerprintAt >= STABLE_SCREEN_MS
+                lastSeenFingerprint = fingerprint
+                lastSeenFingerprintAt = now
+                scheduleTranslation(
+                    blocks = blocks,
+                    fingerprint = fingerprint,
+                    script = script,
+                    settings = settingsSnapshot,
+                    width = width,
+                    height = height,
+                    frameGeneration = frameGeneration,
+                    delayMs = if (stable) 0L else STABLE_DELAY_MS,
+                )
+            }
         }
+    }
 
-        val result = translator.translate(
+    private fun scheduleTranslation(
+        blocks: List<LiveOcrBlock>,
+        fingerprint: String,
+        script: SourceScript,
+        settings: AppSettings,
+        width: Int,
+        height: Int,
+        frameGeneration: Int,
+        delayMs: Long,
+    ) {
+        synchronized(translationLock) {
+            translationJob?.cancel()
+            translationJob = serviceScope.launch {
+                if (delayMs > 0) delay(delayMs)
+                if (!isRunning || isPaused || released || frameGeneration != generation.get()) return@launch
+                if (fingerprint != pendingFingerprint) return@launch
+                var outcome = safeTranslate(blocks, script, settings)
+                while (true) {
+                    if (!isRunning || isPaused || released || frameGeneration != generation.get()) return@launch
+                    if (fingerprint != pendingFingerprint) return@launch
+                    val current = latestBlocks.takeIf {
+                        it.isNotEmpty() && LiveScreenText.fingerprint(it) == fingerprint
+                    } ?: blocks
+                    val mapped = translator.cachedBlocks(current).ifEmpty { outcome.blocks }
+                    lastTranslated = mapped
+                    if (outcome.complete) {
+                        lastFingerprint = fingerprint
+                        pendingFingerprint = null
+                    } else {
+                        lastFingerprint = null
+                        pendingFingerprint = fingerprint
+                    }
+                    postOverlay(mapped, width, height, frameGeneration)
+                    setStatus(outcome.warning ?: "Đang dịch màn hình", blockCount = mapped.size)
+                    if (outcome.complete) return@launch
+                    delay(RETRY_COOLDOWN_MS)
+                    if (!isRunning || isPaused || released || frameGeneration != generation.get()) return@launch
+                    if (fingerprint != pendingFingerprint) return@launch
+                    outcome = safeTranslate(current, script, settings)
+                }
+            }
+        }
+    }
+
+    private suspend fun safeTranslate(
+        blocks: List<LiveOcrBlock>,
+        script: SourceScript,
+        settings: AppSettings,
+    ): LiveTranslationResult = try {
+        translator.translate(
             blocks = blocks,
             sourceLanguage = sourceLanguage,
             script = script,
-            settings = settingsSnapshot,
+            settings = settings,
         )
-        if (!isRunning || isPaused || released || frameGeneration != generation.get()) return
-        lastTranslated = result.blocks
-        if (result.complete) {
-            lastFingerprint = fingerprint
-            pendingFingerprint = null
-        } else {
-            lastFingerprint = null
-            pendingFingerprint = fingerprint
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        LiveTranslationResult(
+            blocks = emptyList(),
+            complete = false,
+            warning = error.message?.take(140) ?: "Không dịch được màn hình",
+        )
+    }
+
+    private fun cancelTranslation() {
+        synchronized(translationLock) {
+            translationJob?.cancel()
+            translationJob = null
         }
-        postOverlay(result.blocks, width, height, frameGeneration)
-        setStatus(result.warning ?: "Đang dịch màn hình", blockCount = result.blocks.size)
+        lastSeenFingerprint = null
+        lastSeenFingerprintAt = 0L
+        latestBlocks = emptyList()
     }
 
     private fun postOverlay(blocks: List<LiveBlock>, width: Int, height: Int, frameGeneration: Int) {
@@ -459,6 +586,7 @@ class LiveScreenTranslateService : Service() {
         val (width, height) = captureSize()
         if (width == captureWidth && height == captureHeight) return
         generation.incrementAndGet()
+        cancelTranslation()
         captureWidth = width
         captureHeight = height
         lastFingerprint = null
@@ -651,10 +779,14 @@ class LiveScreenTranslateService : Service() {
     }
 
     private fun isNetworkAvailable(): Boolean {
-        val manager = getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val capabilities = manager.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val now = SystemClock.elapsedRealtime()
+        if (now - networkCheckedAt < NETWORK_CHECK_INTERVAL_MS) return networkAvailable
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val network = manager?.activeNetwork
+        val capabilities = network?.let { manager.getNetworkCapabilities(it) }
+        networkAvailable = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        networkCheckedAt = now
+        return networkAvailable
     }
 
     private fun setStatus(status: String, blockCount: Int? = null) {
@@ -681,6 +813,7 @@ class LiveScreenTranslateService : Service() {
         isRunning = false
         isPaused = false
         generation.incrementAndGet()
+        cancelTranslation()
         pendingFingerprint = null
         serviceScope.cancel()
         releaseProjection()
@@ -707,7 +840,11 @@ class LiveScreenTranslateService : Service() {
         private const val REQUEST_STOP = 1
         private const val REQUEST_OPEN = 2
         private const val FRAME_INTERVAL_MS = 320L
-        private const val MAX_CAPTURE_SIDE = 1600
+        private const val MAX_CAPTURE_SIDE = 1920
+        private const val NETWORK_CHECK_INTERVAL_MS = 15_000L
+        private const val STABLE_SCREEN_MS = 300L
+        private const val STABLE_DELAY_MS = 380L
+        private const val RETRY_COOLDOWN_MS = 5_000L
 
         private val _screenState = MutableStateFlow(LiveScreenState.Idle)
         val screenState: StateFlow<LiveScreenState> = _screenState.asStateFlow()
