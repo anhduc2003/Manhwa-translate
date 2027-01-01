@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -23,6 +24,10 @@ import kotlin.math.roundToInt
  * Full-screen, non-touchable overlay that paints translated blocks over the captured game.
  * The window itself is marked FLAG_SECURE by the service so MediaProjection never captures the
  * overlay back into the next OCR frame.
+ *
+ * Plates animate instead of popping: new translations fade/scale in, moved boxes slide to their
+ * new position, and removed/old-screen plates fade out briefly. Layouts are cached across
+ * frames so a 3fps OCR update does not rebuild text on every redraw.
  */
 class LiveOverlayView(context: Context) : View(context) {
 
@@ -33,12 +38,12 @@ class LiveOverlayView(context: Context) : View(context) {
         resources.displayMetrics,
     )
     private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(224, 9, 13, 22)
+        color = Color.argb(BACKGROUND_ALPHA, 9, 13, 22)
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
-        color = Color.argb(96, 255, 255, 255)
+        color = Color.argb(BORDER_ALPHA, 255, 255, 255)
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -54,66 +59,217 @@ class LiveOverlayView(context: Context) : View(context) {
     private var blocks: List<LiveBlock> = emptyList()
     private var captureWidth = 0
     private var captureHeight = 0
-    private val layoutCache = HashMap<String, StaticLayout>()
+    private var needsSync = true
+    private val plates = LinkedHashMap<String, Plate>()
+    private val layoutCache = object : LinkedHashMap<String, CachedLayout>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedLayout>?): Boolean =
+            size > MAX_LAYOUT_CACHE_ENTRIES
+    }
 
     fun setBlocks(blocks: List<LiveBlock>, captureWidth: Int, captureHeight: Int) {
         if (this.blocks == blocks && this.captureWidth == captureWidth && this.captureHeight == captureHeight) return
         this.blocks = blocks
         this.captureWidth = captureWidth
         this.captureHeight = captureHeight
-        layoutCache.clear()
+        needsSync = true
+        if (width > 0 && height > 0) syncPlates(SystemClock.uptimeMillis())
         invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         layoutCache.clear()
+        needsSync = true
+        if (w > 0 && h > 0 && (blocks.isNotEmpty() || plates.isNotEmpty())) {
+            syncPlates(SystemClock.uptimeMillis())
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (blocks.isEmpty() || width <= 0 || height <= 0) return
-        val sourceWidth = if (captureWidth > 0) captureWidth else width
-        val sourceHeight = if (captureHeight > 0) captureHeight else height
-        val maxContentWidth = (width - 2f * margin).coerceAtLeast(1f)
-        for (block in blocks) {
-            val translated = block.translatedText.trim()
-            if (translated.isEmpty() || translated == block.sourceText.trim()) continue
-            val box = LiveScreenText.scaleBox(block.box, sourceWidth, sourceHeight, width, height)
+        if (width <= 0 || height <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (needsSync) syncPlates(now) else advance(now)
+        if (plates.isEmpty()) return
 
-            // Vietnamese is usually longer than the English/game label it replaces. Give the
-            // text some extra width and let the dark plate grow to the full layout height so no
-            // word is ever clipped, which was why "Cài đặt phát lại" appeared as "Cài đặt phát".
-            val desiredWidth = (box.width * 1.2f).roundToInt().coerceAtLeast(box.width)
-            val contentWidth = minOf(desiredWidth.toFloat(), maxContentWidth).coerceAtLeast(1f)
-            val innerWidth = (contentWidth - padding * 2f).toInt().coerceAtLeast(1)
-            val baseSize = (box.height * 0.7f).coerceIn(minTextSize, maxTextSize)
-            val layout = layoutFor(translated, innerWidth, baseSize)
-            val contentHeight = maxOf(box.height.toFloat(), layout.height + padding * 2f)
-                .coerceAtMost((height - 2f * margin).coerceAtLeast(1f))
+        for (plate in plates.values) {
+            if (plate.alpha <= 0.001f) continue
+            val rect = plate.rect
+            val alpha = plate.alpha.coerceIn(0f, 1f)
+            backgroundPaint.alpha = (BACKGROUND_ALPHA * alpha).roundToInt().coerceIn(0, 255)
+            borderPaint.alpha = (BORDER_ALPHA * alpha).roundToInt().coerceIn(0, 255)
+            textPaint.alpha = (255f * alpha).roundToInt().coerceIn(0, 255)
 
-            val centerX = (box.left + box.right) / 2f
-            val centerY = (box.top + box.bottom) / 2f
-            val left = (centerX - contentWidth / 2f)
-                .coerceIn(margin, (width - margin - contentWidth).coerceAtLeast(margin))
-            val top = (centerY - contentHeight / 2f)
-                .coerceIn(margin, (height - margin - contentHeight).coerceAtLeast(margin))
-            val rect = RectF(left, top, left + contentWidth, top + contentHeight)
+            val centerX = rect.centerX()
+            val centerY = rect.centerY()
+            canvas.save()
+            if (plate.scale != 1f) {
+                canvas.translate(centerX, centerY)
+                canvas.scale(plate.scale, plate.scale)
+                canvas.translate(-centerX, -centerY)
+            }
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, backgroundPaint)
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
 
-            val layoutLeft = left + (contentWidth - layout.width) / 2f
-            val layoutTop = top + (contentHeight - layout.height) / 2f
-            canvas.save()
+            val layoutLeft = rect.left + (rect.width() - plate.layout.width) / 2f
+            val layoutTop = rect.top + (rect.height() - plate.layout.height) / 2f
             canvas.clipRect(rect)
             canvas.translate(layoutLeft, layoutTop)
-            layout.draw(canvas)
+            textPaint.textSize = plate.textSize
+            plate.layout.draw(canvas)
             canvas.restore()
+        }
+        if (hasActiveAnimations(now)) postInvalidateOnAnimation()
+    }
+
+    private fun syncPlates(now: Long) {
+        needsSync = false
+        if (width <= 0 || height <= 0) return
+        advance(now)
+        if (blocks.isEmpty()) {
+            for (plate in plates.values) {
+                if (!plate.fadingOut) startFadeOut(plate, now)
+            }
+            return
+        }
+
+        val seen = HashSet<String>(blocks.size * 2)
+        val occurrences = HashMap<String, Int>()
+        for (block in blocks) {
+            val translated = block.translatedText.trim()
+            if (translated.isEmpty() || translated == block.sourceText.trim()) continue
+            val baseKey = LiveScreenText.cacheKey(block.sourceText) + "|" + translated
+            val occurrence = occurrences[baseKey] ?: 0
+            occurrences[baseKey] = occurrence + 1
+            val key = "$baseKey#$occurrence"
+            seen += key
+
+            val geometry = geometryFor(block, translated)
+            val existing = plates[key]
+            if (existing == null) {
+                val plate = Plate(key, geometry.layout, geometry.textSize)
+                plate.rect.set(geometry.rect)
+                plate.fromRect.set(geometry.rect)
+                plate.toRect.set(geometry.rect)
+                plate.alpha = 0f
+                plate.fromAlpha = 0f
+                plate.toAlpha = 1f
+                plate.scale = APPEAR_SCALE
+                plate.fromScale = APPEAR_SCALE
+                plate.toScale = 1f
+                plate.startTime = now
+                plate.duration = IN_MS
+                plates[key] = plate
+            } else {
+                existing.layout = geometry.layout
+                existing.textSize = geometry.textSize
+                val rectChanged = existing.toRect != geometry.rect
+                val reviving = existing.fadingOut || existing.toAlpha < 1f
+                if (rectChanged) {
+                    existing.fromRect.set(existing.rect)
+                    existing.toRect.set(geometry.rect)
+                    existing.fromAlpha = existing.alpha
+                    existing.toAlpha = 1f
+                    existing.fromScale = existing.scale
+                    existing.toScale = 1f
+                    existing.startTime = now
+                    existing.duration = MOVE_MS
+                    existing.fadingOut = false
+                } else if (reviving) {
+                    existing.fromRect.set(existing.rect)
+                    existing.toRect.set(geometry.rect)
+                    existing.fromAlpha = existing.alpha
+                    existing.toAlpha = 1f
+                    existing.fromScale = existing.scale
+                    existing.toScale = 1f
+                    existing.startTime = now
+                    existing.duration = if (existing.alpha <= 0.01f) IN_MS else MOVE_MS
+                    existing.fadingOut = false
+                }
+            }
+        }
+        for (plate in plates.values) {
+            if (plate.key !in seen && !plate.fadingOut) startFadeOut(plate, now)
         }
     }
 
-    private fun layoutFor(text: String, width: Int, baseSize: Float): StaticLayout {
-        val key = "$text|$width|${baseSize.toInt()}"
+    private fun geometryFor(block: LiveBlock, translated: String): PlateGeometry {
+        val sourceWidth = if (captureWidth > 0) captureWidth else width
+        val sourceHeight = if (captureHeight > 0) captureHeight else height
+        val box = LiveScreenText.scaleBox(block.box, sourceWidth, sourceHeight, width, height)
+        val maxContentWidth = (width - 2f * margin).coerceAtLeast(1f)
+        // Vietnamese is usually longer than the English/game label it replaces. Give the
+        // text some extra width and let the dark plate grow to the full layout height so no
+        // word is ever clipped, which was why "Cài đặt phát lại" appeared as "Cài đặt phát".
+        val desiredWidth = (box.width * 1.2f).roundToInt().coerceAtLeast(box.width)
+        val contentWidth = minOf(desiredWidth.toFloat(), maxContentWidth).coerceAtLeast(1f)
+        val innerWidth = (contentWidth - padding * 2f).toInt().coerceAtLeast(1)
+        val baseSize = (box.height * 0.7f).coerceIn(minTextSize, maxTextSize)
+        val cached = layoutFor(translated, innerWidth, baseSize)
+        val contentHeight = maxOf(box.height.toFloat(), cached.layout.height + padding * 2f)
+            .coerceAtMost((height - 2f * margin).coerceAtLeast(1f))
+
+        val centerX = (box.left + box.right) / 2f
+        val centerY = (box.top + box.bottom) / 2f
+        val left = (centerX - contentWidth / 2f)
+            .coerceIn(margin, (width - margin - contentWidth).coerceAtLeast(margin))
+        val top = (centerY - contentHeight / 2f)
+            .coerceIn(margin, (height - margin - contentHeight).coerceAtLeast(margin))
+        return PlateGeometry(
+            rect = RectF(left, top, left + contentWidth, top + contentHeight),
+            layout = cached.layout,
+            textSize = cached.textSize,
+        )
+    }
+
+    private fun advance(now: Long) {
+        if (plates.isEmpty()) return
+        val iterator = plates.values.iterator()
+        while (iterator.hasNext()) {
+            val plate = iterator.next()
+            if (plate.duration <= 0L) {
+                plate.rect.set(plate.toRect)
+                plate.alpha = plate.toAlpha
+                plate.scale = plate.toScale
+                if (plate.fadingOut && plate.toAlpha <= 0f) iterator.remove()
+                continue
+            }
+            val elapsed = (now - plate.startTime).coerceAtLeast(0L)
+            val progress = (elapsed.toFloat() / plate.duration.toFloat()).coerceIn(0f, 1f)
+            val eased = easeOutCubic(progress)
+            plate.rect.set(
+                lerp(plate.fromRect.left, plate.toRect.left, eased),
+                lerp(plate.fromRect.top, plate.toRect.top, eased),
+                lerp(plate.fromRect.right, plate.toRect.right, eased),
+                lerp(plate.fromRect.bottom, plate.toRect.bottom, eased),
+            )
+            plate.alpha = lerp(plate.fromAlpha, plate.toAlpha, eased)
+            plate.scale = lerp(plate.fromScale, plate.toScale, eased)
+            if (progress >= 1f && plate.fadingOut) iterator.remove()
+        }
+    }
+
+    private fun startFadeOut(plate: Plate, now: Long) {
+        plate.fromRect.set(plate.rect)
+        plate.toRect.set(plate.rect)
+        plate.fromAlpha = plate.alpha
+        plate.toAlpha = 0f
+        plate.fromScale = plate.scale
+        plate.toScale = FADE_SCALE
+        plate.startTime = now
+        plate.duration = OUT_MS
+        plate.fadingOut = true
+    }
+
+    private fun hasActiveAnimations(now: Long): Boolean {
+        for (plate in plates.values) {
+            if (now < plate.startTime + plate.duration) return true
+        }
+        return false
+    }
+
+    private fun layoutFor(text: String, width: Int, baseSize: Float): CachedLayout {
+        val key = "$text|$width|$baseSize"
         layoutCache[key]?.let { return it }
         var size = baseSize
         var layout = buildLayout(text, size, width)
@@ -122,8 +278,9 @@ class LiveOverlayView(context: Context) : View(context) {
             size = (size * 0.9f).coerceAtLeast(minTextSize)
             layout = buildLayout(text, size, width)
         }
-        layoutCache[key] = layout
-        return layout
+        val result = CachedLayout(layout, size)
+        layoutCache[key] = result
+        return result
     }
 
     private fun buildLayout(text: String, size: Float, width: Int): StaticLayout {
@@ -135,6 +292,55 @@ class LiveOverlayView(context: Context) : View(context) {
             .setMaxLines(5)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
+    }
+
+    private fun easeOutCubic(t: Float): Float {
+        val inverse = 1f - t
+        return 1f - inverse * inverse * inverse
+    }
+
+    private fun lerp(start: Float, end: Float, fraction: Float): Float =
+        start + (end - start) * fraction
+
+    private class CachedLayout(
+        val layout: StaticLayout,
+        val textSize: Float,
+    )
+
+    private class PlateGeometry(
+        val rect: RectF,
+        val layout: StaticLayout,
+        val textSize: Float,
+    )
+
+    private class Plate(
+        val key: String,
+        var layout: StaticLayout,
+        var textSize: Float,
+    ) {
+        val rect = RectF()
+        val fromRect = RectF()
+        val toRect = RectF()
+        var alpha = 0f
+        var fromAlpha = 0f
+        var toAlpha = 1f
+        var scale = 1f
+        var fromScale = 1f
+        var toScale = 1f
+        var startTime = 0L
+        var duration = 0L
+        var fadingOut = false
+    }
+
+    private companion object {
+        const val BACKGROUND_ALPHA = 224
+        const val BORDER_ALPHA = 96
+        const val IN_MS = 200L
+        const val MOVE_MS = 160L
+        const val OUT_MS = 120L
+        const val APPEAR_SCALE = 0.96f
+        const val FADE_SCALE = 0.98f
+        const val MAX_LAYOUT_CACHE_ENTRIES = 256
     }
 }
 
