@@ -1,6 +1,7 @@
 package com.manhwatranslate.jcc
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.view.View
@@ -26,7 +27,7 @@ class JccOverlayViewsTest {
         nameVi = "6 Vệ Sĩ",
         tier = "S",
         units = listOf(
-            JccCompUnit("1", "萨勒芬妮", "Seraphine", row = 3, col = 0, isCarry = true),
+            JccCompUnit("1", "萨勒芬妮", "Seraphine", iconAsset = "jcc/heroes/7553.png", row = 3, col = 0, isCarry = true),
             JccCompUnit("2", "内瑟斯", "Nasus", row = 0, col = 3),
         ),
         traits = listOf(JccName("护卫", "Vệ Sĩ")),
@@ -43,6 +44,13 @@ class JccOverlayViewsTest {
             JccAugmentChoice("四喜临门", "May Mắn Nhân Bốn", RectI(240, 120, 320, 160), 2, JccPickLevel.SITUATIONAL, 50.0, "Meta"),
         ),
     )
+
+    @Test
+    fun `bundled portrait assets decode from app assets`() {
+        val context = RuntimeEnvironment.getApplication()
+        val bitmap = context.assets.open("jcc/heroes/7553.png").use { BitmapFactory.decodeStream(it) }
+        assertTrue("portrait asset should decode", bitmap != null && bitmap.width > 0 && bitmap.height > 0)
+    }
 
     @Test
     fun `assistant overlay fades in pick badges above augment choices`() {

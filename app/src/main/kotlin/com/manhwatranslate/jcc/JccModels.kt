@@ -18,6 +18,7 @@ data class JccCompUnit(
     val name: String,
     val nameVi: String = "",
     val iconUrl: String = "",
+    val iconAsset: String = "",
     val cost: Int = 0,
     val isCarry: Boolean = false,
     val isSubCarry: Boolean = false,

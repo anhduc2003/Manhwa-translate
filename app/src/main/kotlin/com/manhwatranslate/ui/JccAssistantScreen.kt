@@ -4,12 +4,14 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -807,6 +810,7 @@ private fun JccCompHeader(comp: JccComp) {
 private fun JccBoardGrid(comp: JccComp) {
     val grid = remember(comp) { JccBoard.grid(comp) }
     val accents = LocalAccents.current
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -827,6 +831,16 @@ private fun JccBoardGrid(comp: JccComp) {
                 )
                 for (col in 0 until JccBoard.COLS) {
                     val unit = grid[row][col]
+                    val assetBitmap = remember(unit?.iconAsset) {
+                        val asset = unit?.iconAsset?.takeIf { it.isNotBlank() }
+                        if (asset == null) {
+                            null
+                        } else {
+                            runCatching {
+                                context.assets.open(asset).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+                            }.getOrNull()
+                        }
+                    }
                     val cellColor = when {
                         unit == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         unit.isCarry || unit.isSubCarry -> Color(0xFF5C4314)
@@ -849,7 +863,17 @@ private fun JccBoardGrid(comp: JccComp) {
                         contentAlignment = Alignment.Center,
                     ) {
                         if (unit != null) {
-                            if (unit.iconUrl.isNotBlank()) {
+                            val networkImage = assetBitmap == null &&
+                                unit.iconAsset.isBlank() &&
+                                unit.iconUrl.isNotBlank()
+                            if (assetBitmap != null) {
+                                Image(
+                                    bitmap = assetBitmap,
+                                    contentDescription = unit.display,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else if (networkImage) {
                                 AsyncImage(
                                     model = unit.iconUrl,
                                     contentDescription = unit.display,
@@ -858,6 +882,8 @@ private fun JccBoardGrid(comp: JccComp) {
                                     error = ColorPainter(cellColor),
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                            }
+                            if (assetBitmap != null || networkImage) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

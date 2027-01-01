@@ -85,6 +85,55 @@ class JccRepositoryTest {
     }
 
     @Test
+    fun `cached snapshot without icons inherits bundled icon assets`(): Unit = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("jcc_assistant", 0).edit().clear().commit()
+        val seed = JccMetaParser.parseSnapshot(File("src/main/assets/jcc/meta_seed.json").readText())
+        val first = seed.comps.first()
+        val cached = seed.copy(
+            fetchedAt = seed.fetchedAt + 1_000L,
+            comps = listOf(
+                first.copy(
+                    units = first.units.map { it.copy(iconUrl = "", iconAsset = "") },
+                ),
+            ),
+        )
+        val cache = File(context.cacheDir, "jcc-meta-test-${System.nanoTime()}.json").apply {
+            writeText(JccMetaParser.json.encodeToString(JccMetaSnapshot.serializer(), cached))
+        }
+        val offlineClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(503)
+                    .message("offline")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = JccMetaRepository(
+            context = context,
+            scope = scope,
+            client = offlineClient,
+            cacheFile = cache,
+            seedLoader = { File("src/main/assets/jcc/meta_seed.json").readText() },
+            dictionaryLoader = { JccNameDictionary.Empty },
+        )
+        var waited = 0
+        while (waited < 15_000 && repo.state.value.snapshot == null) {
+            delay(50)
+            waited += 50
+        }
+        val units = repo.state.value.snapshot!!.comps.first().units
+        assertTrue("cached units should inherit bundled assets", units.all { it.iconAsset.startsWith("jcc/heroes/") })
+        assertTrue("cached units should inherit icon urls", units.all { it.iconUrl.startsWith("https://") })
+        scope.cancel()
+        cache.delete()
+    }
+
+    @Test
     fun `selected comp is restored from preferences`(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("jcc_assistant", 0).edit().clear().commit()

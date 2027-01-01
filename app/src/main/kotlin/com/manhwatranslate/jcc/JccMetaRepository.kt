@@ -127,20 +127,53 @@ class JccMetaRepository(
             else -> cached
         }
         if (chosen != null) {
-            lastRefreshAt = if (chosen === cached) chosen.fetchedAt else 0L
+            val fromCache = chosen === cached
+            val snapshot = if (seed != null) mergeBundledIcons(chosen, seed) else chosen
+            lastRefreshAt = if (fromCache) chosen.fetchedAt else 0L
             _state.update {
                 it.copy(
                     phase = JccMetaPhase.READY,
-                    snapshot = chosen,
+                    snapshot = snapshot,
                     refreshing = false,
                 )
             }
-            ensureSelection(chosen)
+            ensureSelection(snapshot)
         } else {
             _state.update {
                 it.copy(phase = JccMetaPhase.READY, error = "Chưa có dữ liệu meta, hãy cập nhật.")
             }
         }
+    }
+
+    private fun mergeBundledIcons(chosen: JccMetaSnapshot, seed: JccMetaSnapshot): JccMetaSnapshot {
+        val assetsById = HashMap<String, String>()
+        val assetsByName = HashMap<String, String>()
+        val urlsById = HashMap<String, String>()
+        val urlsByName = HashMap<String, String>()
+        for (unit in seed.comps.flatMap { it.units }) {
+            if (unit.iconAsset.isNotBlank()) {
+                if (unit.id.isNotBlank()) assetsById.putIfAbsent(unit.id, unit.iconAsset)
+                if (unit.name.isNotBlank()) assetsByName.putIfAbsent(unit.name, unit.iconAsset)
+            }
+            if (unit.iconUrl.isNotBlank()) {
+                if (unit.id.isNotBlank()) urlsById.putIfAbsent(unit.id, unit.iconUrl)
+                if (unit.name.isNotBlank()) urlsByName.putIfAbsent(unit.name, unit.iconUrl)
+            }
+        }
+        val comps = chosen.comps.map { comp ->
+            comp.copy(
+                units = comp.units.map { unit ->
+                    val asset = unit.iconAsset.ifBlank {
+                        assetsById[unit.id].orEmpty().ifBlank { assetsByName[unit.name].orEmpty() }
+                    }
+                    val url = unit.iconUrl.ifBlank {
+                        urlsById[unit.id].orEmpty().ifBlank { urlsByName[unit.name].orEmpty() }
+                    }
+                    if (asset == unit.iconAsset && url == unit.iconUrl) unit else unit.copy(iconAsset = asset, iconUrl = url)
+                },
+            )
+        }
+        return chosen.copy(comps = comps)
     }
 
     private fun ensureSelection(snapshot: JccMetaSnapshot) {
@@ -220,14 +253,22 @@ class JccMetaRepository(
         val dict = dictionaryOrLoad()
         val liveIcons = iconsDeferred.await() ?: DataJHeroIcons()
         val fallbackIcons = HashMap<String, String>()
+        val fallbackAssets = HashMap<String, String>()
         for (unit in _state.value.snapshot?.comps.orEmpty().flatMap { it.units }) {
-            if (unit.iconUrl.isBlank()) continue
-            if (unit.id.isNotBlank()) fallbackIcons.putIfAbsent(unit.id, unit.iconUrl)
-            if (unit.name.isNotBlank()) fallbackIcons.putIfAbsent(unit.name, unit.iconUrl)
+            if (unit.iconUrl.isNotBlank()) {
+                if (unit.id.isNotBlank()) fallbackIcons.putIfAbsent(unit.id, unit.iconUrl)
+                if (unit.name.isNotBlank()) fallbackIcons.putIfAbsent(unit.name, unit.iconUrl)
+            }
+            if (unit.iconAsset.isNotBlank()) {
+                if (unit.id.isNotBlank()) fallbackAssets.putIfAbsent(unit.id, unit.iconAsset)
+                if (unit.name.isNotBlank()) fallbackAssets.putIfAbsent(unit.name, unit.iconAsset)
+            }
         }
         fun heroIcon(heroId: String, name: String): String =
             liveIcons.url(heroId, name).ifBlank { fallbackIcons[heroId].orEmpty() }
                 .ifBlank { fallbackIcons[name].orEmpty() }
+        fun heroAsset(heroId: String, name: String): String =
+            fallbackAssets[heroId].orEmpty().ifBlank { fallbackAssets[name].orEmpty() }
 
         val datatftRows = rank?.rows.orEmpty().map { row ->
             val names = row.heroes.mapNotNull { ref -> tables?.heroName(ref) }.filter { it.isNotBlank() }
@@ -254,6 +295,7 @@ class JccMetaRepository(
                 equipNames = equipNames,
                 dict = dict,
                 iconUrl = { heroId, name -> heroIcon(heroId, name) },
+                iconAsset = { heroId, name -> heroAsset(heroId, name) },
             )
         }
         if (comps.isEmpty()) throw IOException("Không dựng được đội hình từ dữ liệu meta")
@@ -405,6 +447,7 @@ class JccMetaRepository(
         equipNames: Map<String, String>,
         dict: JccNameDictionary,
         iconUrl: (heroId: String, name: String) -> String = { _, _ -> "" },
+        iconAsset: (heroId: String, name: String) -> String = { _, _ -> "" },
     ): JccComp? {
         val detail = bundle.detail
         val name = detail.name.ifBlank { row.name }
@@ -462,6 +505,7 @@ class JccMetaRepository(
                 name = heroName,
                 nameVi = dict.vi(JccNameKind.CHAMPION, heroName),
                 iconUrl = iconUrl(hero.heroId, heroName),
+                iconAsset = iconAsset(hero.heroId, heroName),
                 cost = hero.price,
                 isCarry = hero.isCarry,
                 isSubCarry = hero.isSubCarry,

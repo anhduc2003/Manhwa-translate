@@ -2,6 +2,7 @@ package com.manhwatranslate.jcc
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -78,6 +79,14 @@ class JccBoardGridView(context: Context) : View(context) {
     }
 
     private fun loadIcon(unit: JccCompUnit) {
+        val asset = unit.iconAsset
+        if (asset.isNotBlank()) {
+            if (iconBitmaps.containsKey(asset)) return
+            iconBitmaps[asset] = runCatching {
+                context.assets.open(asset).use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            return
+        }
         val url = unit.iconUrl
         if (url.isBlank() || iconBitmaps.containsKey(url) || !iconLoading.add(url)) return
         val target = object : Target {
@@ -133,9 +142,14 @@ class JccBoardGridView(context: Context) : View(context) {
                 val cellTop = padding + row * (rowHeight + gap)
                 val right = left + cellWidth
                 val bottom = cellTop + rowHeight
-                val icon = unit?.takeIf { it.iconUrl.isNotBlank() }?.let {
-                    loadIcon(it)
-                    iconBitmaps[it.iconUrl]
+                val icon = unit?.let {
+                    val key = it.iconAsset.ifBlank { it.iconUrl }
+                    if (key.isBlank()) {
+                        null
+                    } else {
+                        loadIcon(it)
+                        iconBitmaps[key]
+                    }
                 }
 
                 val fill = when {

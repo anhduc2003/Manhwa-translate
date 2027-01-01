@@ -25,6 +25,14 @@ class JccAssetsTest {
                 "${comp.name} has a unit without an icon",
                 comp.units.all { it.iconUrl.startsWith("https://") },
             )
+            assertTrue(
+                "${comp.name} has a unit without a bundled icon asset",
+                comp.units.all { it.iconAsset.isNotBlank() },
+            )
+            for (unit in comp.units) {
+                val asset = File("src/main/assets/${unit.iconAsset}")
+                assertTrue("missing bundled icon ${asset.path}", asset.isFile && asset.length() > 100)
+            }
             val placements = JccBoard.placements(comp)
             assertEquals("${comp.name} placement count", comp.units.size, placements.size)
             assertTrue("${comp.name} board overflow", placements.all {
