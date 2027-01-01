@@ -482,7 +482,9 @@ class JccMetaRepository(
             val rawItems = equipsByCompHero[hero.id]
                 ?: equipsByHero[hero.heroId]
                 ?: emptyList()
-            val items = rawItems.take(3).map { JccName(it, dict.vi(JccNameKind.ITEM, it)) }
+            val items = rawItems.take(3).map {
+                JccName(it, dict.vi(JccNameKind.ITEM, it), dict.recipe(it))
+            }
             var boardRow = -1
             var boardCol = -1
             val position = hero.position?.split(",")?.takeIf { it.size == 2 }

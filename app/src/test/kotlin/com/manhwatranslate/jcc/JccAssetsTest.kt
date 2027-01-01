@@ -43,6 +43,8 @@ class JccAssetsTest {
         val sona = comp.units.first { it.name == "娑娜" }
         assertEquals("Sona", sona.nameVi)
         assertTrue(sona.iconUrl.endsWith("/s19/hero/s19_head_sona.png"))
+        assertTrue(sona.items.isNotEmpty())
+        assertTrue(sona.items.all { it.components.size == 2 })
         assertEquals("Thăng Cấp!", comp.augments.first { it.name == "升级咯！" }.nameVi)
     }
 
@@ -59,5 +61,8 @@ class JccAssetsTest {
         assertEquals("Renata Glasc", dictionary.vi(JccNameKind.CHAMPION, "烈娜塔戈拉斯克"))
         assertEquals("6 Vệ Sĩ", dictionary.heuristicCompName("6护卫"))
         assertFalse(dictionary.heuristicCompName("琴女17").contains("Vệ Sĩ"))
+        assertEquals(listOf("Kiếm B.F.", "Găng Đấu Tập"), dictionary.recipe("无尽之刃"))
+        assertEquals(listOf("Nước Mắt Nữ Thần", "Nước Mắt Nữ Thần"), dictionary.recipe("蓝霸符"))
+        assertTrue(dictionary.recipe("异兽绘卷").isEmpty())
     }
 }

@@ -80,6 +80,7 @@ import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.jcc.JccAdvice
 import com.manhwatranslate.jcc.JccAssistantService
+import com.manhwatranslate.jcc.JccAutomationService
 import com.manhwatranslate.jcc.JccAssistantState
 import com.manhwatranslate.jcc.JccBoard
 import com.manhwatranslate.jcc.JccComp
@@ -126,6 +127,7 @@ fun JccAssistantScreen(
     val displayComp = translatedComp?.takeIf { it.id == selectedComp?.id } ?: selectedComp
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasAccessibilityPermission by remember { mutableStateOf(JccAutomationService.isEnabled(context)) }
     var overlayError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -134,6 +136,7 @@ fun JccAssistantScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasAccessibilityPermission = JccAutomationService.isEnabled(context)
                 if (hasOverlayPermission) overlayError = null
                 container.jccMetaRepository.refreshIfStale()
             }
@@ -311,6 +314,19 @@ fun JccAssistantScreen(
                                         JccBoard.positioningLines(displayComp).forEach { line ->
                                             JccBullet(line)
                                         }
+                                        val recipeLines = remember(displayComp) { JccBoard.itemRecipeLines(displayComp) }
+                                        if (recipeLines.isNotEmpty()) {
+                                            Text(
+                                                text = "Ghép đồ cho tướng (nguyên liệu):",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFF93C5FD),
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                            recipeLines.forEach { line ->
+                                                JccBullet(line)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -325,7 +341,11 @@ fun JccAssistantScreen(
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    JccAdvice.augmentAdvice(displayComp, snapshot).forEachIndexed { index, advice ->
+                                    JccAdvice.augmentAdvice(
+                                        displayComp,
+                                        snapshot,
+                                        limit = displayComp.augments.size.coerceAtLeast(5),
+                                    ).forEachIndexed { index, advice ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.Top,
@@ -451,7 +471,7 @@ fun JccAssistantScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Bật trợ lý rồi mở 金铲铲之战. Bảng nổi hiển thị đội hình đang chọn, sơ đồ 4×7, lõi ưu tiên; khi game hiện 3 lựa chọn lõi, badge ƯU TIÊN / ỔN / CÂN NHẮC sẽ phủ lên từng lựa chọn.",
+                                text = "Bật trợ lý rồi mở 金铲铲之战. Bảng nổi hiển thị đội hình đang chọn, sơ đồ 4×7, toàn bộ lõi gợi ý, tướng đội hình đang có trong shop để mua, gợi ý ghép đồ cho tướng; badge ƯU TIÊN / ỔN / CÂN NHẮC phủ lên từng lựa chọn lõi và badge MUA phủ lên tướng cần mua trong shop.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -474,10 +494,11 @@ fun JccAssistantScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (assistantState.detectedUnits > 0 || assistantState.augmentChoices > 0) {
+                                if (assistantState.detectedUnits > 0 || assistantState.augmentChoices > 0 || assistantState.shopMatches > 0) {
                                     Text(
                                         text = "Thấy ${assistantState.detectedUnits} tướng trong đội hình" +
-                                            if (assistantState.augmentChoices > 0) " • ${assistantState.augmentChoices} lựa chọn lõi" else "",
+                                            if (assistantState.augmentChoices > 0) " • ${assistantState.augmentChoices} lựa chọn lõi" else "" +
+                                            if (assistantState.shopMatches > 0) " • ${assistantState.shopMatches} tướng đội hình trong shop" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -509,6 +530,33 @@ fun JccAssistantScreen(
                                     )
                                 }
                             }
+                            if (assistantState.running) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Tự roll & tự mua tướng đội hình: " + if (assistantState.autoRoll) "BẬT" else "TẮT",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (assistantState.autoStatus.isNotBlank()) {
+                                            Text(
+                                                text = assistantState.autoStatus,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    JccSmallAction(
+                                        label = if (assistantState.autoRoll) "Tắt AUTO" else "Bật AUTO",
+                                        onClick = { JccAssistantService.toggleAuto(context) },
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -525,6 +573,27 @@ fun JccAssistantScreen(
                                     JccSmallAction(label = "Cấp quyền", onClick = requestOverlayPermission)
                                 }
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                IconTile(icon = Icons.Outlined.Layers, size = 36.dp)
+                                Text(
+                                    text = "Quyền Trợ năng (tự roll/mua): " + if (hasAccessibilityPermission) "đã bật" else "chưa bật",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                JccSmallAction(
+                                    label = if (hasAccessibilityPermission) "Cài đặt" else "Bật quyền",
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -539,6 +608,7 @@ fun JccAssistantScreen(
                             JccBullet("Game 金铲铲之战 dùng giao diện tiếng Trung; trợ lý nhận chữ bằng ML Kit Trung và đối chiếu với tên tướng/lõi trong meta.")
                             JccBullet("Meta lấy từ dataj.cc và jcc.datatft.com, tự làm mới mỗi 30 phút khi app đang mở; dữ liệu mẫu có sẵn offline và bản mới nhất được lưu lại.")
                             JccBullet("Bảng trợ lý có thể kéo bằng dấu ⋮⋮, thu gọn bằng ▾, đổi đội hình bằng ◀ ▶ và tạm dừng bằng ⏸.")
+                            JccBullet("Tự roll & tự mua chỉ hoạt động khi bạn bật quyền Trợ năng cho ứng dụng và bấm AUTO. Trợ lý sẽ bấm làm mới đến khi shop có tướng đội hình, tự mua tướng đó rồi dừng; bạn có thể tắt bất cứ lúc nào bằng nút AUTO hoặc Dừng. Hãy tự cân nhắc quy định của game khi dùng tính năng tự động.")
                             JccBullet("Khi đang mở app này, bảng trợ lý tự ẩn để không che giao diện; quay lại game bảng sẽ hiện lại.")
                             JccBullet("Một số game chặn chụp màn hình sẽ cho khung hình đen; khi đó trợ lý không đọc được màn hình.")
                             JccBullet("Tên tướng/lõi tiếng Việt lấy từ bộ từ điển TFT chính thức; mục chưa có bản dịch sẽ hiển thị nguyên tiếng Trung để bạn đối chiếu trong game.")

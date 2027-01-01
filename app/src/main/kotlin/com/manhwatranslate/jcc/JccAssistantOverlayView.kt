@@ -87,6 +87,7 @@ class JccAssistantOverlayView(context: Context) : View(context) {
         val choices = analysis.augmentChoices
         if (choices.size < 2) {
             drawCompOutlines(canvas)
+            drawShopBadges(canvas)
         }
         drawBadges(canvas)
         if (hasActiveAnimations(now)) postInvalidateOnAnimation()
@@ -104,6 +105,45 @@ class JccAssistantOverlayView(context: Context) : View(context) {
                 box.bottom + 3f * density,
             )
             canvas.drawRoundRect(rect, corner, corner, outlinePaint)
+        }
+    }
+
+    private fun drawShopBadges(canvas: Canvas) {
+        if (captureWidth <= 0 || captureHeight <= 0 || analysis.isAugmentScreen) return
+        if (analysis.shopOffers.isEmpty()) return
+        for (offer in analysis.shopOffers) {
+            if (offer.box.area <= 0L) continue
+            val box = LiveScreenText.scaleBox(offer.box, captureWidth, captureHeight, width, height)
+            val color = if (offer.priority <= 2) Color.rgb(255, 200, 87) else Color.rgb(74, 222, 128)
+            val label = "MUA" + offer.roleLabel.takeIf { it.isNotBlank() }?.let { " • " + it.uppercase() }.orEmpty()
+            labelPaint.textSize = 9f * scaledDensity
+            namePaint.textSize = 11f * scaledDensity
+            labelPaint.color = color
+            namePaint.color = Color.WHITE
+            val maxWidth = (width - 2f * margin).coerceAtLeast(1f)
+            val labelWidth = labelPaint.measureText(label)
+            val nameWidth = namePaint.measureText(offer.display)
+            val plateWidth = minOf(maxWidth, maxOf(96f * density, maxOf(labelWidth, nameWidth) + pad * 2f + 6f * density))
+            val plateHeight = pad * 2f + 9f * scaledDensity * 1.1f + 11f * scaledDensity * 1.1f + 2f * density
+            val centerX = (box.left + box.right) / 2f
+            val left = (centerX - plateWidth / 2f).coerceIn(margin, (width - margin - plateWidth).coerceAtLeast(margin))
+            var top = box.top - plateHeight - 3f * density
+            if (top < margin) top = box.bottom + 3f * density
+            top = top.coerceIn(margin, (height - margin - plateHeight).coerceAtLeast(margin))
+            val rect = RectF(left, top, left + plateWidth, top + plateHeight)
+            platePaint.alpha = 236
+            borderPaint.color = color
+            borderPaint.alpha = 255
+            canvas.drawRoundRect(rect, corner, corner, platePaint)
+            canvas.drawRoundRect(rect, corner, corner, borderPaint)
+            val innerWidth = (rect.width() - pad * 2f).coerceAtLeast(1f)
+            val fittedLabel = TextUtils.ellipsize(label, labelPaint, innerWidth, TextUtils.TruncateAt.END).toString()
+            val fittedName = TextUtils.ellipsize(offer.display, namePaint, innerWidth, TextUtils.TruncateAt.END).toString()
+            val cx = rect.centerX()
+            val labelY = rect.top + pad + labelPaint.textSize * 0.95f
+            val nameY = labelY + namePaint.textSize + 2f * density
+            canvas.drawText(fittedLabel, cx, labelY, labelPaint)
+            canvas.drawText(fittedName, cx, nameY, namePaint)
         }
     }
 

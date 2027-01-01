@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import coil.imageLoader
 import coil.request.Disposable
@@ -203,6 +204,13 @@ class JccBoardGridView(context: Context) : View(context) {
     }
 }
 
+private class BoundedScrollView(context: Context, private val maxHeight: Int) : ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val capped = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec, capped)
+    }
+}
+
 /**
  * Draggable, collapsible in-game panel for the Golden Spatula assistant. It shows the selected
  * comp, its 4x7 board, the carry/item plan, recommended augments and the live recommendation
@@ -215,6 +223,7 @@ class JccAssistantPanelView(
     private val onTogglePause: () -> Unit,
     private val onStop: () -> Unit,
     private val onDragBy: (dx: Float, dy: Float) -> Unit,
+    private val onToggleAuto: () -> Unit = {},
 ) : LinearLayout(context) {
 
     private val density = resources.displayMetrics.density
@@ -226,13 +235,18 @@ class JccAssistantPanelView(
 
     private val titleText: TextView
     private val pauseButton: TextView
+    private val autoButton: TextView
     private val collapseButton: TextView
     private val body: LinearLayout
+    private val bodyScroll: BoundedScrollView
     private val compTitle: TextView
     private val statsText: TextView
     private val boardView: JccBoardGridView
     private val positionText: TextView
     private val augmentText: TextView
+    private val shopText: TextView
+    private val itemText: TextView
+    private val autoText: TextView
     private val detectedText: TextView
     private val suggestedText: TextView
     private val metaText: TextView
@@ -279,6 +293,9 @@ class JccAssistantPanelView(
         }
         header.addView(titleText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
+        autoButton = smallButton("AUTO", Color.argb(190, 226, 232, 240)) { onToggleAuto() }
+        autoButton.contentDescription = "Bật hoặc tắt tự roll và tự mua tướng đội hình"
+        header.addView(autoButton)
         pauseButton = smallButton("⏸") { onTogglePause() }
         pauseButton.contentDescription = "Tạm dừng trợ lý"
         header.addView(pauseButton)
@@ -328,7 +345,7 @@ class JccAssistantPanelView(
             },
         )
 
-        positionText = infoText(10.5f, Color.rgb(226, 232, 240), 3)
+        positionText = infoText(10.5f, Color.rgb(226, 232, 240), 5)
         body.addView(
             positionText,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -345,10 +362,42 @@ class JccAssistantPanelView(
         }
         body.addView(augmentTitle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        augmentText = infoText(10.5f, Color.rgb(241, 245, 249), 4)
+        augmentText = infoText(10.5f, Color.rgb(241, 245, 249), 40)
         body.addView(augmentText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        detectedText = infoText(10.5f, Color.rgb(134, 239, 172), 3)
+        val shopTitle = TextView(context).apply {
+            text = "Cần mua / Shop"
+            setTextColor(Color.rgb(134, 239, 172))
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(5), 0, dp(1))
+        }
+        body.addView(shopTitle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        shopText = infoText(10.5f, Color.rgb(220, 252, 231), 6)
+        body.addView(shopText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val itemTitle = TextView(context).apply {
+            text = "Ghép đồ cho tướng"
+            setTextColor(Color.rgb(147, 197, 253))
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(5), 0, dp(1))
+        }
+        body.addView(itemTitle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        itemText = infoText(10f, Color.rgb(219, 234, 254), 12)
+        body.addView(itemText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        autoText = infoText(10f, Color.rgb(253, 230, 138), 3)
+        body.addView(
+            autoText,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            },
+        )
+
+        detectedText = infoText(10.5f, Color.rgb(134, 239, 172), 10)
         body.addView(
             detectedText,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -372,7 +421,14 @@ class JccAssistantPanelView(
             },
         )
 
-        addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        bodyScroll = BoundedScrollView(
+            context,
+            maxHeight = (resources.displayMetrics.heightPixels * 0.66f).toInt().coerceAtLeast(dp(180)),
+        ).apply {
+            isFillViewport = false
+            addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        addView(bodyScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     fun bind(
@@ -380,8 +436,14 @@ class JccAssistantPanelView(
         snapshot: JccMetaSnapshot?,
         analysis: JccInMatchAnalysis,
         paused: Boolean,
+        autoRoll: Boolean = false,
+        autoStatus: String = "",
     ) {
         setPaused(paused)
+        setAutoRollState(autoRoll)
+        autoText.text = autoStatus.ifBlank {
+            if (autoRoll) "Tự roll/mua: BẬT — chờ shop hoặc đang tìm tướng đội hình" else "Tự roll/mua: TẮT (bấm AUTO để bật)"
+        }
         metaText.text = buildString {
             append("Meta S").append(snapshot?.season ?: 19)
             snapshot?.patch?.takeIf { it.isNotBlank() }?.let { append(" • ").append(it) }
@@ -395,6 +457,8 @@ class JccAssistantPanelView(
             boardView.setComp(null)
             positionText.text = ""
             augmentText.text = ""
+            shopText.text = ""
+            itemText.text = ""
             detectedText.text = analysis.statusText
             suggestedText.visibility = GONE
             return
@@ -422,7 +486,12 @@ class JccAssistantPanelView(
         positionText.text = listOfNotNull(short.takeIf { it.isNotBlank() }, carryLine).joinToString("\n")
 
         val augmentLines = if (snapshot != null) {
-            JccAdvice.augmentAdvice(comp, snapshot, analysis.stageLabel).take(3).mapIndexed { index, advice ->
+            JccAdvice.augmentAdvice(
+                comp,
+                snapshot,
+                analysis.stageLabel,
+                limit = comp.augments.size.coerceAtLeast(5),
+            ).mapIndexed { index, advice ->
                 buildString {
                     append(index + 1).append(". ").append(advice.display)
                     if (advice.pickRate > 0.0) {
@@ -431,7 +500,7 @@ class JccAssistantPanelView(
                 }
             }
         } else {
-            comp.augments.take(3).mapIndexed { index, advice ->
+            comp.augments.mapIndexed { index, advice ->
                 "${index + 1}. ${advice.display}" + if (advice.pickRate > 0.0) {
                     " (" + String.format(java.util.Locale.US, "%.1f", advice.pickRate) + "%)"
                 } else {
@@ -441,13 +510,52 @@ class JccAssistantPanelView(
         }
         augmentText.text = augmentLines.joinToString("\n").ifBlank { "Chưa có gợi ý lõi cho đội hình này." }
 
+        val offerKeys = analysis.shopOffers.map { JccText.normalize(it.name) }.toSet()
+        val missing = analysis.missingCompUnits
+            .filter { JccText.normalize(it.name) !in offerKeys }
+            .sortedWith(compareBy({ if (it.isCarry) 0 else if (it.isSubCarry) 1 else if (it.isCore) 2 else 3 }, { -it.cost }))
+        shopText.text = buildList {
+            if (analysis.shopOffers.isNotEmpty()) {
+                add(
+                    "MUA NGAY: " + analysis.shopOffers.joinToString(" • ") { offer ->
+                        buildString {
+                            append(offer.display)
+                            offer.roleLabel.takeIf { it.isNotBlank() }?.let { append(" (").append(it).append(')') }
+                            if (offer.cost > 0) append(" ").append(offer.cost).append("v")
+                        }
+                    },
+                )
+            } else if (analysis.shopVisible) {
+                add("Shop không có tướng đội hình")
+            } else {
+                add("Shop: chưa thấy cửa hàng")
+            }
+            if (missing.isNotEmpty()) {
+                val text = missing.take(7).joinToString(", ") { it.display }
+                val more = if (missing.size > 7) " +${missing.size - 7}" else ""
+                add("Cần tìm: $text$more")
+            }
+        }.joinToString("\n")
+
+        val boardNames = analysis.detectedCompUnits.map { it.name }.toSet()
+        itemText.text = JccBoard.itemRecipeLines(comp, boardNames)
+            .joinToString("\n")
+            .ifBlank { "Chưa có công thức ghép đồ cho đội hình này." }
+
         if (analysis.augmentChoices.size >= 2) {
-            val best = analysis.augmentChoices.first()
             detectedText.setTextColor(Color.rgb(255, 200, 87))
-            detectedText.text = "Lõi nên chọn: ${best.display}\n${best.reason}"
+            val lines = analysis.augmentChoices.joinToString("\n") { choice ->
+                val level = when (choice.level) {
+                    JccPickLevel.FIRST -> "ƯU TIÊN"
+                    JccPickLevel.GOOD -> "ỔN"
+                    JccPickLevel.SITUATIONAL -> "CÂN NHẮC"
+                }
+                "${choice.rank + 1}. ${choice.display} — $level"
+            }
+            detectedText.text = "Lõi hiện tại:\n$lines\n${analysis.augmentChoices.first().reason}"
         } else if (analysis.detectedCompUnits.isNotEmpty()) {
             detectedText.setTextColor(Color.rgb(134, 239, 172))
-            detectedText.text = "Đã thấy: " + analysis.detectedCompUnits.joinToString(", ") { it.display }
+            detectedText.text = "Đã thấy trên bàn: " + analysis.detectedCompUnits.joinToString(", ") { it.display }
         } else {
             detectedText.setTextColor(Color.rgb(148, 163, 184))
             detectedText.text = analysis.statusText
@@ -469,13 +577,18 @@ class JccAssistantPanelView(
         pauseButton.contentDescription = if (paused) "Tiếp tục trợ lý" else "Tạm dừng trợ lý"
     }
 
+    fun setAutoRollState(enabled: Boolean) {
+        autoButton.setTextColor(if (enabled) Color.rgb(134, 239, 172) else Color.argb(190, 226, 232, 240))
+        autoButton.contentDescription = if (enabled) "Tắt tự roll và tự mua" else "Bật tự roll và tự mua"
+    }
+
     private fun toggleCollapsed() {
-        if (body.visibility == VISIBLE) {
-            body.visibility = GONE
+        if (bodyScroll.visibility == VISIBLE) {
+            bodyScroll.visibility = GONE
             collapseButton.text = "▸"
             collapseButton.contentDescription = "Mở rộng bảng trợ lý"
         } else {
-            body.visibility = VISIBLE
+            bodyScroll.visibility = VISIBLE
             collapseButton.text = "▾"
             collapseButton.contentDescription = "Thu gọn bảng trợ lý"
         }

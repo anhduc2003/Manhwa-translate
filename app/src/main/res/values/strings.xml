@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Manhwa Translate</string>
+    <string name="jcc_accessibility_label">Trợ lý 金铲铲 — tự roll &amp; mua</string>
+    <string name="jcc_accessibility_description">Cho phép trợ lý 金铲铲之战 tự bấm làm mới cửa hàng và tự mua tướng thuộc đội hình đang chọn khi bạn bật nút AUTO. Dịch vụ chỉ thực hiện thao tác chạm do bạn chủ động bật.</string>
 </resources>

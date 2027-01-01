@@ -8,8 +8,10 @@ import kotlinx.serialization.Serializable
 data class JccName(
     val zh: String,
     val vi: String = "",
+    val components: List<String> = emptyList(),
 ) {
     val display: String get() = vi.ifBlank { zh }
+    val recipe: String get() = components.joinToString(" + ")
 }
 
 @Serializable
@@ -133,6 +135,31 @@ data class JccMetaState(
     val lastAttemptAt: Long = 0L,
 )
 
+data class JccShopOffer(
+    val name: String,
+    val nameVi: String = "",
+    val box: RectI,
+    val slot: Int = -1,
+    val isCarry: Boolean = false,
+    val isSubCarry: Boolean = false,
+    val isCore: Boolean = false,
+    val cost: Int = 0,
+) {
+    val display: String get() = nameVi.ifBlank { name }
+    val priority: Int get() = when {
+        isCarry -> 0
+        isSubCarry -> 1
+        isCore -> 2
+        else -> 3
+    }
+    val roleLabel: String get() = when {
+        isCarry -> "chủ lực"
+        isSubCarry -> "chủ lực phụ"
+        isCore -> "core"
+        else -> ""
+    }
+}
+
 data class JccOcrMatch(
     val name: String,
     val nameVi: String,
@@ -170,6 +197,11 @@ data class JccInMatchAnalysis(
     val augmentChoices: List<JccAugmentChoice> = emptyList(),
     val suggestedComps: List<JccComp> = emptyList(),
     val stageLabel: String? = null,
+    val shopOffers: List<JccShopOffer> = emptyList(),
+    val shopVisible: Boolean = false,
+    val shopGold: Int? = null,
+    val refreshBox: RectI? = null,
+    val isAugmentScreen: Boolean = false,
     val statusText: String = "",
 ) {
     companion object {
@@ -206,7 +238,16 @@ object JccText {
 /** Name lookup built from CommunityDragon's zh_cn/vi_vn TFT catalogs bundled in assets. */
 class JccNameDictionary(
     private val maps: Map<JccNameKind, Map<String, String>>,
+    private val recipes: Map<String, List<String>> = emptyMap(),
 ) {
+    private val recipeIndex: Map<String, List<String>> = buildMap {
+        for ((zh, components) in recipes) {
+            if (components.isEmpty()) continue
+            putIfAbsent(zh, components)
+            putIfAbsent(JccText.normalize(zh), components)
+            putIfAbsent(JccText.dictionaryKey(zh), components)
+        }
+    }
     private val normalized: Map<JccNameKind, Map<String, String>> = maps.mapValues { (_, map) ->
         HashMap<String, String>(map.size * 2).apply {
             for ((zh, vi) in map) {
@@ -226,6 +267,9 @@ class JccNameDictionary(
     }
 
     fun named(kind: JccNameKind, zh: String): JccName = JccName(zh, vi(kind, zh))
+
+    fun recipe(zh: String): List<String> =
+        recipes[zh] ?: recipeIndex[JccText.normalize(zh)] ?: recipeIndex[JccText.dictionaryKey(zh)] ?: emptyList()
 
     /** Replaces known champion/trait names inside a Chinese comp title with Vietnamese. */
     fun heuristicCompName(name: String): String {

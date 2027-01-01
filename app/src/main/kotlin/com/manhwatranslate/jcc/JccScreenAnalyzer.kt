@@ -3,11 +3,12 @@ package com.manhwatranslate.jcc
 import com.manhwatranslate.core.geometry.RectI
 import com.manhwatranslate.live.LiveOcrBlock
 import com.manhwatranslate.live.LiveScreenText
+import kotlin.math.abs
 
 /**
  * Pure screen analysis: finds TFT champions, traits and augments in ML Kit OCR blocks, ranks the
- * three augment choices against the selected comp and suggests comps that fit what is on screen.
- * Kept free of Android APIs so it can be unit-tested on the JVM.
+ * augment choices against the selected comp, detects shop champions that belong to the comp and
+ * suggests comps that fit what is on screen. Kept free of Android APIs so it can be unit-tested.
  */
 class JccScreenAnalyzer(
     private val snapshot: JccMetaSnapshot,
@@ -15,7 +16,11 @@ class JccScreenAnalyzer(
 ) {
     private data class Entry(val name: String, val nameVi: String, val key: String)
 
-    private class NameIndex(entries: List<Entry>, private val maxExtra: Int) {
+    private class NameIndex(
+        entries: List<Entry>,
+        private val maxExtra: Int,
+        private val fuzzy: Boolean = false,
+    ) {
         private val sorted = entries
             .filter { it.key.isNotBlank() }
             .sortedByDescending { it.key.length }
@@ -33,7 +38,43 @@ class JccScreenAnalyzer(
                     return entry
                 }
             }
-            return null
+            if (!fuzzy || normalized.length < 3) return null
+            var best: Entry? = null
+            var bestDistance = Int.MAX_VALUE
+            for (entry in sorted) {
+                val key = entry.key
+                if (key.length < 3 || abs(normalized.length - key.length) > 2) continue
+                val distance = editDistance(normalized, key)
+                val allowed = if (key.length <= 5) 1 else 2
+                if (distance <= allowed && distance < bestDistance) {
+                    best = entry
+                    bestDistance = distance
+                }
+            }
+            return best
+        }
+
+        private fun editDistance(a: String, b: String): Int {
+            if (a == b) return 0
+            if (a.isEmpty()) return b.length
+            if (b.isEmpty()) return a.length
+            var previous = IntArray(b.length + 1) { it }
+            var current = IntArray(b.length + 1)
+            for (i in 1..a.length) {
+                current[0] = i
+                for (j in 1..b.length) {
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    current[j] = minOf(
+                        previous[j] + 1,
+                        current[j - 1] + 1,
+                        previous[j - 1] + cost,
+                    )
+                }
+                val swap = previous
+                previous = current
+                current = swap
+            }
+            return previous[b.length]
         }
     }
 
@@ -66,7 +107,7 @@ class JccScreenAnalyzer(
                 augments.putIfAbsent(key, Entry(augment.name, vi, key))
             }
         }
-        augmentIndex = NameIndex(augments.values.toList(), maxExtra = 24)
+        augmentIndex = NameIndex(augments.values.toList(), maxExtra = 24, fuzzy = true)
 
         val traits = LinkedHashMap<String, Entry>()
         for (comp in snapshot.comps) {
@@ -83,14 +124,24 @@ class JccScreenAnalyzer(
         blocks: List<LiveOcrBlock>,
         selectedCompId: String?,
         stageHint: String? = null,
+        frameWidth: Int = 0,
+        frameHeight: Int = 0,
     ): JccInMatchAnalysis {
+        val selectedComp = snapshot.comp(selectedCompId)
         val units = LinkedHashMap<String, JccOcrMatch>()
         val augments = LinkedHashMap<String, JccOcrMatch>()
         val traits = LinkedHashMap<String, JccOcrMatch>()
+        val shopMap = LinkedHashMap<String, JccShopOffer>()
+        var refreshBox: RectI? = null
+        var shopUnitSeen = false
+        val hasFrame = frameWidth > 0 && frameHeight > 0
 
         for (block in blocks) {
             val text = LiveScreenText.clean(block.text)
             if (text.isEmpty()) continue
+            if (hasFrame && refreshBox == null && isRefreshText(text) && isBottomRight(block.box, frameWidth, frameHeight)) {
+                refreshBox = block.box
+            }
             val augment = augmentIndex.find(text)
             if (augment != null) {
                 keepBest(augments, augment, block)
@@ -98,7 +149,30 @@ class JccScreenAnalyzer(
             }
             val unit = unitIndex.find(text)
             if (unit != null) {
-                keepBest(units, unit, block)
+                if (hasFrame && isShopBox(block.box, frameWidth, frameHeight)) {
+                    shopUnitSeen = true
+                    val compUnit = selectedComp?.units?.firstOrNull {
+                        JccText.normalize(it.name) == JccText.normalize(unit.name)
+                    }
+                    if (compUnit != null) {
+                        val slot = shopSlot(block.box, frameWidth)
+                        val key = JccText.normalize(unit.name) + "#" + slot
+                        val offer = JccShopOffer(
+                            name = compUnit.name,
+                            nameVi = compUnit.nameVi.ifBlank { unit.nameVi },
+                            box = block.box,
+                            slot = slot,
+                            isCarry = compUnit.isCarry,
+                            isSubCarry = compUnit.isSubCarry,
+                            isCore = compUnit.isCore,
+                            cost = compUnit.cost,
+                        )
+                        val previous = shopMap[key]
+                        if (previous == null || block.box.area > previous.box.area) shopMap[key] = offer
+                    }
+                } else {
+                    keepBest(units, unit, block)
+                }
             }
             val trait = traitIndex.find(text)
             if (trait != null) {
@@ -106,7 +180,12 @@ class JccScreenAnalyzer(
             }
         }
 
-        val selectedComp = snapshot.comp(selectedCompId)
+        val shopOffers = shopMap.values.sortedWith(
+            compareBy<JccShopOffer>({ it.priority }, { it.slot }, { it.box.left }),
+        )
+        val gold = if (hasFrame) detectGold(blocks, frameWidth, frameHeight) else null
+        val shopVisible = refreshBox != null || gold != null || shopOffers.isNotEmpty() || shopUnitSeen
+
         val detectedUnits = units.values.sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val detectedAugments = augments.values.sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val detectedTraits = traits.values.sortedWith(compareBy({ it.box.top }, { it.box.left }))
@@ -144,6 +223,7 @@ class JccScreenAnalyzer(
                     reason = score.reason,
                 )
             }
+        val isAugmentScreen = choices.size >= 2 || detectedAugments.size >= 2
 
         val suggestedComps = suggestComps(
             detectedUnits = detectedUnits,
@@ -156,6 +236,12 @@ class JccScreenAnalyzer(
                 "Thấy ${choices.size} lõi — ưu tiên ${choices.first().display}"
             choices.size >= 2 ->
                 "Thấy ${choices.size} lõi — ưu tiên ${choices.first().display}"
+            shopOffers.isNotEmpty() ->
+                "Shop có ${shopOffers.size} tướng đội hình — ưu tiên ${shopOffers.first().display}"
+            shopVisible && selectedComp != null ->
+                "Shop không có tướng đội hình" + missingCompUnits.take(3).takeIf { it.isNotEmpty() }?.let {
+                    " — cần tìm " + it.joinToString(", ") { unit -> unit.display }
+                }.orEmpty()
             selectedComp != null && detectedCompUnits.isNotEmpty() ->
                 "Thấy ${detectedCompUnits.size}/${selectedComp.units.size} tướng của ${selectedComp.displayName}"
             detectedUnits.isNotEmpty() ->
@@ -183,6 +269,11 @@ class JccScreenAnalyzer(
             augmentChoices = choices,
             suggestedComps = suggestedComps,
             stageLabel = stageLabel,
+            shopOffers = shopOffers,
+            shopVisible = shopVisible,
+            shopGold = gold,
+            refreshBox = refreshBox,
+            isAugmentScreen = isAugmentScreen,
             statusText = status,
         )
     }
@@ -199,6 +290,43 @@ class JccScreenAnalyzer(
         if (existing == null || block.box.area > existing.box.area) {
             target[key] = match
         }
+    }
+
+    private fun isRefreshText(text: String): Boolean =
+        text.contains("刷新") || text.contains("换一批") || text.contains("刷新商店")
+
+    private fun isBottomRight(box: RectI, width: Int, height: Int): Boolean =
+        box.centerX >= width * 0.52f && box.centerY >= height * 0.50f
+
+    private fun isShopBox(box: RectI, width: Int, height: Int): Boolean {
+        val cx = box.centerX.toFloat() / width
+        val cy = box.centerY.toFloat() / height
+        if (cx !in 0.08f..0.96f || cy !in 0.12f..0.62f) return false
+        if (box.width > width * 0.35f || box.height > height * 0.14f) return false
+        return true
+    }
+
+    private fun shopSlot(box: RectI, width: Int): Int {
+        val fraction = (box.centerX.toFloat() / width).coerceIn(0f, 1f)
+        val start = 0.15f
+        val end = 0.92f
+        val slot = ((fraction - start) / (end - start) * 5f).toInt()
+        return slot.coerceIn(0, 4)
+    }
+
+    private fun detectGold(blocks: List<LiveOcrBlock>, width: Int, height: Int): Int? {
+        val numbers = Regex("^\\d{1,4}$")
+        return blocks
+            .filter { block ->
+                val cx = block.box.centerX.toFloat() / width
+                val cy = block.box.centerY.toFloat() / height
+                cx >= 0.72f && cy >= 0.68f && numbers.matches(block.text.trim())
+            }
+            .sortedWith(compareByDescending<LiveOcrBlock> { it.box.area }.thenByDescending { it.box.centerY })
+            .firstOrNull()
+            ?.text
+            ?.trim()
+            ?.toIntOrNull()
     }
 
     private fun suggestComps(

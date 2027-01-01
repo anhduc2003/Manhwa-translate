@@ -124,6 +124,31 @@ object JccBoard {
             }
         }
     }
+
+    /** Item + component recipe plan, prioritising comp units currently seen on the board. */
+    fun itemRecipeLines(comp: JccComp, boardUnitNames: Set<String> = emptySet()): List<String> {
+        val boardKeys = boardUnitNames.map { JccText.normalize(it) }.toSet()
+        val units = comp.units
+            .filter { it.items.isNotEmpty() }
+            .sortedWith(
+                compareBy<JccCompUnit>(
+                    {
+                        val keys = listOf(JccText.normalize(it.name), JccText.normalize(it.nameVi))
+                        if (keys.any { key -> key in boardKeys }) 0 else 1
+                    },
+                    { if (it.isCarry) 0 else if (it.isSubCarry) 1 else if (it.isCore) 2 else 3 },
+                    { -it.cost },
+                ),
+            )
+            .take(5)
+        return units.map { unit ->
+            val items = unit.items.joinToString("; ") { item ->
+                val recipe = item.recipe
+                if (recipe.isNotBlank()) "${item.display} ($recipe)" else item.display
+            }
+            "${unit.display}: $items"
+        }
+    }
 }
 
 data class JccAugmentAdvice(
@@ -148,11 +173,16 @@ data class JccAugmentScore(
 
 /** Ranks augments for a comp and for the three choices shown in the augment selection screen. */
 object JccAdvice {
-    fun augmentAdvice(comp: JccComp?, snapshot: JccMetaSnapshot, stage: String? = null): List<JccAugmentAdvice> {
-        if (comp == null) return topGlobalAugments(snapshot, stage, 5)
+    fun augmentAdvice(
+        comp: JccComp?,
+        snapshot: JccMetaSnapshot,
+        stage: String? = null,
+        limit: Int = 5,
+    ): List<JccAugmentAdvice> {
+        if (comp == null) return topGlobalAugments(snapshot, stage, limit)
         val result = ArrayList<JccAugmentAdvice>()
         for (rec in comp.augments.sortedWith(compareByDescending<JccCompAugment> { it.pickRate }.thenByDescending { it.pickCount })) {
-            if (result.size >= 5) break
+            if (result.size >= limit) break
             val global = findGlobal(snapshot, rec.name)
             val stats = statsFor(global, stage)
             val reason = when {
@@ -170,7 +200,7 @@ object JccAdvice {
             )
         }
         if (result.isNotEmpty()) return result
-        return topGlobalAugments(snapshot, stage, 5)
+        return topGlobalAugments(snapshot, stage, limit)
     }
 
     fun topGlobalAugments(snapshot: JccMetaSnapshot, stage: String? = null, limit: Int = 5): List<JccAugmentAdvice> =

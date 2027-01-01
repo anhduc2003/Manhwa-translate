@@ -118,6 +118,39 @@ class JccOverlayViewsTest {
     }
 
     @Test
+    fun `assistant overlay paints MUA badge above a comp champion in shop`() {
+        val shopAnalysis = analysis.copy(
+            augmentChoices = emptyList(),
+            detectedCompUnits = emptyList(),
+            shopOffers = listOf(
+                JccShopOffer("萨勒芬妮", "Seraphine", RectI(300, 300, 450, 340), slot = 1, isCarry = true, cost = 5),
+            ),
+            shopVisible = true,
+            shopGold = 15,
+        )
+        val view = JccAssistantOverlayView(RuntimeEnvironment.getApplication())
+        view.setAnalysis(shopAnalysis, 800, 1600)
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, 800, 1600)
+        val bitmap = Bitmap.createBitmap(800, 1600, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        var painted = false
+        for (y in 180 until 300) {
+            for (x in 280 until 480) {
+                if (Color.alpha(bitmap.getPixel(x, y)) > 0) {
+                    painted = true
+                    break
+                }
+            }
+            if (painted) break
+        }
+        assertTrue("MUA badge should paint above the shop champion", painted)
+    }
+
+    @Test
     fun `assistant panel binds comp and renders grid and advice`() {
         val view = JccAssistantPanelView(
             context = RuntimeEnvironment.getApplication(),
@@ -127,7 +160,20 @@ class JccOverlayViewsTest {
             onStop = {},
             onDragBy = { _, _ -> },
         )
-        view.bind(comp, JccMetaSnapshot(comps = listOf(comp), augments = emptyList()), analysis, paused = false)
+        view.bind(
+            comp,
+            JccMetaSnapshot(comps = listOf(comp), augments = emptyList()),
+            analysis.copy(
+                shopOffers = listOf(
+                    JccShopOffer("萨勒芬妮", "Seraphine", RectI(300, 300, 450, 340), slot = 1, isCarry = true, cost = 5),
+                ),
+                shopVisible = true,
+                shopGold = 15,
+            ),
+            paused = false,
+            autoRoll = true,
+            autoStatus = "Đang tự roll lần 2",
+        )
         view.measure(
             View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),

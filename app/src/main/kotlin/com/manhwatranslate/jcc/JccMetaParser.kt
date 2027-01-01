@@ -577,7 +577,17 @@ object JccMetaParser {
             }
             maps[kind] = map
         }
-        return JccNameDictionary(maps)
+        val recipes = LinkedHashMap<String, List<String>>()
+        val recipeObj = root["recipes"] as? JsonObject
+        if (recipeObj != null) {
+            for ((key, value) in recipeObj) {
+                val parts = (value as? JsonArray).orEmpty().mapNotNull { part ->
+                    (part as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+                }
+                if (parts.isNotEmpty()) recipes[key] = parts
+            }
+        }
+        return JccNameDictionary(maps, recipes)
     }
 
     private fun parseHeroes(element: JsonElement?): List<DataJHeroRow> =

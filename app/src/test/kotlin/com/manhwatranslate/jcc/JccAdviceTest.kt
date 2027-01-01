@@ -24,7 +24,7 @@ class JccAdviceTest {
                 isCarry = true,
                 row = 3,
                 col = 6,
-                items = listOf(JccName("无尽之刃", "Vô Cực Kiếm")),
+                items = listOf(JccName("无尽之刃", "Vô Cực Kiếm", listOf("Kiếm B.F.", "Găng Đấu Tập"))),
             ),
             JccCompUnit(
                 id = "2",
@@ -33,7 +33,7 @@ class JccAdviceTest {
                 cost = 5,
                 row = 0,
                 col = 3,
-                items = listOf(JccName("石像鬼石板甲", "Giáp Gargoyle")),
+                items = listOf(JccName("石像鬼石板甲", "Giáp Gargoyle", listOf("Giáp Lưới", "Áo Choàng Bạc"))),
             ),
             JccCompUnit(
                 id = "3",
@@ -109,6 +109,29 @@ class JccAdviceTest {
         assertTrue(lines.any { it.startsWith("Chủ lực phụ Mel:") })
         assertTrue(lines.any { it.startsWith("Lên đồ:") && it.contains("Kayle ← Vô Cực Kiếm") })
         assertTrue(JccBoard.shortPositioning(sampleComp()).contains("Kayle (4,7)"))
+    }
+
+    @Test
+    fun `item recipe lines show components and prioritise board units`() {
+        val comp = sampleComp()
+        val lines = JccBoard.itemRecipeLines(comp, boardUnitNames = setOf("Yorick"))
+        assertTrue(lines.isNotEmpty())
+        assertTrue(lines.first().startsWith("Yorick:"))
+        assertTrue(lines.first().contains("Giáp Gargoyle (Giáp Lưới + Áo Choàng Bạc)"))
+        assertTrue(lines.any { it.startsWith("Kayle:") && it.contains("Vô Cực Kiếm (Kiếm B.F. + Găng Đấu Tập)") })
+    }
+
+    @Test
+    fun `augment advice can return every recommended augment`() {
+        val comp = sampleComp().copy(
+            augments = sampleComp().augments + listOf(
+                JccCompAugment("四喜临门", "May Mắn Nhân Bốn", pickRate = 2.0, pickCount = 10),
+                JccCompAugment("弱者标记", "Dấu Ấn Kẻ Yếu", pickRate = 1.0, pickCount = 5),
+            ),
+        )
+        val advice = JccAdvice.augmentAdvice(comp, sampleSnapshot(), limit = comp.augments.size)
+        assertEquals(4, advice.size)
+        assertEquals(listOf("升级咯！", "投资+", "四喜临门", "弱者标记"), advice.map { it.name })
     }
 
     @Test

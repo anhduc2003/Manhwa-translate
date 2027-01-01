@@ -61,6 +61,9 @@ data class JccAssistantState(
     val status: String = "Chưa bật",
     val detectedUnits: Int = 0,
     val augmentChoices: Int = 0,
+    val shopMatches: Int = 0,
+    val autoRoll: Boolean = false,
+    val autoStatus: String = "",
 ) {
     companion object {
         val Idle = JccAssistantState()
@@ -96,6 +99,10 @@ class JccAssistantService : Service() {
     @Volatile private var lastBlocks: List<LiveOcrBlock> = emptyList()
     @Volatile private var analyzer: JccScreenAnalyzer? = null
     @Volatile private var analyzerSnapshot: JccMetaSnapshot? = null
+    @Volatile private var autoRoll = false
+    @Volatile private var autoStatus = ""
+    private var autoRollCount = 0
+    private var lastAutoActionAt = 0L
 
     private val processing = AtomicBoolean(false)
     private val generation = AtomicInteger(0)
@@ -128,6 +135,7 @@ class JccAssistantService : Service() {
             ACTION_STOP -> stopAssistant("Đã dừng")
             ACTION_PAUSE -> if (isRunning) setPaused(true) else stopSelf()
             ACTION_RESUME -> if (isRunning) setPaused(false) else stopSelf()
+            ACTION_TOGGLE_AUTO -> if (isRunning) toggleAutoRoll() else stopSelf()
             else -> if (!isRunning) stopSelf()
         }
         return START_NOT_STICKY
@@ -216,6 +224,10 @@ class JccAssistantService : Service() {
         processing.set(false)
         generation.incrementAndGet()
         currentStatus = "Đang quan sát màn hình game…"
+        autoRoll = false
+        autoStatus = ""
+        autoRollCount = 0
+        lastAutoActionAt = 0L
         publish()
         updateNotification("Đang quan sát màn hình game…")
         startObservers()
@@ -252,6 +264,8 @@ class JccAssistantService : Service() {
         if (!isRunning || released) return
         isPaused = paused
         if (paused) {
+            if (autoRoll) autoStatus = "Đã tạm dừng tự động"
+            autoRoll = false
             currentAnalysis = JccInMatchAnalysis.Empty
             mainHandler.post {
                 if (!isRunning || released) return@post
@@ -273,12 +287,16 @@ class JccAssistantService : Service() {
         released = true
         isRunning = false
         isPaused = false
+        autoRoll = false
+        autoStatus = ""
         generation.incrementAndGet()
         stopObservers()
         releaseProjection()
         removeOverlays()
         currentStatus = status
         currentAnalysis = JccInMatchAnalysis.Empty
+        autoRoll = false
+        autoStatus = ""
         publish()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -427,7 +445,12 @@ class JccAssistantService : Service() {
         val result = if (blocks.isEmpty()) {
             JccInMatchAnalysis.Empty
         } else {
-            analyzerFor(snapshot).analyze(blocks, repository.selectedCompId.value)
+            analyzerFor(snapshot).analyze(
+                blocks = blocks,
+                selectedCompId = repository.selectedCompId.value,
+                frameWidth = width,
+                frameHeight = height,
+            )
         }
         currentAnalysis = result
         mainHandler.post {
@@ -437,6 +460,7 @@ class JccAssistantService : Service() {
             panelView?.visibility = View.VISIBLE
             updatePanelNow(result)
             setStatus(result.statusText, result.detectedCompUnits.size)
+            maybeRunAutomation(result, width, height)
         }
     }
 
@@ -459,7 +483,12 @@ class JccAssistantService : Service() {
         val compId = repository.selectedCompId.value
         val blocks = lastBlocks
         val result = if (snapshot != null && blocks.isNotEmpty() && !isPaused) {
-            analyzerFor(snapshot).analyze(blocks, compId)
+            analyzerFor(snapshot).analyze(
+                blocks = blocks,
+                selectedCompId = compId,
+                frameWidth = captureWidth,
+                frameHeight = captureHeight,
+            )
         } else {
             JccInMatchAnalysis.Empty
         }
@@ -477,8 +506,126 @@ class JccAssistantService : Service() {
     private fun updatePanelNow(analysis: JccInMatchAnalysis) {
         val meta = repository.state.value
         val comp = meta.snapshot?.comp(repository.selectedCompId.value)
-        panelView?.bind(comp, meta.snapshot, analysis, isPaused)
+        panelView?.bind(comp, meta.snapshot, analysis, isPaused, autoRoll, autoStatus)
         panelView?.visibility = if ((application as ManhwaTranslateApp).isAppVisible) View.GONE else View.VISIBLE
+    }
+
+    private fun toggleAutoRoll() {
+        if (!isRunning || released) return
+        if (autoRoll) {
+            autoRoll = false
+            autoStatus = "Đã tắt tự roll/mua"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        if (isPaused) {
+            autoStatus = "Đang tạm dừng trợ lý"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        if (!JccAutomationService.isEnabled(this)) {
+            autoRoll = false
+            autoStatus = "Cần bật quyền Trợ năng cho 金铲铲 để tự roll/mua"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        autoRoll = true
+        autoRollCount = 0
+        lastAutoActionAt = 0L
+        autoStatus = if (JccAutomationService.isConnected()) {
+            "Tự động: chờ màn hình shop…"
+        } else {
+            "Tự động: đang chờ dịch vụ Trợ năng kết nối…"
+        }
+        publish()
+        updatePanelNow(currentAnalysis)
+    }
+
+    private fun maybeRunAutomation(result: JccInMatchAnalysis, width: Int, height: Int) {
+        if (!autoRoll || !isRunning || isPaused || released) return
+        if ((application as ManhwaTranslateApp).isAppVisible) return
+        if (!JccAutomationService.isEnabled(this)) {
+            autoRoll = false
+            autoStatus = "Cần bật quyền Trợ năng cho 金铲铲 để tự roll/mua"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        if (!JccAutomationService.isConnected()) {
+            if (autoStatus != "Tự động: đang chờ dịch vụ Trợ năng kết nối…") {
+                autoStatus = "Tự động: đang chờ dịch vụ Trợ năng kết nối…"
+                publish()
+                updatePanelNow(currentAnalysis)
+            }
+            return
+        }
+        if (result.isAugmentScreen) return
+        val now = SystemClock.elapsedRealtime()
+
+        if (result.shopOffers.isNotEmpty()) {
+            if (now - lastAutoActionAt < 650L) return
+            val offer = result.shopOffers.first()
+            val gold = result.shopGold
+            if (gold != null && gold < offer.cost) {
+                autoRoll = false
+                autoStatus = "Không đủ vàng mua ${offer.display} ($gold/${offer.cost}) — dừng tự roll"
+                publish()
+                updatePanelNow(currentAnalysis)
+                return
+            }
+            val ok = tapCapture(offer.box.centerX.toFloat(), offer.box.centerY.toFloat())
+            lastAutoActionAt = now
+            autoRoll = false
+            autoStatus = if (ok) {
+                "Đã tự mua ${offer.display} — dừng tự roll"
+            } else {
+                "Không chạm được màn hình — kiểm tra quyền Trợ năng"
+            }
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+
+        if (!result.shopVisible) return
+        val gold = result.shopGold
+        if (gold == null) {
+            autoRoll = false
+            autoStatus = "Không đọc được vàng — dừng tự roll"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        if (gold < REFRESH_COST) {
+            autoRoll = false
+            autoStatus = "Hết vàng ($gold) — dừng tự roll"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        if (now - lastAutoActionAt < 900L) return
+        if (autoRollCount >= MAX_AUTO_ROLLS) {
+            autoRoll = false
+            autoStatus = "Đã roll $autoRollCount lần — dừng tự động"
+            publish()
+            updatePanelNow(currentAnalysis)
+            return
+        }
+        val x = result.refreshBox?.centerX?.toFloat() ?: (width * 0.90f)
+        val y = result.refreshBox?.centerY?.toFloat() ?: (height * 0.78f)
+        val ok = tapCapture(x, y)
+        lastAutoActionAt = now
+        if (ok) {
+            autoRollCount += 1
+            autoStatus = "Đang tự roll lần $autoRollCount (vàng $gold)…"
+        } else {
+            autoRoll = false
+            autoStatus = "Không chạm được nút làm mới — kiểm tra quyền Trợ năng"
+        }
+        publish()
+        updatePanelNow(currentAnalysis)
     }
 
     private fun imageToBitmap(image: Image): Bitmap {
@@ -553,6 +700,7 @@ class JccAssistantService : Service() {
                 onTogglePause = { setPaused(!isPaused) },
                 onStop = { stopAssistant("Đã dừng") },
                 onDragBy = { dx, dy -> movePanel(dx, dy) },
+                onToggleAuto = { toggleAutoRoll() },
             )
             val panelWidth = minOf(dp(300), (screenSize().first - dp(16)).coerceAtLeast(dp(240)))
             val params = WindowManager.LayoutParams(
@@ -685,6 +833,13 @@ class JccAssistantService : Service() {
         publish()
     }
 
+    private fun tapCapture(x: Float, y: Float): Boolean {
+        val (screenWidth, screenHeight) = screenSize()
+        val scaleX = if (captureWidth > 0) screenWidth.toFloat() / captureWidth.toFloat() else 1f
+        val scaleY = if (captureHeight > 0) screenHeight.toFloat() / captureHeight.toFloat() else 1f
+        return JccAutomationService.tap(x * scaleX, y * scaleY)
+    }
+
     private fun publish() {
         _assistantState.value = JccAssistantState(
             running = isRunning,
@@ -692,6 +847,9 @@ class JccAssistantService : Service() {
             status = currentStatus,
             detectedUnits = currentAnalysis.detectedCompUnits.size,
             augmentChoices = currentAnalysis.augmentChoices.size,
+            shopMatches = currentAnalysis.shopOffers.size,
+            autoRoll = autoRoll,
+            autoStatus = autoStatus,
         )
     }
 
@@ -701,6 +859,8 @@ class JccAssistantService : Service() {
         released = true
         isRunning = false
         isPaused = false
+        autoRoll = false
+        autoStatus = ""
         generation.incrementAndGet()
         stopObservers()
         serviceScope.cancel()
@@ -718,6 +878,7 @@ class JccAssistantService : Service() {
         const val ACTION_STOP = "com.manhwatranslate.jcc.action.STOP"
         const val ACTION_PAUSE = "com.manhwatranslate.jcc.action.PAUSE"
         const val ACTION_RESUME = "com.manhwatranslate.jcc.action.RESUME"
+        const val ACTION_TOGGLE_AUTO = "com.manhwatranslate.jcc.action.TOGGLE_AUTO"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
 
@@ -727,6 +888,8 @@ class JccAssistantService : Service() {
         private const val REQUEST_OPEN = 2
         private const val FRAME_INTERVAL_MS = 420L
         private const val MAX_CAPTURE_SIDE = 1600
+        private const val REFRESH_COST = 2
+        private const val MAX_AUTO_ROLLS = 50
 
         private val _assistantState = MutableStateFlow(JccAssistantState.Idle)
         val assistantState: StateFlow<JccAssistantState> = _assistantState.asStateFlow()
@@ -752,6 +915,11 @@ class JccAssistantService : Service() {
 
         fun resume(context: Context) {
             val intent = Intent(context, JccAssistantService::class.java).setAction(ACTION_RESUME)
+            runCatching { context.startService(intent) }
+        }
+
+        fun toggleAuto(context: Context) {
+            val intent = Intent(context, JccAssistantService::class.java).setAction(ACTION_TOGGLE_AUTO)
             runCatching { context.startService(intent) }
         }
     }

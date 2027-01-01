@@ -138,6 +138,52 @@ class JccScreenAnalyzerTest {
     }
 
     @Test
+    fun `detects comp champions in shop separately from board and reads refresh and gold`() {
+        val analyzer = JccScreenAnalyzer(snapshot)
+        val blocks = listOf(
+            LiveOcrBlock("2-1", RectI(10, 10, 60, 30)),
+            LiveOcrBlock("萨勒芬妮", RectI(400, 300, 520, 340)),
+            LiveOcrBlock("内瑟斯", RectI(800, 320, 920, 360)),
+            LiveOcrBlock("蕾欧娜", RectI(400, 520, 520, 560)),
+            LiveOcrBlock("刷新", RectI(1380, 560, 1460, 600)),
+            LiveOcrBlock("15", RectI(1400, 620, 1450, 660)),
+        )
+        val result = analyzer.analyze(
+            blocks = blocks,
+            selectedCompId = "a",
+            frameWidth = 1600,
+            frameHeight = 720,
+        )
+        assertEquals(listOf("萨勒芬妮", "内瑟斯"), result.shopOffers.map { it.name })
+        assertEquals(listOf("蕾欧娜"), result.detectedUnits.map { it.name })
+        assertEquals(listOf("蕾欧娜"), result.detectedCompUnits.map { it.name })
+        assertTrue(result.missingCompUnits.map { it.name }.containsAll(listOf("萨勒芬妮", "内瑟斯", "蔚")))
+        assertTrue(result.shopVisible)
+        assertEquals(15, result.shopGold)
+        assertEquals(RectI(1380, 560, 1460, 600), result.refreshBox)
+        assertTrue(result.statusText.contains("Shop"))
+        assertTrue(result.shopOffers.first().isCarry)
+        assertFalse(result.isAugmentScreen)
+    }
+
+    @Test
+    fun `fuzzy augment matching tolerates one misread character and keeps all choices`() {
+        val analyzer = JccScreenAnalyzer(snapshot)
+        val result = analyzer.analyze(
+            listOf(
+                LiveOcrBlock("升及咯", RectI(100, 200, 220, 240)),
+                LiveOcrBlock("投资＋", RectI(300, 200, 420, 240)),
+                LiveOcrBlock("四喜临门", RectI(500, 200, 620, 240)),
+            ),
+            selectedCompId = "a",
+        )
+        assertEquals(setOf("升级咯！", "投资+", "四喜临门"), result.detectedAugments.map { it.name }.toSet())
+        assertEquals(3, result.augmentChoices.size)
+        assertTrue(result.isAugmentScreen)
+        assertEquals(JccPickLevel.SITUATIONAL, result.augmentChoices.last().level)
+    }
+
+    @Test
     fun `augment matching tolerates dropped exclamation and full-width plus`() {
         val analyzer = JccScreenAnalyzer(snapshot)
         val result = analyzer.analyze(
