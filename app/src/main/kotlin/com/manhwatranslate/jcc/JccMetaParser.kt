@@ -27,6 +27,14 @@ data class DataJHeroRow(
     val position: String? = null,
 )
 
+data class DataJHeroIcons(
+    val byId: Map<String, String> = emptyMap(),
+    val byName: Map<String, String> = emptyMap(),
+) {
+    fun url(heroId: String, name: String): String =
+        byId[heroId].orEmpty().ifBlank { byName[name].orEmpty() }
+}
+
 data class DataJEquipRow(
     val heroId: String = "",
     val equipId: String = "",
@@ -329,6 +337,43 @@ object JccMetaParser {
             if (id.isNotBlank() && name.isNotBlank()) result[id] = name
         }
         return result
+    }
+
+    fun parseDataJHeroIcons(jsonText: String): DataJHeroIcons {
+        val root = runCatching { json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return DataJHeroIcons()
+        val data = root["data"] as? JsonObject ?: root
+        val rows = data["hero"] as? JsonArray ?: return DataJHeroIcons()
+        val idCandidates = HashMap<String, Pair<Int, String>>()
+        val nameCandidates = HashMap<String, Pair<Int, String>>()
+        val tierPrefix = Regex("^([1-4])(.+)$")
+        fun offer(map: HashMap<String, Pair<Int, String>>, key: String, tier: Int, picture: String) {
+            if (key.isBlank()) return
+            val current = map[key]
+            if (current == null || tier < current.first) map[key] = tier to picture
+        }
+        for (element in rows) {
+            val hero = element as? JsonObject ?: continue
+            val rawPicture = hero.string("picture").trim()
+            if (rawPicture.isBlank()) continue
+            val picture = when {
+                rawPicture.startsWith("//") -> "https:$rawPicture"
+                rawPicture.startsWith("/") -> "https://www.dataj.cc$rawPicture"
+                else -> rawPicture
+            }
+            val fullId = hero.scalar("id")
+            val match = tierPrefix.matchEntire(fullId)
+            val tier = match?.groupValues?.get(1)?.toIntOrNull() ?: 9
+            val restId = match?.groupValues?.get(2) ?: fullId
+            offer(idCandidates, restId, tier, picture)
+            offer(idCandidates, fullId, tier, picture)
+            hero.scalar("tftHeroId").takeIf { it.isNotBlank() }?.let { offer(idCandidates, it, tier, picture) }
+            val name = hero.string("name").trim()
+            offer(nameCandidates, name, tier, picture)
+        }
+        return DataJHeroIcons(
+            byId = idCandidates.mapValues { it.value.second },
+            byName = nameCandidates.mapValues { it.value.second },
+        )
     }
 
     fun parseDatatftRank(jsonText: String): List<DatatftRankRow> {

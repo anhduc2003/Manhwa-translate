@@ -1,10 +1,16 @@
 package com.manhwatranslate.jcc
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextPaint
 import android.text.TextUtils
@@ -15,6 +21,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import coil.imageLoader
+import coil.request.Disposable
+import coil.request.ImageRequest
+import coil.target.Target
 import com.manhwatranslate.live.LiveScreenText
 
 /** Compact 4x7 positioning grid used inside the floating assistant panel. */
@@ -44,11 +54,52 @@ class JccBoardGridView(context: Context) : View(context) {
     private val gap = 2f * density
     private val labelWidth = 24f * density
     private val padding = 2f * density
+    private val imageLoader = context.imageLoader
+    private val iconBitmaps = HashMap<String, Bitmap?>()
+    private val iconLoading = HashSet<String>()
+    private val iconDisposables = ArrayList<Disposable>()
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scrimPaint = Paint().apply { color = Color.argb(170, 0, 0, 0) }
+    private val iconSrc = Rect()
+    private val iconDst = RectF()
+    private val clipPath = Path()
 
     fun setComp(comp: JccComp?) {
         if (this.comp == comp) return
         this.comp = comp
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        iconDisposables.forEach { runCatching { it.dispose() } }
+        iconDisposables.clear()
+        iconLoading.clear()
+        super.onDetachedFromWindow()
+    }
+
+    private fun loadIcon(unit: JccCompUnit) {
+        val url = unit.iconUrl
+        if (url.isBlank() || iconBitmaps.containsKey(url) || !iconLoading.add(url)) return
+        val target = object : Target {
+            override fun onStart(placeholder: Drawable?) = Unit
+            override fun onSuccess(result: Drawable) {
+                iconBitmaps[url] = (result as? BitmapDrawable)?.bitmap
+                iconLoading.remove(url)
+                postInvalidate()
+            }
+            override fun onError(error: Drawable?) {
+                iconBitmaps[url] = null
+                iconLoading.remove(url)
+                postInvalidate()
+            }
+        }
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .allowHardware(false)
+            .target(target)
+            .build()
+        runCatching { iconDisposables += imageLoader.enqueue(request) }
+            .onFailure { iconLoading.remove(url) }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -82,6 +133,10 @@ class JccBoardGridView(context: Context) : View(context) {
                 val cellTop = padding + row * (rowHeight + gap)
                 val right = left + cellWidth
                 val bottom = cellTop + rowHeight
+                val icon = unit?.takeIf { it.iconUrl.isNotBlank() }?.let {
+                    loadIcon(it)
+                    iconBitmaps[it.iconUrl]
+                }
 
                 val fill = when {
                     unit == null -> Color.argb(70, 148, 163, 184)
@@ -92,6 +147,17 @@ class JccBoardGridView(context: Context) : View(context) {
                 cellPaint.color = fill
                 val radius = 4f * density
                 canvas.drawRoundRect(left, cellTop, right, bottom, radius, radius, cellPaint)
+                if (icon != null) {
+                    clipPath.reset()
+                    clipPath.addRoundRect(left, cellTop, right, bottom, radius, radius, Path.Direction.CW)
+                    val save = canvas.save()
+                    canvas.clipPath(clipPath)
+                    iconSrc.set(0, 0, icon.width, icon.height)
+                    iconDst.set(left, cellTop, right, bottom)
+                    canvas.drawBitmap(icon, iconSrc, iconDst, iconPaint)
+                    canvas.drawRect(left, bottom - rowHeight * 0.44f, right, bottom, scrimPaint)
+                    canvas.restoreToCount(save)
+                }
                 borderPaint.color = when {
                     unit == null -> Color.argb(80, 148, 163, 184)
                     unit.isCarry || unit.isSubCarry -> Color.rgb(255, 200, 87)
@@ -102,15 +168,20 @@ class JccBoardGridView(context: Context) : View(context) {
 
                 if (unit != null) {
                     val name = unit.display
-                    var size = 9f * scaledDensity
+                    val hasIcon = icon != null
+                    var size = (if (hasIcon) 7f else 9f) * scaledDensity
                     textPaint.textSize = size
                     val maxWidth = cellWidth - 3f * density
-                    while (size > 6f * scaledDensity && textPaint.measureText(name) > maxWidth) {
+                    while (size > 5.5f * scaledDensity && textPaint.measureText(name) > maxWidth) {
                         size -= 0.5f * scaledDensity
                         textPaint.textSize = size
                     }
                     val fitted = TextUtils.ellipsize(name, textPaint, maxWidth, TextUtils.TruncateAt.END).toString()
-                    val baseline = cellTop + rowHeight / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+                    val baseline = if (hasIcon) {
+                        bottom - 3.5f * density
+                    } else {
+                        cellTop + rowHeight / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+                    }
                     canvas.drawText(fitted, (left + right) / 2f, baseline, textPaint)
                 }
             }

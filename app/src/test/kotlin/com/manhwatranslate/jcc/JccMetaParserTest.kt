@@ -70,6 +70,24 @@ class JccMetaParserTest {
     }
 
     @Test
+    fun `dataj gamedata hero icons map tiered ids and names to pictures`() {
+        val payload = """
+            {"code":200,"success":true,"data":{"hero":[
+              {"id":"17553","name":"娑娜","tftHeroId":"17553","picture":"https://img.dataj.cc/images/s19/hero/s19_head_sona.png"},
+              {"id":"27553","name":"娑娜","picture":"https://img.dataj.cc/images/s19/hero/s19_head_sona.png"},
+              {"id":"15553","name":"蒙多医生","picture":"//img.dataj.cc/images/s19/hero/s19_head_mundo.png"},
+              {"id":"15554","name":"无图","picture":""}
+            ]}}
+        """.trimIndent()
+        val icons = JccMetaParser.parseDataJHeroIcons(payload)
+        assertEquals("https://img.dataj.cc/images/s19/hero/s19_head_sona.png", icons.url("7553", "娑娜"))
+        assertEquals("https://img.dataj.cc/images/s19/hero/s19_head_sona.png", icons.url("", "娑娜"))
+        assertEquals("https://img.dataj.cc/images/s19/hero/s19_head_mundo.png", icons.url("5553", "蒙多医生"))
+        assertEquals("", icons.url("9999", "不存在"))
+        assertTrue(JccMetaParser.parseDataJHeroIcons("not json").byId.isEmpty())
+    }
+
+    @Test
     fun `datatft rank strategy and tables parse`() {
         val rank = """
             {"code":1,"message":"","data":{"updateTime":"2026-12-31T13:49:19","list":[

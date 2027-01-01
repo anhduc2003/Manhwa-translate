@@ -193,6 +193,13 @@ class JccMetaRepository(
         val patch = latest?.gameVersion.orEmpty()
         val selectedRows = selectRows(rows)
 
+        val iconsDeferred = async {
+            runCatching {
+                JccMetaParser.parseDataJHeroIcons(
+                    getText("$DATAJ_BASE/api/web/gamedata?setId=$season", dataJApiHeaders()),
+                )
+            }.getOrNull()
+        }
         val hexDeferred = async { getText(DATAJ_HEX_URL, dataJHeaders()) }
         val equipDeferred = async { getText(DATAJ_EQUIP_URL, dataJHeaders()) }
         val rankDeferred = async { runCatching { fetchRank(season) }.getOrNull() }
@@ -211,6 +218,16 @@ class JccMetaRepository(
         val rank = rankDeferred.await()
         val tables = tablesDeferred.await()
         val dict = dictionaryOrLoad()
+        val liveIcons = iconsDeferred.await() ?: DataJHeroIcons()
+        val fallbackIcons = HashMap<String, String>()
+        for (unit in _state.value.snapshot?.comps.orEmpty().flatMap { it.units }) {
+            if (unit.iconUrl.isBlank()) continue
+            if (unit.id.isNotBlank()) fallbackIcons.putIfAbsent(unit.id, unit.iconUrl)
+            if (unit.name.isNotBlank()) fallbackIcons.putIfAbsent(unit.name, unit.iconUrl)
+        }
+        fun heroIcon(heroId: String, name: String): String =
+            liveIcons.url(heroId, name).ifBlank { fallbackIcons[heroId].orEmpty() }
+                .ifBlank { fallbackIcons[name].orEmpty() }
 
         val datatftRows = rank?.rows.orEmpty().map { row ->
             val names = row.heroes.mapNotNull { ref -> tables?.heroName(ref) }.filter { it.isNotBlank() }
@@ -229,7 +246,15 @@ class JccMetaRepository(
         }
 
         val comps = details.mapNotNull { (row, bundle) ->
-            buildComp(row, bundle, strategies[matchedStrategies[row.compId]], tables, equipNames, dict)
+            buildComp(
+                row = row,
+                bundle = bundle,
+                strategy = strategies[matchedStrategies[row.compId]],
+                tables = tables,
+                equipNames = equipNames,
+                dict = dict,
+                iconUrl = { heroId, name -> heroIcon(heroId, name) },
+            )
         }
         if (comps.isEmpty()) throw IOException("Không dựng được đội hình từ dữ liệu meta")
 
@@ -379,6 +404,7 @@ class JccMetaRepository(
         tables: DatatftCodeTables?,
         equipNames: Map<String, String>,
         dict: JccNameDictionary,
+        iconUrl: (heroId: String, name: String) -> String = { _, _ -> "" },
     ): JccComp? {
         val detail = bundle.detail
         val name = detail.name.ifBlank { row.name }
@@ -435,6 +461,7 @@ class JccMetaRepository(
                 id = hero.heroId,
                 name = heroName,
                 nameVi = dict.vi(JccNameKind.CHAMPION, heroName),
+                iconUrl = iconUrl(hero.heroId, heroName),
                 cost = hero.price,
                 isCarry = hero.isCarry,
                 isSubCarry = hero.isSubCarry,
@@ -594,6 +621,11 @@ class JccMetaRepository(
         "User-Agent" to USER_AGENT,
         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language" to "zh-CN,zh;q=0.9",
+    )
+
+    private fun dataJApiHeaders(): Map<String, String> = dataJHeaders() + mapOf(
+        "Accept" to "application/json, text/plain, */*",
+        "Referer" to "$DATAJ_BASE/",
     )
 
     private fun datatftHeaders(): Map<String, String> = mapOf(

@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +72,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.manhwatranslate.data.AppSettings
 import com.manhwatranslate.di.AppContainer
 import com.manhwatranslate.jcc.JccAdvice
@@ -839,23 +842,56 @@ private fun JccBoardGrid(comp: JccComp) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(46.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(cellColor)
-                            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 2.dp),
+                            .border(1.dp, borderColor, RoundedCornerShape(6.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (unit != null) {
-                            Text(
-                                text = shortUnitName(unit),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (unit.iconUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = unit.iconUrl,
+                                    contentDescription = unit.display,
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = ColorPainter(Color(0xFF1E293B)),
+                                    error = ColorPainter(cellColor),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f)),
+                                            ),
+                                        )
+                                        .padding(horizontal = 1.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = shortUnitName(unit),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = shortUnitName(unit),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 2.dp),
+                                )
+                            }
                         }
                     }
                 }

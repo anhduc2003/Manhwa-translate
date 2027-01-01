@@ -21,6 +21,10 @@ class JccAssetsTest {
             assertTrue("${comp.name} has too few units", comp.units.size >= 3)
             assertTrue("${comp.name} has no augments", comp.augments.isNotEmpty())
             assertTrue("${comp.name} has no tips", comp.tips.isNotEmpty())
+            assertTrue(
+                "${comp.name} has a unit without an icon",
+                comp.units.all { it.iconUrl.startsWith("https://") },
+            )
             val placements = JccBoard.placements(comp)
             assertEquals("${comp.name} placement count", comp.units.size, placements.size)
             assertTrue("${comp.name} board overflow", placements.all {
@@ -28,7 +32,9 @@ class JccAssetsTest {
             })
         }
         val comp = snapshot.comps.first { it.name == "琴女17" }
-        assertEquals("Sona", comp.units.first { it.name == "娑娜" }.nameVi)
+        val sona = comp.units.first { it.name == "娑娜" }
+        assertEquals("Sona", sona.nameVi)
+        assertTrue(sona.iconUrl.endsWith("/s19/hero/s19_head_sona.png"))
         assertEquals("Thăng Cấp!", comp.augments.first { it.name == "升级咯！" }.nameVi)
     }
 
