@@ -1,5 +1,6 @@
 package com.manhwatranslate
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
@@ -15,9 +16,34 @@ class ManhwaTranslateApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
+    private val startedActivities = mutableSetOf<Activity>()
+
+    /** True while one of this app's activities is visible; the live translator skips its own UI. */
+    @Volatile
+    var isAppVisible: Boolean = false
+        private set
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities += activity
+                isAppVisible = true
+            }
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities -= activity
+                isAppVisible = startedActivities.isNotEmpty()
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) {
+                startedActivities -= activity
+                isAppVisible = startedActivities.isNotEmpty()
+            }
+        })
     }
 
     /**

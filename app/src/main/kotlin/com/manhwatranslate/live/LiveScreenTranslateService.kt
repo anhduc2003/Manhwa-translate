@@ -1,0 +1,654 @@
+package com.manhwatranslate.live
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Gravity
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.manhwatranslate.MainActivity
+import com.manhwatranslate.ManhwaTranslateApp
+import com.manhwatranslate.R
+import com.manhwatranslate.core.model.SourceLanguage
+import com.manhwatranslate.data.AppSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
+
+/**
+ * Foreground MediaProjection service that reads the current game screen, translates the
+ * recognized blocks through the app's translation stack and paints them on a secure overlay.
+ * The overlay and the small control strip are marked FLAG_SECURE so the next captured frame
+ * only contains the game, never our own translation.
+ */
+class LiveScreenTranslateService : Service() {
+
+    private val container get() = (application as ManhwaTranslateApp).container
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var ocr: LiveScreenOcr
+    private lateinit var translator: LiveScreenTranslator
+    private lateinit var serviceScope: CoroutineScope
+    private lateinit var captureThread: HandlerThread
+    private lateinit var captureHandler: Handler
+
+    @Volatile private var settings = AppSettings()
+    @Volatile private var settingsLoaded = false
+    @Volatile private var sourceLanguage = SourceLanguage.AUTO
+    @Volatile private var isRunning = false
+    @Volatile private var isPaused = false
+    @Volatile private var released = false
+    @Volatile private var currentStatus = "Chưa bật"
+    @Volatile private var currentBlockCount = 0
+    @Volatile private var captureWidth = 0
+    @Volatile private var captureHeight = 0
+    @Volatile private var lastFrameAt = 0L
+    @Volatile private var lastFingerprint: String? = null
+    @Volatile private var lastTranslated: List<LiveBlock> = emptyList()
+
+    private val processing = AtomicBoolean(false)
+    private val generation = AtomicInteger(0)
+
+    private var mediaProjection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var overlayView: LiveOverlayView? = null
+    private var controlView: LiveControlView? = null
+    private var controlParams: WindowManager.LayoutParams? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        released = false
+        windowManager = getSystemService(WindowManager::class.java)
+        ocr = LiveScreenOcr()
+        translator = LiveScreenTranslator(container)
+        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        captureThread = HandlerThread("LiveScreenCapture").apply { start() }
+        captureHandler = Handler(captureThread.looper)
+        createNotificationChannel()
+        serviceScope.launch {
+            runCatching {
+                container.settingsRepository.settings.collect { latest ->
+                    settings = latest
+                    settingsLoaded = true
+                }
+            }
+            if (!settingsLoaded) settingsLoaded = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> handleStart(intent)
+            ACTION_STOP -> stopTranslation("Đã dừng")
+            ACTION_PAUSE -> if (isRunning) setPaused(true) else stopSelf()
+            ACTION_RESUME -> if (isRunning) setPaused(false) else stopSelf()
+            else -> if (!isRunning) stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun handleStart(intent: Intent) {
+        startForegroundCompat("Đang chuẩn bị dịch màn hình…")
+        if (isRunning) {
+            isRunning = false
+            isPaused = false
+            generation.incrementAndGet()
+            releaseProjection()
+            removeOverlays()
+        }
+        released = false
+
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            stopTranslation("Không có quyền quay màn hình")
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            stopTranslation("Chưa cấp quyền hiển thị trên ứng dụng khác")
+            return
+        }
+
+        val languageName = intent.getStringExtra(EXTRA_SOURCE_LANGUAGE) ?: SourceLanguage.AUTO.name
+        sourceLanguage = runCatching { SourceLanguage.valueOf(languageName) }.getOrDefault(SourceLanguage.AUTO)
+
+        if (!addOverlays()) {
+            stopTranslation("Không thêm được lớp phủ. Hãy kiểm tra quyền hiển thị trên ứng dụng khác.")
+            return
+        }
+
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        val projection = manager.getMediaProjection(resultCode, data)
+        if (projection == null) {
+            stopTranslation("Không thể bắt đầu quay màn hình")
+            return
+        }
+        mediaProjection = projection
+        val callback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                mainHandler.post {
+                    // A replaced projection must not stop the session that replaced it.
+                    if (mediaProjection === projection && isRunning) {
+                        stopTranslation("Đã dừng quay màn hình")
+                    }
+                }
+            }
+        }
+        projectionCallback = callback
+        projection.registerCallback(callback, mainHandler)
+
+        val (width, height) = captureSize()
+        captureWidth = width
+        captureHeight = height
+        val reader = createReader(width, height)
+        imageReader = reader
+        val display = projection.createVirtualDisplay(
+            "LiveScreenTranslate",
+            width,
+            height,
+            resources.displayMetrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            captureHandler,
+        )
+        if (display == null) {
+            stopTranslation("Không tạo được màn hình ảo")
+            return
+        }
+        virtualDisplay = display
+        isRunning = true
+        isPaused = false
+        lastFingerprint = null
+        lastTranslated = emptyList()
+        lastFrameAt = 0L
+        processing.set(false)
+        generation.incrementAndGet()
+        controlView?.setPaused(false)
+        currentStatus = "Đang dịch màn hình"
+        currentBlockCount = 0
+        publish()
+        updateNotification("Đang dịch màn hình")
+    }
+
+    private fun setPaused(paused: Boolean) {
+        if (!isRunning || released) return
+        isPaused = paused
+        if (!paused) {
+            lastFingerprint = null
+            lastTranslated = emptyList()
+        }
+        mainHandler.post {
+            if (!isRunning || released) return@post
+            controlView?.setPaused(paused)
+            if (paused) overlayView?.setBlocks(emptyList(), captureWidth, captureHeight)
+            updateNotification(if (paused) "Đã tạm dừng" else "Đang dịch màn hình")
+        }
+        currentStatus = if (paused) "Đã tạm dừng" else "Đang dịch màn hình"
+        if (paused) currentBlockCount = 0
+        publish()
+    }
+
+    private fun stopTranslation(status: String) {
+        if (released) return
+        released = true
+        isRunning = false
+        isPaused = false
+        generation.incrementAndGet()
+        releaseProjection()
+        removeOverlays()
+        currentStatus = status
+        currentBlockCount = 0
+        publish()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun releaseProjection() {
+        imageReader?.let { reader ->
+            reader.setOnImageAvailableListener(null, null)
+            runCatching { reader.close() }
+        }
+        imageReader = null
+        virtualDisplay?.let { display -> runCatching { display.release() } }
+        virtualDisplay = null
+        mediaProjection?.let { projection ->
+            projectionCallback?.let { callback -> runCatching { projection.unregisterCallback(callback) } }
+            runCatching { projection.stop() }
+        }
+        mediaProjection = null
+        projectionCallback = null
+    }
+
+    private fun createReader(width: Int, height: Int): ImageReader =
+        ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).also { reader ->
+            reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, captureHandler)
+        }
+
+    private fun onImageAvailable(reader: ImageReader) {
+        val now = SystemClock.elapsedRealtime()
+        if (!isRunning || isPaused || released || processing.get() || now - lastFrameAt < FRAME_INTERVAL_MS) {
+            runCatching { reader.acquireLatestImage()?.close() }
+            return
+        }
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
+        val bitmap = try {
+            imageToBitmap(image)
+        } catch (error: Throwable) {
+            null
+        } finally {
+            runCatching { image.close() }
+        }
+        if (bitmap == null) return
+        if (!isRunning || isPaused || released || bitmap.width != captureWidth || bitmap.height != captureHeight) {
+            bitmap.recycle()
+            return
+        }
+        lastFrameAt = now
+        if (!processing.compareAndSet(false, true)) {
+            bitmap.recycle()
+            return
+        }
+        val job = serviceScope.launch {
+            try {
+                processFrame(bitmap)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                setStatus("Lỗi xử lý khung hình, đang thử lại…")
+            } finally {
+                bitmap.recycle()
+                processing.set(false)
+            }
+        }
+        if (job.isCancelled) {
+            bitmap.recycle()
+            processing.set(false)
+        }
+    }
+
+    private suspend fun processFrame(bitmap: Bitmap) {
+        if (!isRunning || isPaused || released || !settingsLoaded) return
+        val frameGeneration = generation.get()
+        val width = bitmap.width
+        val height = bitmap.height
+
+        // Our own screen is not a game: skip OCR and clear the overlay while the app is visible.
+        if ((application as ManhwaTranslateApp).isAppVisible) {
+            lastFingerprint = null
+            lastTranslated = emptyList()
+            postOverlay(emptyList(), width, height, frameGeneration)
+            setStatus("Đang chờ màn hình game…", blockCount = 0)
+            return
+        }
+
+        val settingsSnapshot = settings
+        val script = LiveScreenText.scriptFor(sourceLanguage, settingsSnapshot.sourceScript)
+        val raw = try {
+            ocr.recognize(bitmap, script)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            setStatus("Lỗi nhận chữ, đang thử lại…")
+            return
+        }
+        if (!isRunning || isPaused || released || frameGeneration != generation.get()) return
+
+        val blocks = LiveScreenText.filterBlocks(raw, width, height, settingsSnapshot.target)
+        if (blocks.isEmpty()) {
+            lastFingerprint = null
+            lastTranslated = emptyList()
+            postOverlay(emptyList(), width, height, frameGeneration)
+            setStatus("Đang dịch màn hình", blockCount = 0)
+            return
+        }
+
+        val fingerprint = LiveScreenText.fingerprint(blocks, width, height)
+        if (fingerprint == lastFingerprint && lastTranslated.isNotEmpty()) {
+            postOverlay(lastTranslated, width, height, frameGeneration)
+            return
+        }
+
+        val result = translator.translate(
+            blocks = blocks,
+            sourceLanguage = sourceLanguage,
+            script = script,
+            settings = settingsSnapshot,
+        )
+        if (!isRunning || isPaused || released || frameGeneration != generation.get()) return
+        lastTranslated = result.blocks
+        lastFingerprint = if (result.complete) fingerprint else null
+        postOverlay(result.blocks, width, height, frameGeneration)
+        setStatus(result.warning ?: "Đang dịch màn hình", blockCount = result.blocks.size)
+    }
+
+    private fun postOverlay(blocks: List<LiveBlock>, width: Int, height: Int, frameGeneration: Int) {
+        mainHandler.post {
+            if (!isRunning || isPaused || released || frameGeneration != generation.get()) return@post
+            // A translation that finishes after the reader returned to our app must not cover it.
+            if (blocks.isNotEmpty() && (application as ManhwaTranslateApp).isAppVisible) return@post
+            overlayView?.setBlocks(blocks, width, height)
+        }
+    }
+
+    private fun imageToBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        buffer.rewind()
+        val pixelStride = plane.pixelStride.coerceAtLeast(1)
+        val rowStride = plane.rowStride
+        val rowPadding = (rowStride - pixelStride * image.width).coerceAtLeast(0)
+        val paddedWidth = image.width + rowPadding / pixelStride
+        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        padded.copyPixelsFromBuffer(buffer)
+        if (paddedWidth == image.width) return padded
+        val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+        padded.recycle()
+        return cropped
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isRunning || released) return
+        val (width, height) = captureSize()
+        if (width == captureWidth && height == captureHeight) return
+        generation.incrementAndGet()
+        captureWidth = width
+        captureHeight = height
+        lastFingerprint = null
+        lastTranslated = emptyList()
+        overlayView?.setBlocks(emptyList(), width, height)
+        controlParams?.let { params ->
+            params.x = dp(16)
+            params.y = dp(120)
+            controlView?.let { view -> runCatching { windowManager.updateViewLayout(view, params) } }
+        }
+        val newReader = createReader(width, height)
+        val oldReader = imageReader
+        imageReader = newReader
+        virtualDisplay?.resize(width, height, resources.displayMetrics.densityDpi)
+        virtualDisplay?.setSurface(newReader.surface)
+        oldReader?.setOnImageAvailableListener(null, null)
+        runCatching { oldReader?.close() }
+        setStatus("Đang dịch màn hình", blockCount = 0)
+    }
+
+    private fun addOverlays(): Boolean {
+        if (overlayView == null) {
+            val view = LiveOverlayView(this)
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                PixelFormat.TRANSLUCENT,
+            )
+            params.gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            runCatching { windowManager.addView(view, params) }.onSuccess { overlayView = view }
+        }
+        if (controlView == null) {
+            val view = LiveControlView(
+                context = this,
+                onTogglePause = { setPaused(!isPaused) },
+                onStop = { stopTranslation("Đã dừng") },
+                onDragBy = { dx, dy -> moveControl(dx, dy) },
+            )
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                PixelFormat.TRANSLUCENT,
+            )
+            params.gravity = Gravity.TOP or Gravity.START
+            params.x = dp(16)
+            params.y = dp(120)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            controlParams = params
+            runCatching { windowManager.addView(view, params) }.onSuccess { controlView = view }
+        }
+        return overlayView != null
+    }
+
+    private fun moveControl(dx: Float, dy: Float) {
+        val view = controlView ?: return
+        val params = controlParams ?: return
+        val (screenWidth, screenHeight) = screenSize()
+        val viewWidth = view.width.takeIf { it > 0 } ?: dp(190)
+        val viewHeight = view.height.takeIf { it > 0 } ?: dp(46)
+        params.x = (params.x + dx.roundToInt()).coerceIn(0, maxOf(0, screenWidth - viewWidth))
+        params.y = (params.y + dy.roundToInt()).coerceIn(0, maxOf(0, screenHeight - viewHeight))
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun removeOverlays() {
+        overlayView?.let { view -> runCatching { windowManager.removeViewImmediate(view) } }
+        overlayView = null
+        controlView?.let { view -> runCatching { windowManager.removeViewImmediate(view) } }
+        controlView = null
+        controlParams = null
+    }
+
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    /** Full-resolution frames are slow to copy and read; cap the long side while keeping aspect. */
+    private fun captureSize(): Pair<Int, Int> {
+        val (width, height) = screenSize()
+        return LiveScreenText.captureSize(width, height, MAX_CAPTURE_SIDE)
+    }
+
+    private fun startForegroundCompat(status: String) {
+        val notification = buildNotification(status)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Dịch màn hình trực tiếp",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Điều khiển lớp dịch màn hình đang chạy"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(status: String): Notification {
+        val stopIntent = Intent(this, LiveScreenTranslateService::class.java).setAction(ACTION_STOP)
+        val stopPending = PendingIntent.getService(
+            this,
+            REQUEST_STOP,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            REQUEST_OPEN,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_live_translate)
+            .setContentTitle("Dịch màn hình trực tiếp")
+            .setContentText(status)
+            .setOngoing(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openPending)
+            .addAction(R.drawable.ic_live_translate, "Dừng", stopPending)
+            .build()
+    }
+
+    private fun updateNotification(status: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.notify(NOTIFICATION_ID, buildNotification(status)) }
+    }
+
+    private fun setStatus(status: String, blockCount: Int? = null) {
+        val nextCount = blockCount ?: currentBlockCount
+        if (currentStatus == status && currentBlockCount == nextCount) return
+        currentStatus = status
+        currentBlockCount = nextCount
+        publish()
+    }
+
+    private fun publish() {
+        _screenState.value = LiveScreenState(
+            running = isRunning,
+            paused = isPaused,
+            status = currentStatus,
+            blockCount = currentBlockCount,
+        )
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    override fun onDestroy() {
+        released = true
+        isRunning = false
+        isPaused = false
+        generation.incrementAndGet()
+        serviceScope.cancel()
+        releaseProjection()
+        removeOverlays()
+        runCatching { ocr.close() }
+        runCatching { captureThread.quitSafely() }
+        currentStatus = "Chưa bật"
+        currentBlockCount = 0
+        publish()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.manhwatranslate.live.action.START"
+        const val ACTION_STOP = "com.manhwatranslate.live.action.STOP"
+        const val ACTION_PAUSE = "com.manhwatranslate.live.action.PAUSE"
+        const val ACTION_RESUME = "com.manhwatranslate.live.action.RESUME"
+        const val EXTRA_RESULT_CODE = "resultCode"
+        const val EXTRA_RESULT_DATA = "resultData"
+        const val EXTRA_SOURCE_LANGUAGE = "sourceLanguage"
+
+        private const val CHANNEL_ID = "live_screen_translate"
+        private const val NOTIFICATION_ID = 4201
+        private const val REQUEST_STOP = 1
+        private const val REQUEST_OPEN = 2
+        private const val FRAME_INTERVAL_MS = 320L
+        private const val MAX_CAPTURE_SIDE = 1600
+
+        private val _screenState = MutableStateFlow(LiveScreenState.Idle)
+        val screenState: StateFlow<LiveScreenState> = _screenState.asStateFlow()
+
+        fun start(context: Context, resultCode: Int, data: Intent, language: SourceLanguage) {
+            val intent = Intent(context, LiveScreenTranslateService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+                putExtra(EXTRA_SOURCE_LANGUAGE, language.name)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, LiveScreenTranslateService::class.java).setAction(ACTION_STOP)
+            runCatching { context.startService(intent) }
+        }
+
+        fun pause(context: Context) {
+            val intent = Intent(context, LiveScreenTranslateService::class.java).setAction(ACTION_PAUSE)
+            runCatching { context.startService(intent) }
+        }
+
+        fun resume(context: Context) {
+            val intent = Intent(context, LiveScreenTranslateService::class.java).setAction(ACTION_RESUME)
+            runCatching { context.startService(intent) }
+        }
+    }
+}

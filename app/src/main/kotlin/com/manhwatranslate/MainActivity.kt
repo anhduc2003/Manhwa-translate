@@ -46,6 +46,7 @@ import com.manhwatranslate.ui.EditorViewModel
 import com.manhwatranslate.ui.GroupScreen
 import com.manhwatranslate.ui.HomeScreen
 import com.manhwatranslate.ui.HomeViewModel
+import com.manhwatranslate.ui.LiveScreenTranslateScreen
 import com.manhwatranslate.ui.SettingsScreen
 import com.manhwatranslate.ui.SettingsViewModel
 import com.manhwatranslate.ui.SplashScreen
@@ -175,9 +176,18 @@ private fun AppRoot(
                     onOpenGroup = { groupId -> navController.navigate("group/$groupId") },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenWebReader = { navController.navigate("web") },
+                    onOpenLiveScreen = { navController.navigate("live") },
                     onOpenChapter = { url -> navController.navigate("web?url=" + Uri.encode(url)) },
                     updateState = updateState,
                     onOpenUpdate = { container.updateRepository.openDialog() },
+                )
+            }
+
+            composable("live") {
+                LiveScreenTranslateScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = { navController.navigate("settings") },
                 )
             }
 
