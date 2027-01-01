@@ -38,6 +38,14 @@ class LiveScreenTranslator(private val container: AppContainer) {
     private var serviceVariant: String? = null
     private var globalRetryAfter = 0L
 
+    /** Translations already in the LRU for these exact blocks, without any network call. */
+    fun cachedBlocks(blocks: List<LiveOcrBlock>): List<LiveBlock> = synchronized(lock) {
+        blocks.mapNotNull { block ->
+            val translated = cache[block.text] ?: return@mapNotNull null
+            LiveBlock(block.text, translated, block.box)
+        }
+    }
+
     suspend fun translate(
         blocks: List<LiveOcrBlock>,
         sourceLanguage: SourceLanguage,

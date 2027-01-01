@@ -28,25 +28,29 @@ class LiveScreenOcr : Closeable {
     suspend fun recognize(bitmap: Bitmap, script: SourceScript): List<LiveOcrBlock> {
         val client = clientFor(script)
         val result = client.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
-        val blocks = ArrayList<LiveOcrBlock>(result.textBlocks.size)
+        val blocks = ArrayList<LiveOcrBlock>(result.textBlocks.size * 2)
         for (block in result.textBlocks) {
-            val lines = block.lines
-            val blockBox = block.boundingBox?.let { RectI(it.left, it.top, it.right, it.bottom) }
-            val lineBoxes = lines.mapNotNull { it.boundingBox }
-                .map { RectI(it.left, it.top, it.right, it.bottom) }
-            val box = blockBox ?: lineBoxes.reduceOrNull { a, b ->
-                RectI(
-                    minOf(a.left, b.left),
-                    minOf(a.top, b.top),
-                    maxOf(a.right, b.right),
-                    maxOf(a.bottom, b.bottom),
+            // Read individual lines so a title and its smaller subtitle keep their own boxes;
+            // wrapped lines of the same sentence are merged again by LiveScreenText.
+            if (block.lines.isNotEmpty()) {
+                for (line in block.lines) {
+                    val rect = line.boundingBox ?: continue
+                    val text = LiveScreenText.clean(line.text)
+                    if (text.isEmpty()) continue
+                    blocks += LiveOcrBlock(
+                        text = text,
+                        box = RectI(rect.left, rect.top, rect.right, rect.bottom),
+                    )
+                }
+            } else {
+                val rect = block.boundingBox ?: continue
+                val text = LiveScreenText.clean(block.text)
+                if (text.isEmpty()) continue
+                blocks += LiveOcrBlock(
+                    text = text,
+                    box = RectI(rect.left, rect.top, rect.right, rect.bottom),
                 )
-            } ?: continue
-            val text = lines.joinToString(" ") { it.text }.ifBlank { block.text }
-            blocks += LiveOcrBlock(
-                text = LiveScreenText.clean(text),
-                box = box,
-            )
+            }
         }
         return blocks
     }

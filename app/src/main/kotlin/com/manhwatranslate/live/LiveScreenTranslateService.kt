@@ -18,6 +18,8 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -36,6 +38,7 @@ import com.manhwatranslate.MainActivity
 import com.manhwatranslate.ManhwaTranslateApp
 import com.manhwatranslate.R
 import com.manhwatranslate.core.model.SourceLanguage
+import com.manhwatranslate.core.model.TranslationProviderType
 import com.manhwatranslate.data.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -80,10 +83,12 @@ class LiveScreenTranslateService : Service() {
     @Volatile private var captureHeight = 0
     @Volatile private var lastFrameAt = 0L
     @Volatile private var lastFingerprint: String? = null
+    @Volatile private var pendingFingerprint: String? = null
     @Volatile private var lastTranslated: List<LiveBlock> = emptyList()
 
     private val processing = AtomicBoolean(false)
     private val generation = AtomicInteger(0)
+    private val captureScheduled = AtomicBoolean(false)
 
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -205,6 +210,7 @@ class LiveScreenTranslateService : Service() {
         isRunning = true
         isPaused = false
         lastFingerprint = null
+        pendingFingerprint = null
         lastTranslated = emptyList()
         lastFrameAt = 0L
         processing.set(false)
@@ -219,15 +225,17 @@ class LiveScreenTranslateService : Service() {
     private fun setPaused(paused: Boolean) {
         if (!isRunning || released) return
         isPaused = paused
-        if (!paused) {
-            lastFingerprint = null
-            lastTranslated = emptyList()
-        }
+        lastFingerprint = null
+        pendingFingerprint = null
+        lastTranslated = emptyList()
         mainHandler.post {
             if (!isRunning || released) return@post
             controlView?.setPaused(paused)
             if (paused) overlayView?.setBlocks(emptyList(), captureWidth, captureHeight)
             updateNotification(if (paused) "Đã tạm dừng" else "Đang dịch màn hình")
+        }
+        if (!paused) {
+            captureHandler.post { imageReader?.let { reader -> onImageAvailable(reader) } }
         }
         currentStatus = if (paused) "Đã tạm dừng" else "Đang dịch màn hình"
         if (paused) currentBlockCount = 0
@@ -240,6 +248,7 @@ class LiveScreenTranslateService : Service() {
         isRunning = false
         isPaused = false
         generation.incrementAndGet()
+        pendingFingerprint = null
         releaseProjection()
         removeOverlays()
         currentStatus = status
@@ -272,8 +281,28 @@ class LiveScreenTranslateService : Service() {
 
     private fun onImageAvailable(reader: ImageReader) {
         val now = SystemClock.elapsedRealtime()
-        if (!isRunning || isPaused || released || processing.get() || now - lastFrameAt < FRAME_INTERVAL_MS) {
+        if (!isRunning || released) {
             runCatching { reader.acquireLatestImage()?.close() }
+            return
+        }
+        if (isPaused) {
+            // Keep the newest frame queued; resuming triggers another look at it.
+            return
+        }
+        if (processing.get()) {
+            // Leave the newest frame queued; handleNextFrame checks it when this frame finishes.
+            return
+        }
+        val wait = FRAME_INTERVAL_MS - (now - lastFrameAt)
+        if (wait > 0) {
+            if (captureScheduled.compareAndSet(false, true)) {
+                captureHandler.postDelayed({
+                    captureScheduled.set(false)
+                    if (isRunning && !isPaused && !released) {
+                        imageReader?.let { active -> onImageAvailable(active) }
+                    }
+                }, wait)
+            }
             return
         }
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
@@ -290,6 +319,14 @@ class LiveScreenTranslateService : Service() {
             return
         }
         lastFrameAt = now
+        processBitmap(bitmap)
+    }
+
+    private fun processBitmap(bitmap: Bitmap) {
+        if (!isRunning || isPaused || released) {
+            bitmap.recycle()
+            return
+        }
         if (!processing.compareAndSet(false, true)) {
             bitmap.recycle()
             return
@@ -304,12 +341,18 @@ class LiveScreenTranslateService : Service() {
             } finally {
                 bitmap.recycle()
                 processing.set(false)
+                handleNextFrame()
             }
         }
         if (job.isCancelled) {
             bitmap.recycle()
             processing.set(false)
         }
+    }
+
+    private fun handleNextFrame() {
+        if (!isRunning || isPaused || released) return
+        captureHandler.post { imageReader?.let { reader -> onImageAvailable(reader) } }
     }
 
     private suspend fun processFrame(bitmap: Bitmap) {
@@ -321,13 +364,14 @@ class LiveScreenTranslateService : Service() {
         // Our own screen is not a game: skip OCR and clear the overlay while the app is visible.
         if ((application as ManhwaTranslateApp).isAppVisible) {
             lastFingerprint = null
+            pendingFingerprint = null
             lastTranslated = emptyList()
             postOverlay(emptyList(), width, height, frameGeneration)
             setStatus("Đang chờ màn hình game…", blockCount = 0)
             return
         }
 
-        val settingsSnapshot = settings
+        val settingsSnapshot = liveSettingsFor(settings)
         val script = LiveScreenText.scriptFor(sourceLanguage, settingsSnapshot.sourceScript)
         val raw = try {
             ocr.recognize(bitmap, script)
@@ -339,9 +383,11 @@ class LiveScreenTranslateService : Service() {
         }
         if (!isRunning || isPaused || released || frameGeneration != generation.get()) return
 
-        val blocks = LiveScreenText.filterBlocks(raw, width, height, settingsSnapshot.target)
+        val filtered = LiveScreenText.filterBlocks(raw, width, height, settingsSnapshot.target)
+        val blocks = LiveScreenText.mergeWrappedBlocks(filtered, width, height)
         if (blocks.isEmpty()) {
             lastFingerprint = null
+            pendingFingerprint = null
             lastTranslated = emptyList()
             postOverlay(emptyList(), width, height, frameGeneration)
             setStatus("Đang dịch màn hình", blockCount = 0)
@@ -353,6 +399,15 @@ class LiveScreenTranslateService : Service() {
             postOverlay(lastTranslated, width, height, frameGeneration)
             return
         }
+        if (fingerprint != pendingFingerprint) {
+            // New screen content: replace stale boxes with only the cached translations that
+            // still match the new layout, then wait for the missing lines before drawing them.
+            val cached = translator.cachedBlocks(blocks)
+            lastFingerprint = null
+            pendingFingerprint = fingerprint
+            lastTranslated = cached
+            postOverlay(cached, width, height, frameGeneration)
+        }
 
         val result = translator.translate(
             blocks = blocks,
@@ -362,7 +417,13 @@ class LiveScreenTranslateService : Service() {
         )
         if (!isRunning || isPaused || released || frameGeneration != generation.get()) return
         lastTranslated = result.blocks
-        lastFingerprint = if (result.complete) fingerprint else null
+        if (result.complete) {
+            lastFingerprint = fingerprint
+            pendingFingerprint = null
+        } else {
+            lastFingerprint = null
+            pendingFingerprint = fingerprint
+        }
         postOverlay(result.blocks, width, height, frameGeneration)
         setStatus(result.warning ?: "Đang dịch màn hình", blockCount = result.blocks.size)
     }
@@ -401,6 +462,7 @@ class LiveScreenTranslateService : Service() {
         captureWidth = width
         captureHeight = height
         lastFingerprint = null
+        pendingFingerprint = null
         lastTranslated = emptyList()
         overlayView?.setBlocks(emptyList(), width, height)
         controlParams?.let { params ->
@@ -572,6 +634,29 @@ class LiveScreenTranslateService : Service() {
         runCatching { manager.notify(NOTIFICATION_ID, buildNotification(status)) }
     }
 
+    /**
+     * ML Kit on-device is the fastest fallback but produces short, literal phrases. When the
+     * phone is online, live mode upgrades an explicit on-device pick to the free cloud chain
+     * (Google Dịch → MyMemory → ML Kit) so game text reads naturally; offline stays on ML Kit.
+     */
+    private fun liveSettingsFor(settings: AppSettings): AppSettings {
+        val online = isNetworkAvailable()
+        return when {
+            online && settings.provider == TranslationProviderType.ON_DEVICE ->
+                settings.copy(provider = TranslationProviderType.FREE_AUTO)
+            !online && settings.provider == TranslationProviderType.FREE_AUTO ->
+                settings.copy(provider = TranslationProviderType.ON_DEVICE)
+            else -> settings
+        }
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     private fun setStatus(status: String, blockCount: Int? = null) {
         val nextCount = blockCount ?: currentBlockCount
         if (currentStatus == status && currentBlockCount == nextCount) return
@@ -596,6 +681,7 @@ class LiveScreenTranslateService : Service() {
         isRunning = false
         isPaused = false
         generation.incrementAndGet()
+        pendingFingerprint = null
         serviceScope.cancel()
         releaseProjection()
         removeOverlays()

@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.roundToInt
 
 /**
  * Full-screen, non-touchable overlay that paints translated blocks over the captured game.
@@ -45,9 +46,10 @@ class LiveOverlayView(context: Context) : View(context) {
         textAlign = Paint.Align.LEFT
     }
     private val padding = 5f * density
+    private val margin = 4f * density
     private val cornerRadius = 8f * density
     private val maxTextSize = 20f * scaledDensity
-    private val minTextSize = 8f * scaledDensity
+    private val minTextSize = 11f * scaledDensity
 
     private var blocks: List<LiveBlock> = emptyList()
     private var captureWidth = 0
@@ -73,39 +75,52 @@ class LiveOverlayView(context: Context) : View(context) {
         if (blocks.isEmpty() || width <= 0 || height <= 0) return
         val sourceWidth = if (captureWidth > 0) captureWidth else width
         val sourceHeight = if (captureHeight > 0) captureHeight else height
+        val maxContentWidth = (width - 2f * margin).coerceAtLeast(1f)
         for (block in blocks) {
             val translated = block.translatedText.trim()
             if (translated.isEmpty() || translated == block.sourceText.trim()) continue
             val box = LiveScreenText.scaleBox(block.box, sourceWidth, sourceHeight, width, height)
-            val rect = RectF(
-                box.left.toFloat() - 1f,
-                box.top.toFloat() - 1f,
-                box.right.toFloat() + 1f,
-                box.bottom.toFloat() + 1f,
-            )
+
+            // Vietnamese is usually longer than the English/game label it replaces. Give the
+            // text some extra width and let the dark plate grow to the full layout height so no
+            // word is ever clipped, which was why "Cài đặt phát lại" appeared as "Cài đặt phát".
+            val desiredWidth = (box.width * 1.2f).roundToInt().coerceAtLeast(box.width)
+            val contentWidth = minOf(desiredWidth.toFloat(), maxContentWidth).coerceAtLeast(1f)
+            val innerWidth = (contentWidth - padding * 2f).toInt().coerceAtLeast(1)
+            val baseSize = (box.height * 0.62f).coerceIn(minTextSize, maxTextSize)
+            val layout = layoutFor(translated, innerWidth, baseSize)
+            val contentHeight = maxOf(box.height.toFloat(), layout.height + padding * 2f)
+                .coerceAtMost((height - 2f * margin).coerceAtLeast(1f))
+
+            val centerX = (box.left + box.right) / 2f
+            val centerY = (box.top + box.bottom) / 2f
+            val left = (centerX - contentWidth / 2f)
+                .coerceIn(margin, (width - margin - contentWidth).coerceAtLeast(margin))
+            val top = (centerY - contentHeight / 2f)
+                .coerceIn(margin, (height - margin - contentHeight).coerceAtLeast(margin))
+            val rect = RectF(left, top, left + contentWidth, top + contentHeight)
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, backgroundPaint)
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
 
-            val innerWidth = (box.width - padding * 2f).toInt().coerceAtLeast(1)
-            val innerHeight = (box.height - padding * 2f).toInt().coerceAtLeast(1)
-            val layout = layoutFor(translated, innerWidth, innerHeight)
+            val layoutLeft = left + (contentWidth - layout.width) / 2f
+            val layoutTop = top + (contentHeight - layout.height) / 2f
             canvas.save()
             canvas.clipRect(rect)
-            val top = box.top + ((box.height - layout.height) / 2f).coerceAtLeast(padding)
-            canvas.translate(box.left + padding, top)
+            canvas.translate(layoutLeft, layoutTop)
             layout.draw(canvas)
             canvas.restore()
         }
     }
 
-    private fun layoutFor(text: String, maxWidth: Int, maxHeight: Int): StaticLayout {
-        val key = "$text|$maxWidth|$maxHeight"
+    private fun layoutFor(text: String, width: Int, baseSize: Float): StaticLayout {
+        val key = "$text|$width|${baseSize.toInt()}"
         layoutCache[key]?.let { return it }
-        var size = minOf(maxTextSize, maxHeight.toFloat() * 0.9f).coerceAtLeast(minTextSize)
-        var layout = buildLayout(text, size, maxWidth)
-        while (layout.height > maxHeight && size > minTextSize) {
-            size = (size * 0.88f).coerceAtLeast(minTextSize)
-            layout = buildLayout(text, size, maxWidth)
+        var size = baseSize
+        var layout = buildLayout(text, size, width)
+        val compactHeight = maxOf(baseSize * 1.2f, minTextSize * 2.4f)
+        while (layout.height > compactHeight && size > minTextSize) {
+            size = (size * 0.9f).coerceAtLeast(minTextSize)
+            layout = buildLayout(text, size, width)
         }
         layoutCache[key] = layout
         return layout
@@ -117,7 +132,7 @@ class LiveOverlayView(context: Context) : View(context) {
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
             .setLineSpacing(0f, 1.04f)
-            .setMaxLines(4)
+            .setMaxLines(5)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
     }

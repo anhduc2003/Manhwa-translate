@@ -88,6 +88,55 @@ object LiveScreenText {
         return filtered
     }
 
+    /**
+     * ML Kit often splits one wrapped title or dialogue sentence into separate line blocks
+     * ("Anti-Harassment and Interactive Groups" + "Settings"). Rejoin only lines that sit
+     * tightly together, have the same height and align horizontally, so a title and its smaller
+     * subtitle or two stacked buttons stay separate.
+     */
+    fun mergeWrappedBlocks(
+        blocks: List<LiveOcrBlock>,
+        captureWidth: Int,
+        captureHeight: Int,
+    ): List<LiveOcrBlock> {
+        if (blocks.size < 2) return blocks
+        val sorted = blocks.sortedWith(compareBy<LiveOcrBlock> { it.box.top }.thenBy { it.box.left })
+        val merged = ArrayList<LiveOcrBlock>(sorted.size)
+        for (block in sorted) {
+            val previous = merged.lastOrNull()
+            if (previous != null && isWrappedContinuation(previous.box, block.box)) {
+                val union = previous.box.union(block.box).clamped(captureWidth, captureHeight)
+                    ?: previous.box.union(block.box)
+                merged[merged.lastIndex] = LiveOcrBlock(
+                    text = clean(previous.text + " " + block.text),
+                    box = union,
+                )
+            } else {
+                merged += block
+            }
+        }
+        return merged
+    }
+
+    private fun isWrappedContinuation(above: RectI, below: RectI): Boolean {
+        val minHeight = minOf(above.height, below.height).coerceAtLeast(1)
+        val maxHeight = maxOf(above.height, below.height).coerceAtLeast(1)
+        if (maxHeight > minHeight * 1.28f) return false
+        // Tight line boxes may touch or overlap by a couple of pixels; side-by-side columns
+        // overlap by most of their height and must not be joined.
+        val verticalOverlap = minOf(above.bottom, below.bottom) - maxOf(above.top, below.top)
+        if (verticalOverlap > (minHeight * 0.25f).toInt()) return false
+        val gap = maxOf(0, below.top - above.bottom)
+        if (gap > maxOf(3, (minHeight * 0.4f).toInt())) return false
+        val overlap = minOf(above.right, below.right) - maxOf(above.left, below.left)
+        val minWidth = minOf(above.width, below.width).coerceAtLeast(1)
+        if (overlap.toFloat() / minWidth.toFloat() < 0.55f) return false
+        val maxWidth = maxOf(above.width, below.width).coerceAtLeast(1)
+        val leftAligned = kotlin.math.abs(above.left - below.left) <= maxWidth * 0.22f
+        val centerAligned = kotlin.math.abs(above.centerX - below.centerX) <= maxWidth * 0.22f
+        return leftAligned || centerAligned
+    }
+
     /** Stable signature of the visible text and layout; unchanged frames skip translation. */
     fun fingerprint(blocks: List<LiveOcrBlock>, captureWidth: Int, captureHeight: Int): String =
         buildString {

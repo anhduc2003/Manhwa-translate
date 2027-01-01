@@ -72,6 +72,45 @@ class LiveScreenTextTest {
     }
 
     @Test
+    fun `wrapped lines of one sentence are merged`() {
+        val blocks = listOf(
+            LiveOcrBlock("Anti-Harassment and Interactive Groups", RectI(40, 100, 400, 140)),
+            LiveOcrBlock("Settings", RectI(40, 138, 130, 178)),
+        )
+        val merged = LiveScreenText.mergeWrappedBlocks(blocks, 720, 1600)
+        assertEquals(1, merged.size)
+        assertEquals("Anti-Harassment and Interactive Groups Settings", merged.single().text)
+        assertEquals(RectI(40, 100, 400, 178), merged.single().box)
+    }
+
+    @Test
+    fun `a title and its smaller subtitle stay separate`() {
+        val blocks = listOf(
+            LiveOcrBlock("Homepage For You", RectI(40, 100, 300, 144)),
+            LiveOcrBlock("Language/Auto-Play only on Wi-Fi", RectI(40, 148, 420, 176)),
+        )
+        val merged = LiveScreenText.mergeWrappedBlocks(blocks, 720, 1600)
+        assertEquals(2, merged.size)
+        assertEquals("Homepage For You", merged[0].text)
+        assertEquals("Language/Auto-Play only on Wi-Fi", merged[1].text)
+    }
+
+    @Test
+    fun `side-by-side columns and separate rows are not merged`() {
+        val columns = listOf(
+            LiveOcrBlock("Left", RectI(20, 100, 120, 140)),
+            LiveOcrBlock("Right", RectI(200, 100, 320, 140)),
+        )
+        assertEquals(2, LiveScreenText.mergeWrappedBlocks(columns, 720, 1600).size)
+
+        val rows = listOf(
+            LiveOcrBlock("Timer", RectI(40, 100, 130, 140)),
+            LiveOcrBlock("Sleep Reminder", RectI(40, 200, 300, 240)),
+        )
+        assertEquals(2, LiveScreenText.mergeWrappedBlocks(rows, 720, 1600).size)
+    }
+
+    @Test
     fun `capture resolution keeps the aspect ratio and caps the long side`() {
         assertEquals(720 to 1600, LiveScreenText.captureSize(1080, 2400, 1600))
         assertEquals(1600 to 720, LiveScreenText.captureSize(2400, 1080, 1600))

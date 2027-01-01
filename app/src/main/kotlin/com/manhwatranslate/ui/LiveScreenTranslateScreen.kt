@@ -327,7 +327,14 @@ fun LiveScreenTranslateScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                AccentPill(text = providerShortLabel(settings.provider), maxWidth = 132.dp)
+                                AccentPill(
+                                    text = if (settings.provider == TranslationProviderType.ON_DEVICE) {
+                                        "Tự động"
+                                    } else {
+                                        providerShortLabel(settings.provider)
+                                    },
+                                    maxWidth = 132.dp,
+                                )
                             }
                         }
                     }
@@ -397,7 +404,11 @@ fun LiveScreenTranslateScreen(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "${settings.target.label} • ${settings.provider.label}",
+                                    text = "${settings.target.label} • " + if (settings.provider == TranslationProviderType.ON_DEVICE) {
+                                        "Tự động (ưu tiên chất lượng)"
+                                    } else {
+                                        settings.provider.label
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -423,6 +434,7 @@ fun LiveScreenTranslateScreen(
                         ) {
                             TipRow("Chọn đúng ngôn ngữ chữ trong game để ML Kit nhận đúng bảng chữ và tránh đọc sai.")
                             TipRow("OpenAI hoặc Gemini cho câu thoại tự nhiên hơn; ML Kit trên máy nhanh, miễn phí và chạy offline sau khi tải gói ngôn ngữ.")
+                            TipRow("Khi có mạng, live tự ưu tiên Google Dịch (hoặc bộ dịch bạn chọn) để câu chữ tự nhiên hơn; ML Kit được dùng khi offline.")
                             TipRow("Giữ màn hình game ít thay đổi một chút để bản dịch ổn định; các câu đã dịch được dùng lại nên khung sau nhanh hơn.")
                             TipRow("Game đã là tiếng Việt sẽ được bỏ qua nếu chữ có dấu, tránh che màn hình bằng bản sao.")
                             TipRow("Một số game chặn chụp màn hình sẽ cho khung hình đen và không thể nhận chữ.")
