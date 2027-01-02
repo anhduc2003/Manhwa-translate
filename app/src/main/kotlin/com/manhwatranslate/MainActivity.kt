@@ -46,6 +46,8 @@ import com.manhwatranslate.ui.EditorViewModel
 import com.manhwatranslate.ui.GroupScreen
 import com.manhwatranslate.ui.HomeScreen
 import com.manhwatranslate.ui.HomeViewModel
+import com.manhwatranslate.ui.JccAssistantScreen
+import com.manhwatranslate.ui.LiveScreenTranslateScreen
 import com.manhwatranslate.ui.SettingsScreen
 import com.manhwatranslate.ui.SettingsViewModel
 import com.manhwatranslate.ui.SplashScreen
@@ -145,6 +147,7 @@ private fun AppRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 container.updateRepository.onResume()
+                container.jccMetaRepository.refreshIfStale()
                 // Coming back from the background is another time the reader enters the app: a
                 // release published while it was away is offered without a manual check. The
                 // first resume is the launch, which the delayed check above already covers.
@@ -175,9 +178,27 @@ private fun AppRoot(
                     onOpenGroup = { groupId -> navController.navigate("group/$groupId") },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenWebReader = { navController.navigate("web") },
+                    onOpenLiveScreen = { navController.navigate("live") },
+                    onOpenJccAssistant = { navController.navigate("jcc") },
                     onOpenChapter = { url -> navController.navigate("web?url=" + Uri.encode(url)) },
                     updateState = updateState,
                     onOpenUpdate = { container.updateRepository.openDialog() },
+                )
+            }
+
+            composable("live") {
+                LiveScreenTranslateScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = { navController.navigate("settings") },
+                )
+            }
+
+            composable("jcc") {
+                JccAssistantScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = { navController.navigate("settings") },
                 )
             }
 
